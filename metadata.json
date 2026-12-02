@@ -1,0 +1,8 @@
+{
+  "name": "RaporSAS - Aplikasi Penilaian & Cetak Laporan Sumatif Siswa",
+  "description": "Aplikasi penilaian Sumatif Akhir Semester (SAS) dengan penggabungan nilai antar mata pelajaran, kalkulasi rata-rata otomatis per siswa, dan cetak laporan resmi siap print.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,285 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string;
+    }
+
+    function authEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && authEmail() == 'yuliwinarsih771@guru.sma.belajar.id';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    // --- Validation Blueprints ---
+    function isValidSchoolSettings(data) {
+      return data.keys().hasAll([
+          'namaSekolah', 'alamatSekolah', 'kelas', 'fase', 'semester',
+          'tahunPelajaran', 'kotaTanggal', 'waliKelasNama', 'kepalaSekolahNama',
+          'kkmDefault', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'namaSekolah', 'alamatSekolah', 'kelas', 'fase', 'semester',
+          'tahunPelajaran', 'kotaTanggal', 'waliKelasNama', 'waliKelasNip',
+          'kepalaSekolahNama', 'kepalaSekolahNip', 'kkmDefault', 'classes',
+          'showOverallAverageRow', 'showQrSignatures', 'showParentSignLine',
+          'paperSize', 'updatedAt'
+        ])
+        && data.namaSekolah is string && data.namaSekolah.size() >= 1 && data.namaSekolah.size() <= 120
+        && data.alamatSekolah is string && data.alamatSekolah.size() >= 1 && data.alamatSekolah.size() <= 200
+        && data.kelas is string && data.kelas.size() >= 1 && data.kelas.size() <= 30
+        && data.fase is string && data.fase.size() >= 1 && data.fase.size() <= 10
+        && data.semester is string && data.semester.size() >= 1 && data.semester.size() <= 10
+        && data.tahunPelajaran is string && data.tahunPelajaran.size() >= 1 && data.tahunPelajaran.size() <= 20
+        && data.kotaTanggal is string && data.kotaTanggal.size() >= 1 && data.kotaTanggal.size() <= 80
+        && data.waliKelasNama is string && data.waliKelasNama.size() >= 1 && data.waliKelasNama.size() <= 100
+        && (!data.keys().hasAny(['waliKelasNip']) || (data.waliKelasNip is string && data.waliKelasNip.size() <= 40))
+        && data.kepalaSekolahNama is string && data.kepalaSekolahNama.size() >= 1 && data.kepalaSekolahNama.size() <= 100
+        && (!data.keys().hasAny(['kepalaSekolahNip']) || (data.kepalaSekolahNip is string && data.kepalaSekolahNip.size() <= 40))
+        && data.kkmDefault is number && data.kkmDefault >= 0 && data.kkmDefault <= 100
+        && (!data.keys().hasAny(['classes']) || (data.classes is list && data.classes.size() <= 60 && (data.classes.size() == 0 || data.classes[0] is string)))
+        && (!data.keys().hasAny(['showOverallAverageRow']) || data.showOverallAverageRow is bool)
+        && (!data.keys().hasAny(['showQrSignatures']) || data.showQrSignatures is bool)
+        && (!data.keys().hasAny(['showParentSignLine']) || data.showParentSignLine is bool)
+        && (!data.keys().hasAny(['paperSize']) || (data.paperSize is string && (data.paperSize == 'A4' || data.paperSize == 'F4')))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSubject(data) {
+      return data.keys().hasAll([
+          'name', 'group', 'order', 'teacherEmail', 'teacherName',
+          'allowedViewerEmails', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'group', 'order', 'teacherUsername', 'teacherEmail',
+          'teacherName', 'teacherNip', 'allowedViewerEmails', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.group is string && data.group.size() >= 1 && data.group.size() <= 120
+        && data.order is number && data.order >= 0 && data.order <= 500
+        && (!data.keys().hasAny(['teacherUsername']) || (data.teacherUsername is string && data.teacherUsername.size() <= 40))
+        && data.teacherEmail is string && data.teacherEmail.size() <= 120
+        && data.teacherName is string && data.teacherName.size() <= 100
+        && (!data.keys().hasAny(['teacherNip']) || (data.teacherNip is string && data.teacherNip.size() <= 40))
+        && data.allowedViewerEmails is list
+        && data.allowedViewerEmails.size() <= 40
+        && (data.allowedViewerEmails.size() == 0 || data.allowedViewerEmails[0] is string)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidWaliKelasAccount(data) {
+      return data.keys().hasAll(['className', 'username', 'waliEmail', 'fullName', 'updatedAt'])
+        && data.keys().hasOnly(['className', 'username', 'waliEmail', 'fullName', 'nip', 'hasPassword', 'updatedAt'])
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 30
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
+        && data.waliEmail is string && data.waliEmail.size() <= 120
+        && data.fullName is string && data.fullName.size() <= 100
+        && (!data.keys().hasAny(['nip']) || (data.nip is string && data.nip.size() <= 40))
+        && (!data.keys().hasAny(['hasPassword']) || data.hasPassword is bool)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll([
+          'name', 'nis', 'kelas', 'sakit', 'izin', 'tanpaKeterangan',
+          'catatan', 'allowedTeacherEmails', 'allowedWaliEmails',
+          'enrolledSubjectIds', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'nis', 'nisn', 'kelas', 'namaSekolah', 'alamatSekolah',
+          'fase', 'semester', 'tahunPelajaran', 'sakit', 'izin',
+          'tanpaKeterangan', 'catatan', 'allowedTeacherEmails',
+          'allowedWaliEmails', 'enrolledSubjectIds', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.nis is string && data.nis.size() >= 1 && data.nis.size() <= 30
+        && (!data.keys().hasAny(['nisn']) || (data.nisn is string && data.nisn.size() <= 30))
+        && data.kelas is string && data.kelas.size() >= 1 && data.kelas.size() <= 30
+        && (!data.keys().hasAny(['namaSekolah']) || (data.namaSekolah is string && data.namaSekolah.size() <= 120))
+        && (!data.keys().hasAny(['alamatSekolah']) || (data.alamatSekolah is string && data.alamatSekolah.size() <= 200))
+        && (!data.keys().hasAny(['fase']) || (data.fase is string && data.fase.size() <= 10))
+        && (!data.keys().hasAny(['semester']) || (data.semester is string && data.semester.size() <= 10))
+        && (!data.keys().hasAny(['tahunPelajaran']) || (data.tahunPelajaran is string && data.tahunPelajaran.size() <= 20))
+        && data.sakit is number && data.sakit >= 0 && data.sakit <= 365
+        && data.izin is number && data.izin >= 0 && data.izin <= 365
+        && data.tanpaKeterangan is number && data.tanpaKeterangan >= 0 && data.tanpaKeterangan <= 365
+        && data.catatan is string && data.catatan.size() <= 500
+        && data.allowedTeacherEmails is list
+        && data.allowedTeacherEmails.size() <= 40
+        && (data.allowedTeacherEmails.size() == 0 || data.allowedTeacherEmails[0] is string)
+        && data.allowedWaliEmails is list
+        && data.allowedWaliEmails.size() <= 10
+        && (data.allowedWaliEmails.size() == 0 || data.allowedWaliEmails[0] is string)
+        && data.enrolledSubjectIds is list
+        && data.enrolledSubjectIds.size() <= 40
+        && (data.enrolledSubjectIds.size() == 0 || data.enrolledSubjectIds[0] is string)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSubjectScore(data) {
+      return data.keys().hasAll([
+          'studentId', 'subjectId', 'teacherEmail', 'allowedWaliEmails',
+          'scores', 'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'studentId', 'subjectId', 'teacherEmail', 'allowedWaliEmails',
+          'scores', 'updatedByUid', 'updatedAt'
+        ])
+        && isValidId(data.studentId)
+        && isValidId(data.subjectId)
+        && data.teacherEmail is string && data.teacherEmail.size() <= 120
+        && data.allowedWaliEmails is list
+        && data.allowedWaliEmails.size() <= 10
+        && (data.allowedWaliEmails.size() == 0 || data.allowedWaliEmails[0] is string)
+        && data.scores is list
+        && data.scores.size() <= 20
+        && (data.scores.size() == 0 || (data.scores[0] is number && data.scores[0] >= 0 && data.scores[0] <= 100))
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() <= 128
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAdminMarker(data) {
+      return data.keys().hasAll(['email', 'createdAt'])
+        && data.keys().hasOnly(['email', 'createdAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.createdAt == request.time;
+    }
+
+    // --- Collection Rules ---
+
+    // Singleton school settings
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'school' && isSignedIn();
+      allow list: if false;
+      allow create, update: if isValidId(settingId) && settingId == 'school' && isAdmin() && isValidSchoolSettings(incoming());
+      allow delete: if false;
+    }
+
+    // Subjects & Assigned Subject Teacher Accounts
+    match /subjects/{subjectId} {
+      allow get: if isValidId(subjectId) && (
+        isAdmin()
+        || (isSignedIn() && (existing().teacherEmail == authEmail() || authEmail() in existing().allowedViewerEmails))
+      );
+      allow list: if isBootstrappedAdmin() || (
+        isSignedIn() && (resource.data.teacherEmail == authEmail() || authEmail() in resource.data.allowedViewerEmails)
+      );
+      allow create: if isValidId(subjectId) && isAdmin() && isValidSubject(incoming());
+      allow update: if isValidId(subjectId) && isAdmin() && isValidSubject(incoming());
+      allow delete: if isValidId(subjectId) && isAdmin();
+    }
+
+    // Wali Kelas Accounts
+    match /waliKelasAccounts/{waliId} {
+      allow get: if isValidId(waliId) && (
+        isAdmin() || (isSignedIn() && existing().waliEmail == authEmail())
+      );
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.waliEmail == authEmail());
+      allow create: if isValidId(waliId) && isAdmin() && isValidWaliKelasAccount(incoming());
+      allow update: if isValidId(waliId) && isAdmin() && isValidWaliKelasAccount(incoming());
+      allow delete: if isValidId(waliId) && isAdmin();
+    }
+
+    // Students
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && (
+        isAdmin()
+        || (isSignedIn() && (authEmail() in existing().allowedTeacherEmails || authEmail() in existing().allowedWaliEmails))
+      );
+      allow list: if isBootstrappedAdmin() || (
+        isSignedIn() && (authEmail() in resource.data.allowedTeacherEmails || authEmail() in resource.data.allowedWaliEmails)
+      );
+      allow create: if isValidId(studentId) && isAdmin() && isValidStudent(incoming());
+      allow update: if isSignedIn()
+        && isValidId(studentId)
+        && isValidStudent(incoming())
+        && (
+          isAdmin()
+          || (
+            authEmail() in existing().allowedWaliEmails
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'sakit', 'izin', 'tanpaKeterangan', 'catatan', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(studentId) && isAdmin();
+    }
+
+    // Subject Scores (1 doc per student + subject, scoped to teacher, wali kelas, or admin)
+    match /subjectScores/{scoreId} {
+      allow get: if isValidId(scoreId) && (
+        isAdmin()
+        || (isSignedIn() && (existing().teacherEmail == authEmail() || authEmail() in existing().allowedWaliEmails))
+      );
+      allow list: if isBootstrappedAdmin() || (
+        isSignedIn() && (resource.data.teacherEmail == authEmail() || authEmail() in resource.data.allowedWaliEmails)
+      );
+      allow create: if isSignedIn()
+        && isValidId(scoreId)
+        && isValidSubjectScore(incoming())
+        && exists(/databases/$(database)/documents/students/$(incoming().studentId))
+        && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId))
+        && (
+          isAdmin()
+          || (
+            incoming().teacherEmail == authEmail()
+            && get(/databases/$(database)/documents/subjects/$(incoming().subjectId)).data.teacherEmail == authEmail()
+            && incoming().allowedWaliEmails == get(/databases/$(database)/documents/students/$(incoming().studentId)).data.allowedWaliEmails
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(scoreId)
+        && isValidSubjectScore(incoming())
+        && incoming().studentId == existing().studentId
+        && incoming().subjectId == existing().subjectId
+        && (
+          isAdmin()
+          || (
+            existing().teacherEmail == authEmail()
+            && incoming().teacherEmail == existing().teacherEmail
+            && incoming().diff(existing()).affectedKeys().hasOnly(['scores', 'updatedByUid', 'updatedAt'])
+            && get(/databases/$(database)/documents/subjects/$(existing().subjectId)).data.teacherEmail == authEmail()
+          )
+        );
+      allow delete: if isValidId(scoreId) && isAdmin();
+    }
+
+    // Admin role markers
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isBootstrappedAdmin() || (isSignedIn() && request.auth.uid == adminUid));
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(adminUid) && isBootstrappedAdmin() && isValidAdminMarker(incoming());
+      allow update: if false;
+      allow delete: if isValidId(adminUid) && isBootstrappedAdmin();
+    }
+  }
+}

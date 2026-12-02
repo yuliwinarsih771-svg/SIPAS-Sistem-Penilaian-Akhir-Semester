@@ -1,0 +1,1951 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth as getAdminAuth } from 'firebase-admin/auth';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const ADMIN_GOOGLE_EMAIL = 'yuliwinarsih771@guru.sma.belajar.id';
+
+function resolveStoreDir(): string {
+  if (process.env.SAS_DATA_DIR?.trim()) {
+    return path.resolve(process.env.SAS_DATA_DIR.trim());
+  }
+  if (process.env.VERCEL) {
+    return path.join(os.tmpdir(), 'raporsas-data');
+  }
+  const localDir = path.resolve(__dirname, '..', 'data');
+  try {
+    if (!fs.existsSync(localDir)) {
+      fs.mkdirSync(localDir, { recursive: true });
+    }
+    fs.accessSync(localDir, fs.constants.W_OK);
+    return localDir;
+  } catch {
+    return path.join(os.tmpdir(), 'raporsas-data');
+  }
+}
+
+const STORE_DIR = resolveStoreDir();
+const STORE_PATH = path.join(STORE_DIR, 'sas-store.json');
+
+// Session signing key: process.env.SESSION_SECRET with in-memory randomBytes(32) fallback
+const SESSION_SECRET: Buffer = process.env.SESSION_SECRET
+  ? Buffer.from(process.env.SESSION_SECRET, 'utf8')
+  : crypto.randomBytes(32);
+
+// Initialize Firebase Admin ONLY for verifyIdToken (zero IAM required)
+function resolveFirebaseProjectId(): string {
+  const envId = (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    ''
+  ).trim();
+  if (envId && envId !== 'remixed-project-id') {
+    return envId;
+  }
+
+  try {
+    const req = createRequire(import.meta.url);
+    for (const relPath of ['../firebase-applet-config.json', './firebase-applet-config.json']) {
+      try {
+        const cfg = req(relPath) as { projectId?: string };
+        if (cfg?.projectId && cfg.projectId !== 'remixed-project-id') {
+          return cfg.projectId;
+        }
+      } catch {
+        // Try next relative path
+      }
+    }
+  } catch {
+    // Fall back to filesystem paths below
+  }
+
+  const candidateConfigs = [
+    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
+    path.resolve(__dirname, 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    '/var/task/firebase-applet-config.json',
+  ];
+  for (const cfgPath of candidateConfigs) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const rawCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+        if (rawCfg?.projectId && rawCfg.projectId !== 'remixed-project-id') {
+          return rawCfg.projectId;
+        }
+      }
+    } catch {
+      // Try next path
+    }
+  }
+  return '';
+}
+
+const firebaseProjectId = resolveFirebaseProjectId();
+try {
+  if (firebaseProjectId && !getApps().length) {
+    initializeApp({ projectId: firebaseProjectId });
+  }
+} catch {
+  // Ignore if already initialized
+}
+
+// --- Data Interfaces ---
+interface SchoolConfig {
+  namaSekolah: string;
+  alamatSekolah: string;
+  kelas: string;
+  fase: string;
+  semester: string;
+  tahunPelajaran: string;
+  kotaTanggal: string;
+  waliKelasNama: string;
+  waliKelasNip: string;
+  kepalaSekolahNama: string;
+  kepalaSekolahNip: string;
+  kkmDefault: number;
+  classes?: string[];
+}
+
+interface PrintOptions {
+  showOverallAverageRow: boolean;
+  showQrSignatures: boolean;
+  showParentSignLine: boolean;
+  paperSize: 'A4' | 'F4';
+}
+
+interface SubjectRecord {
+  id: string;
+  name: string;
+  group: string;
+  order: number;
+  teacherUsername: string;
+  teacherEmail?: string;
+  teacherPasswordHash: string;
+  teacherName: string;
+  teacherNip: string;
+}
+
+interface StudentRecord {
+  id: string;
+  name: string;
+  nis: string;
+  nisn: string;
+  kelas: string;
+  namaSekolah?: string;
+  alamatSekolah?: string;
+  fase?: string;
+  semester?: string;
+  tahunPelajaran?: string;
+  enrolledSubjectIds: string[];
+  scores: Record<string, number[]>;
+  attendance: {
+    sakit: number;
+    izin: number;
+    tanpaKeterangan: number;
+  };
+  catatan: string;
+}
+
+interface AdminCredential {
+  username: string;
+  passwordHash: string;
+  displayName: string;
+}
+
+interface WaliKelasAccountRecord {
+  id: string;
+  className: string;
+  username: string;
+  waliEmail?: string;
+  passwordHash: string;
+  fullName: string;
+  nip: string;
+}
+
+interface StoreData {
+  adminAccount: AdminCredential | null;
+  school: SchoolConfig;
+  printOptions: PrintOptions;
+  subjects: SubjectRecord[];
+  students: StudentRecord[];
+  waliKelasAccounts?: WaliKelasAccountRecord[];
+}
+
+interface AuthSessionPayload {
+  role: 'admin' | 'teacher' | 'walikelas';
+  username: string;
+  displayName: string;
+  subjectIds: string[];
+  managedClasses?: string[];
+  nip?: string;
+  exp: number;
+}
+
+interface AuthenticatedRequest extends Request {
+  authUser?: AuthSessionPayload;
+}
+
+// --- Password Hashing (scrypt + timingSafeEqual) ---
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, storedHash: string): boolean {
+  if (!storedHash || !storedHash.includes(':')) return false;
+  const [salt, hashHex] = storedHash.split(':');
+  if (!salt || !hashHex) return false;
+  const expected = Buffer.from(hashHex, 'hex');
+  const actual = crypto.scryptSync(password, salt, 64);
+  if (expected.length !== actual.length) return false;
+  return crypto.timingSafeEqual(expected, actual);
+}
+
+function constantTimeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function generateReadablePassword(length = 8): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  let result = '';
+  for (let i = 0; i < length; i++) {
+    result += chars[crypto.randomInt(0, chars.length)];
+  }
+  return result;
+}
+
+// --- Signed Stateless Bearer Tokens ---
+function signToken(payload: Omit<AuthSessionPayload, 'exp'>): string {
+  const fullPayload: AuthSessionPayload = {
+    ...payload,
+    exp: Date.now() + 12 * 60 * 60 * 1000,
+  };
+  const body = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+function verifyToken(token: string): AuthSessionPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  if (!body || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(body)
+    .digest('base64url');
+
+  if (!constantTimeStringEqual(sig, expectedSig)) return null;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as AuthSessionPayload;
+    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) {
+      return null;
+    }
+    if (parsed.role !== 'admin' && parsed.role !== 'teacher' && parsed.role !== 'walikelas') {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+// --- Seed Store Factory ---
+const DEFAULT_GROUP = 'A. Kelompok Mata Pelajaran Umum';
+
+function createInitialStore(): StoreData {
+  const subjectIds = [
+    'pai',
+    'pancasila',
+    'bindo',
+    'bing',
+    'mtk',
+    'bio',
+    'fisika',
+    'kimia',
+    'geo',
+    'sejarah',
+    'sosiologi',
+    'ekonomi',
+    'pjok',
+    'pkwu',
+    'informatika',
+    'mulok',
+  ];
+
+  return {
+    adminAccount: null,
+    school: {
+      namaSekolah: 'SMA NEGERI 2 PASURUAN',
+      alamatSekolah: 'JL. PANGLIMA SUDIRMAN 163',
+      kelas: 'X-7',
+      fase: 'E',
+      semester: '2',
+      tahunPelajaran: '2024/2025',
+      kotaTanggal: 'Pasuruan, 17 April 2025',
+      waliKelasNama: 'Ika Hardiana, S.Pd',
+      waliKelasNip: '198606182022212050',
+      kepalaSekolahNama: 'Drs. Abdul Rokhim, M.Si',
+      kepalaSekolahNip: '196606101990031017',
+      kkmDefault: 75,
+      classes: ['X-7', 'X-8'],
+    },
+    waliKelasAccounts: [
+      {
+        id: 'wali_x7',
+        className: 'X-7',
+        username: 'wali_x7',
+        passwordHash: '',
+        fullName: 'Ika Hardiana, S.Pd',
+        nip: '198606182022212050',
+      },
+      {
+        id: 'wali_x8',
+        className: 'X-8',
+        username: 'wali_x8',
+        passwordHash: '',
+        fullName: 'Wali Kelas X-8',
+        nip: '',
+      },
+    ],
+    printOptions: {
+      showOverallAverageRow: false,
+      showQrSignatures: true,
+      showParentSignLine: false,
+      paperSize: 'A4',
+    },
+    subjects: [
+      { id: 'pai', name: 'Pendidikan Agama Islam dan Budi Pekerti', group: DEFAULT_GROUP, order: 1, teacherUsername: 'guru_pai', teacherPasswordHash: '', teacherName: 'Guru PAI & Budi Pekerti', teacherNip: '' },
+      { id: 'pancasila', name: 'Pendidikan Pancasila', group: DEFAULT_GROUP, order: 2, teacherUsername: 'guru_pancasila', teacherPasswordHash: '', teacherName: 'Guru Pendidikan Pancasila', teacherNip: '' },
+      { id: 'bindo', name: 'Bahasa Indonesia', group: DEFAULT_GROUP, order: 3, teacherUsername: 'guru_bindo', teacherPasswordHash: '', teacherName: 'Guru Bahasa Indonesia', teacherNip: '' },
+      { id: 'bing', name: 'Bahasa Inggris', group: DEFAULT_GROUP, order: 4, teacherUsername: 'guru_bing', teacherPasswordHash: '', teacherName: 'Guru Bahasa Inggris', teacherNip: '' },
+      { id: 'mtk', name: 'Matematika', group: DEFAULT_GROUP, order: 5, teacherUsername: 'guru_mtk', teacherPasswordHash: '', teacherName: 'Guru Matematika', teacherNip: '' },
+      { id: 'bio', name: 'Biologi', group: DEFAULT_GROUP, order: 6, teacherUsername: 'guru_bio', teacherPasswordHash: '', teacherName: 'Guru Biologi', teacherNip: '' },
+      { id: 'fisika', name: 'Fisika', group: DEFAULT_GROUP, order: 7, teacherUsername: 'guru_fisika', teacherPasswordHash: '', teacherName: 'Guru Fisika', teacherNip: '' },
+      { id: 'kimia', name: 'Kimia', group: DEFAULT_GROUP, order: 8, teacherUsername: 'guru_kimia', teacherPasswordHash: '', teacherName: 'Guru Kimia', teacherNip: '' },
+      { id: 'geo', name: 'Geografi', group: DEFAULT_GROUP, order: 9, teacherUsername: 'guru_geo', teacherPasswordHash: '', teacherName: 'Guru Geografi', teacherNip: '' },
+      { id: 'sejarah', name: 'Sejarah', group: DEFAULT_GROUP, order: 10, teacherUsername: 'guru_sejarah', teacherPasswordHash: '', teacherName: 'Guru Sejarah', teacherNip: '' },
+      { id: 'sosiologi', name: 'Sosiologi', group: DEFAULT_GROUP, order: 11, teacherUsername: 'guru_sosiologi', teacherPasswordHash: '', teacherName: 'Guru Sosiologi', teacherNip: '' },
+      { id: 'ekonomi', name: 'Ekonomi', group: DEFAULT_GROUP, order: 12, teacherUsername: 'guru_ekonomi', teacherPasswordHash: '', teacherName: 'Guru Ekonomi', teacherNip: '' },
+      { id: 'pjok', name: 'Pendidikan Jasmani, Olahraga, dan Kesehatan', group: DEFAULT_GROUP, order: 13, teacherUsername: 'guru_pjok', teacherPasswordHash: '', teacherName: 'Guru PJOK', teacherNip: '' },
+      { id: 'pkwu', name: 'Prakarya dan Kewirausahaan', group: DEFAULT_GROUP, order: 14, teacherUsername: 'guru_pkwu', teacherPasswordHash: '', teacherName: 'Guru PKWU', teacherNip: '' },
+      { id: 'informatika', name: 'Informatika', group: DEFAULT_GROUP, order: 15, teacherUsername: 'guru_informatika', teacherPasswordHash: '', teacherName: 'Guru Informatika', teacherNip: '' },
+      { id: 'mulok', name: 'Muatan Lokal Bahasa Daerah', group: DEFAULT_GROUP, order: 16, teacherUsername: 'guru_mulok', teacherPasswordHash: '', teacherName: 'Guru Bahasa Daerah', teacherNip: '' },
+    ],
+    students: [
+      {
+        id: 'stu-florean',
+        name: 'FLOREAN FEBIOLA ARISANDI',
+        nis: '13154',
+        nisn: '0097890979',
+        kelas: 'X-7',
+        enrolledSubjectIds: [...subjectIds],
+        scores: {
+          pai: [82, 85, 85],
+          pancasila: [79, 86],
+          bindo: [82, 60],
+          bing: [82, 84],
+          mtk: [80, 70],
+          bio: [75, 65],
+          fisika: [88, 53, 20],
+          kimia: [36.67, 86.67],
+          geo: [78, 70, 78, 70],
+          sejarah: [65, 5],
+          sosiologi: [70, 70],
+          ekonomi: [84, 84],
+          pjok: [83, 87],
+          pkwu: [75, 75],
+          informatika: [75],
+          mulok: [80, 85, 85, 95],
+        },
+        attendance: { sakit: 8, izin: 0, tanpaKeterangan: 0 },
+        catatan: 'Tetap semangat dalam belajar dan terus tingkatkan prestasimu!',
+      },
+      {
+        id: 'stu-alifia',
+        name: 'ALIFIA PUTRI RAMADHANI',
+        nis: '13142',
+        nisn: '0094128831',
+        kelas: 'X-7',
+        enrolledSubjectIds: [...subjectIds],
+        scores: {
+          pai: [88, 90, 89],
+          pancasila: [85, 87],
+          bindo: [86, 84],
+          bing: [88, 90],
+          mtk: [82, 86],
+          bio: [84, 85],
+          fisika: [78, 82, 80],
+          kimia: [80, 84],
+          geo: [85, 86, 84, 85],
+          sejarah: [84, 82],
+          sosiologi: [86, 88],
+          ekonomi: [87, 89],
+          pjok: [86, 88],
+          pkwu: [84, 86],
+          informatika: [88, 90],
+          mulok: [84, 86, 85, 88],
+        },
+        attendance: { sakit: 1, izin: 0, tanpaKeterangan: 0 },
+        catatan: 'Prestasi akademik sangat baik dan konsisten. Pertahankan semangat belajarmu!',
+      },
+      {
+        id: 'stu-bagas',
+        name: 'BAGAS PRATAMA WIJAYA',
+        nis: '13148',
+        nisn: '0095517204',
+        kelas: 'X-7',
+        enrolledSubjectIds: [...subjectIds],
+        scores: {
+          pai: [80, 82, 84],
+          pancasila: [78, 80],
+          bindo: [76, 78],
+          bing: [74, 76],
+          mtk: [72, 78],
+          bio: [75, 77],
+          fisika: [70, 76, 74],
+          kimia: [72, 75],
+          geo: [78, 80, 76, 78],
+          sejarah: [75, 77],
+          sosiologi: [78, 80],
+          ekonomi: [76, 78],
+          pjok: [88, 90],
+          pkwu: [80, 82],
+          informatika: [84, 86],
+          mulok: [78, 80, 80, 82],
+        },
+        attendance: { sakit: 2, izin: 1, tanpaKeterangan: 0 },
+        catatan: 'Perkembangan belajar sudah baik, tingkatkan latihan soal pada mata pelajaran eksakta.',
+      },
+      {
+        id: 'stu-dimas',
+        name: 'DIMAS SAPUTRA PRATAMA',
+        nis: '13201',
+        nisn: '0098112233',
+        kelas: 'X-8',
+        enrolledSubjectIds: [...subjectIds],
+        scores: {
+          pai: [85, 87, 86],
+          pancasila: [82, 84],
+          bindo: [80, 82],
+          bing: [78, 80],
+          mtk: [84, 88],
+          bio: [80, 82],
+          fisika: [76, 80, 78],
+          kimia: [78, 82],
+          geo: [82, 84, 80, 82],
+          sejarah: [80, 82],
+          sosiologi: [81, 83],
+          ekonomi: [84, 86],
+          pjok: [88, 90],
+          pkwu: [82, 84],
+          informatika: [86, 88],
+          mulok: [82, 84, 84, 86],
+        },
+        attendance: { sakit: 0, izin: 1, tanpaKeterangan: 0 },
+        catatan: 'Aktif berdiskusi di kelas dan menjaga konsistensi belajar.',
+      },
+      {
+        id: 'stu-nadia',
+        name: 'NADIA KUSUMA WARDANI',
+        nis: '13202',
+        nisn: '0098112244',
+        kelas: 'X-8',
+        enrolledSubjectIds: [...subjectIds],
+        scores: {
+          pai: [90, 92, 91],
+          pancasila: [88, 90],
+          bindo: [89, 91],
+          bing: [90, 92],
+          mtk: [86, 88],
+          bio: [87, 89],
+          fisika: [84, 86, 85],
+          kimia: [85, 87],
+          geo: [88, 90, 88, 90],
+          sejarah: [86, 88],
+          sosiologi: [89, 91],
+          ekonomi: [90, 92],
+          pjok: [86, 88],
+          pkwu: [88, 90],
+          informatika: [91, 93],
+          mulok: [88, 90, 90, 92],
+        },
+        attendance: { sakit: 1, izin: 0, tanpaKeterangan: 0 },
+        catatan: 'Capaian belajar sangat baik di seluruh mata pelajaran.',
+      },
+    ],
+  };
+}
+
+function readStore(): StoreData {
+  if (!fs.existsSync(STORE_DIR)) {
+    fs.mkdirSync(STORE_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(STORE_PATH)) {
+    const initial = createInitialStore();
+    writeStore(initial);
+    return initial;
+  }
+  try {
+    const raw = fs.readFileSync(STORE_PATH, 'utf8');
+    return JSON.parse(raw) as StoreData;
+  } catch {
+    const initial = createInitialStore();
+    writeStore(initial);
+    return initial;
+  }
+}
+
+function writeStore(data: StoreData): void {
+  if (!fs.existsSync(STORE_DIR)) {
+    fs.mkdirSync(STORE_DIR, { recursive: true });
+  }
+  const tmpPath = `${STORE_PATH}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmpPath, STORE_PATH);
+}
+
+// --- Sanitization Helpers ---
+function sanitizeStr(val: unknown, maxLen: number, fallback = ''): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  return trimmed ? trimmed.slice(0, maxLen) : fallback;
+}
+
+function sanitizeUsername(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const clean = val.trim().toLowerCase();
+  if (!/^[a-z0-9._-]{3,40}$/.test(clean)) return null;
+  return clean;
+}
+
+function sanitizeScores(scores: unknown): number[] {
+  if (!Array.isArray(scores)) return [];
+  return scores
+    .filter((n): n is number => typeof n === 'number' && !Number.isNaN(n) && Number.isFinite(n))
+    .map((n) => Number(Math.max(0, Math.min(100, n)).toFixed(2)))
+    .slice(0, 20);
+}
+
+function safeDecodeParam(raw: unknown): string {
+  const s = String(raw || '');
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+function toClientSubject(s: SubjectRecord) {
+  return {
+    id: s.id,
+    name: s.name,
+    group: s.group,
+    order: s.order,
+    teacherUsername: s.teacherUsername,
+    teacherEmail: s.teacherEmail ?? '',
+    teacherName: s.teacherName,
+    teacherNip: s.teacherNip,
+    hasPassword: Boolean(s.teacherPasswordHash),
+  };
+}
+
+function getAllKnownClasses(store: StoreData): string[] {
+  const clsSet = new Set<string>();
+  if (store.school.kelas?.trim()) clsSet.add(store.school.kelas.trim());
+  for (const c of store.school.classes ?? []) {
+    if (c.trim()) clsSet.add(c.trim());
+  }
+  for (const st of store.students) {
+    if (st.kelas?.trim()) clsSet.add(st.kelas.trim());
+  }
+  for (const w of store.waliKelasAccounts ?? []) {
+    if (w.className?.trim()) clsSet.add(w.className.trim());
+  }
+  return Array.from(clsSet).sort((a, b) => a.localeCompare(b));
+}
+
+function defaultWaliUsername(className: string): string {
+  const slug = className
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+  return `wali_${slug || 'kelas'}`;
+}
+
+function getClientWaliKelasList(store: StoreData) {
+  const knownClasses = getAllKnownClasses(store);
+  const existingMap = new Map(
+    (store.waliKelasAccounts ?? []).map((w) => [w.className.trim().toLowerCase(), w])
+  );
+
+  return knownClasses.map((cls) => {
+    const found = existingMap.get(cls.toLowerCase());
+    if (found) {
+      return {
+        id: found.id,
+        className: cls,
+        username: found.username,
+        waliEmail: found.waliEmail ?? '',
+        fullName: found.fullName,
+        nip: found.nip,
+        hasPassword: Boolean(found.passwordHash),
+      };
+    }
+    const isDefaultClass = cls.toLowerCase() === (store.school.kelas || '').trim().toLowerCase();
+    return {
+      id: `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
+      className: cls,
+      username: defaultWaliUsername(cls),
+      waliEmail: '',
+      fullName: isDefaultClass ? store.school.waliKelasNama : `Wali Kelas ${cls}`,
+      nip: isDefaultClass ? store.school.waliKelasNip : '',
+      hasPassword: false,
+    };
+  });
+}
+
+// --- Auth Middlewares ---
+async function requireAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Sesi login tidak ditemukan.' });
+      return;
+    }
+    const token = authHeader.slice(7).trim();
+    let payload = verifyToken(token);
+
+    // Fallback for serverless instances: verify Firebase ID token directly
+    if (!payload && firebaseProjectId) {
+      try {
+        const decoded = await getAdminAuth(getApp()).verifyIdToken(token);
+        const email = (decoded.email ?? '').trim().toLowerCase();
+        if (decoded.email_verified && email === ADMIN_GOOGLE_EMAIL) {
+          const store = readStore();
+          payload = {
+            role: 'admin',
+            username: email,
+            displayName: decoded.name || 'Admin / Wali Kelas',
+            subjectIds: store.subjects.map((s) => s.id),
+            exp: Date.now() + 60 * 60 * 1000,
+          };
+        }
+      } catch {
+        // Invalid Firebase ID token
+      }
+    }
+
+    if (!payload) {
+      res.status(401).json({ error: 'Sesi login telah berakhir. Silakan login kembali.' });
+      return;
+    }
+
+    // Re-verify teacher subjectIds & walikelas managedClasses dynamically against current store
+    if (payload.role === 'teacher') {
+      const store = readStore();
+      const matchedSubjects = store.subjects
+        .filter((s) => s.teacherUsername.toLowerCase() === payload.username.toLowerCase())
+        .map((s) => s.id);
+      payload.subjectIds = matchedSubjects;
+    } else if (payload.role === 'walikelas') {
+      const store = readStore();
+      const matchedWali = (store.waliKelasAccounts ?? []).filter(
+        (w) => w.username.toLowerCase() === payload.username.toLowerCase()
+      );
+      payload.managedClasses = Array.from(
+        new Set(matchedWali.map((w) => w.className.trim()).filter(Boolean))
+      ).sort((a, b) => a.localeCompare(b));
+      if (matchedWali[0]) {
+        payload.displayName = matchedWali[0].fullName || payload.displayName;
+        payload.nip = matchedWali[0].nip;
+      }
+    }
+
+    req.authUser = payload;
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  if (!req.authUser || req.authUser.role !== 'admin') {
+    res.status(403).json({ error: 'Akses ditolak. Khusus Admin / Wali Kelas.' });
+    return;
+  }
+  next();
+}
+
+export function createApiApp(): Express {
+  // Ensure initial store exists on disk
+  readStore();
+
+  const app = express();
+  app.use(express.json({ limit: '2mb' }));
+
+  // --- Auth Endpoints ---
+  app.get('/api/auth/status', (_req: Request, res: Response) => {
+    const store = readStore();
+    const envPasscodeActive = Boolean(process.env.ADMIN_PASSCODE?.trim());
+    res.json({
+      adminClaimed: Boolean(store.adminAccount),
+      envPasscodeActive,
+      googleLoginAvailable: Boolean(firebaseProjectId),
+    });
+  });
+
+  app.post('/api/auth/bootstrap-admin', (req: Request, res: Response) => {
+    const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+    const store = readStore();
+    if (envPasscode || store.adminAccount) {
+      res.status(403).json({ error: 'Akun Admin sudah terdaftar.' });
+      return;
+    }
+
+    const username = sanitizeUsername(req.body?.username);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const displayName = sanitizeStr(req.body?.displayName, 80, 'Admin / Wali Kelas');
+
+    if (!username) {
+      res.status(400).json({
+        error: 'Username harus 3–40 karakter (huruf kecil, angka, titik, garis bawah, atau strip).',
+      });
+      return;
+    }
+    if (password.length < 6) {
+      res.status(400).json({ error: 'Password minimal 6 karakter.' });
+      return;
+    }
+
+    if (
+      store.subjects.some((s) => s.teacherUsername.toLowerCase() === username) ||
+      (store.waliKelasAccounts ?? []).some((w) => w.username.toLowerCase() === username)
+    ) {
+      res.status(409).json({ error: 'Username sudah dipakai oleh akun guru mapel atau wali kelas.' });
+      return;
+    }
+
+    store.adminAccount = {
+      username,
+      passwordHash: hashPassword(password),
+      displayName,
+    };
+    writeStore(store);
+
+    const userSession = {
+      role: 'admin' as const,
+      username,
+      displayName,
+      subjectIds: store.subjects.map((s) => s.id),
+    };
+    const token = signToken(userSession);
+    res.json({ token, user: userSession });
+  });
+
+  app.post('/api/auth/login', (req: Request, res: Response) => {
+    const rawUsername = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!rawUsername || !password) {
+      res.status(400).json({ error: 'Masukkan username dan password.' });
+      return;
+    }
+
+    const store = readStore();
+    const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+
+    const adminUsername = store.adminAccount?.username ?? 'admin';
+    if (envPasscode && (rawUsername === 'admin' || rawUsername === adminUsername)) {
+      if (constantTimeStringEqual(password, envPasscode)) {
+        const userSession = {
+          role: 'admin' as const,
+          username: adminUsername,
+          displayName: store.adminAccount?.displayName ?? 'Admin / Wali Kelas',
+          subjectIds: store.subjects.map((s) => s.id),
+        };
+        res.json({ token: signToken(userSession), user: userSession });
+        return;
+      }
+    }
+
+    if (store.adminAccount && rawUsername === store.adminAccount.username) {
+      if (verifyPassword(password, store.adminAccount.passwordHash)) {
+        const userSession = {
+          role: 'admin' as const,
+          username: store.adminAccount.username,
+          displayName: store.adminAccount.displayName,
+          subjectIds: store.subjects.map((s) => s.id),
+        };
+        res.json({ token: signToken(userSession), user: userSession });
+        return;
+      }
+      res.status(401).json({ error: 'Username atau password salah.' });
+      return;
+    }
+
+    const matchingSubjects = store.subjects.filter(
+      (s) => s.teacherUsername.toLowerCase() === rawUsername && Boolean(s.teacherPasswordHash)
+    );
+
+    if (matchingSubjects.length > 0) {
+      const valid = matchingSubjects.some((s) => verifyPassword(password, s.teacherPasswordHash));
+      if (valid) {
+        const primary = matchingSubjects[0];
+        const userSession = {
+          role: 'teacher' as const,
+          username: primary.teacherUsername,
+          displayName: primary.teacherName || primary.teacherUsername,
+          subjectIds: matchingSubjects.map((s) => s.id),
+        };
+        res.json({ token: signToken(userSession), user: userSession });
+        return;
+      }
+    }
+
+    const matchingWali = (store.waliKelasAccounts ?? []).filter(
+      (w) => w.username.toLowerCase() === rawUsername && Boolean(w.passwordHash)
+    );
+
+    if (matchingWali.length > 0) {
+      const valid = matchingWali.some((w) => verifyPassword(password, w.passwordHash));
+      if (valid) {
+        const primary = matchingWali[0];
+        const managedClasses = Array.from(
+          new Set(matchingWali.map((w) => w.className.trim()).filter(Boolean))
+        ).sort((a, b) => a.localeCompare(b));
+        const userSession = {
+          role: 'walikelas' as const,
+          username: primary.username,
+          displayName: primary.fullName || `Wali Kelas ${managedClasses.join(', ')}`,
+          subjectIds: [] as string[],
+          managedClasses,
+          nip: primary.nip,
+        };
+        res.json({ token: signToken(userSession), user: userSession });
+        return;
+      }
+    }
+
+    res.status(401).json({
+      error: 'Username atau password salah, atau akun guru / wali kelas belum diaktifkan.',
+    });
+  });
+
+  app.post('/api/auth/google', async (req: Request, res: Response) => {
+    if (!firebaseProjectId) {
+      res.status(400).json({ error: 'Login Google tidak tersedia.' });
+      return;
+    }
+    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken : '';
+    if (!idToken) {
+      res.status(400).json({ error: 'Token Google tidak valid.' });
+      return;
+    }
+
+    try {
+      const decoded = await getAdminAuth(getApp()).verifyIdToken(idToken);
+      const email = (decoded.email ?? '').trim().toLowerCase();
+      if (!decoded.email_verified || email !== ADMIN_GOOGLE_EMAIL) {
+        res.status(403).json({
+          error: `Email ${email || 'ini'} bukan akun Admin. Guru mapel silakan masuk menggunakan Username & Password.`,
+        });
+        return;
+      }
+
+      const store = readStore();
+      const userSession = {
+        role: 'admin' as const,
+        username: email,
+        displayName: decoded.name || 'Admin / Wali Kelas',
+        subjectIds: store.subjects.map((s) => s.id),
+      };
+      res.json({ token: signToken(userSession), user: userSession });
+    } catch {
+      res.status(401).json({ error: 'Verifikasi akun Google gagal.' });
+    }
+  });
+
+  app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.json({ user: req.authUser });
+  });
+
+  // --- Teacher Workspace Endpoints ---
+  app.get('/api/teacher/workspace', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const authUser = req.authUser!;
+    if (authUser.role !== 'admin' && authUser.role !== 'teacher') {
+      res.status(403).json({ error: 'Akses ditolak. Khusus Guru Mata Pelajaran.' });
+      return;
+    }
+    const store = readStore();
+    const allowedSet = new Set(authUser.subjectIds);
+
+    const assignedSubjects =
+      authUser.role === 'admin'
+        ? store.subjects
+        : store.subjects.filter((s) => allowedSet.has(s.id));
+
+    const assignedSubjectIds = new Set(assignedSubjects.map((s) => s.id));
+
+    const scopedStudents = store.students
+      .filter((st) => {
+        if (authUser.role === 'admin') return true;
+        return (
+          st.enrolledSubjectIds.length === 0 ||
+          st.enrolledSubjectIds.some((id) => assignedSubjectIds.has(id))
+        );
+      })
+      .map((st) => {
+        const scopedScores: Record<string, number[]> = {};
+        for (const subId of assignedSubjectIds) {
+          if (st.scores[subId]) {
+            scopedScores[subId] = st.scores[subId];
+          }
+        }
+        return {
+          ...st,
+          scores: scopedScores,
+        };
+      });
+
+    res.json({
+      school: store.school,
+      subjects: assignedSubjects.map(toClientSubject),
+      students: scopedStudents,
+    });
+  });
+
+  app.put(
+    '/api/teacher/scores/:studentId/:subjectId',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const authUser = req.authUser!;
+      const studentId = String(req.params.studentId);
+      const subjectId = String(req.params.subjectId);
+
+      if (authUser.role !== 'admin' && !authUser.subjectIds.includes(subjectId)) {
+        res.status(403).json({ error: 'Anda tidak memiliki akses ke mata pelajaran ini.' });
+        return;
+      }
+
+      const store = readStore();
+      const student = store.students.find((s) => s.id === studentId);
+      if (!student) {
+        res.status(404).json({ error: 'Siswa tidak ditemukan.' });
+        return;
+      }
+
+      const cleanScores = sanitizeScores(req.body?.scores);
+      student.scores[subjectId] = cleanScores;
+      writeStore(store);
+
+      res.json({ studentId, subjectId, scores: cleanScores });
+    }
+  );
+
+  app.post(
+    '/api/teacher/scores/:subjectId/batch',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const authUser = req.authUser!;
+      const subjectId = String(req.params.subjectId);
+
+      if (authUser.role !== 'admin' && !authUser.subjectIds.includes(subjectId)) {
+        res.status(403).json({ error: 'Anda tidak memiliki akses ke mata pelajaran ini.' });
+        return;
+      }
+
+      const updates = Array.isArray(req.body?.updates) ? req.body.updates : [];
+      const store = readStore();
+
+      for (const item of updates) {
+        if (!item || typeof item.studentId !== 'string') continue;
+        const student = store.students.find((s) => s.id === item.studentId);
+        if (student) {
+          student.scores[subjectId] = sanitizeScores(item.scores);
+        }
+      }
+
+      writeStore(store);
+      res.json({ ok: true });
+    }
+  );
+
+  // --- Wali Kelas Portal Endpoints ---
+  app.get('/api/walikelas/workspace', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const authUser = req.authUser!;
+    if (authUser.role !== 'walikelas' && authUser.role !== 'admin') {
+      res.status(403).json({ error: 'Akses ditolak. Khusus Wali Kelas.' });
+      return;
+    }
+
+    const store = readStore();
+    const allClasses = getAllKnownClasses(store);
+    const managedClasses =
+      authUser.role === 'admin' ? allClasses : (authUser.managedClasses ?? []);
+    const allowedClassSet = new Set(managedClasses.map((c) => c.trim().toLowerCase()));
+
+    const scopedStudents = store.students.filter((st) =>
+      allowedClassSet.has((st.kelas || store.school.kelas || '').trim().toLowerCase())
+    );
+
+    const waliProfiles = getClientWaliKelasList(store).filter((w) =>
+      allowedClassSet.has(w.className.trim().toLowerCase())
+    );
+
+    res.json({
+      school: store.school,
+      printOptions: store.printOptions,
+      subjects: store.subjects.map(toClientSubject),
+      students: scopedStudents,
+      managedClasses,
+      waliProfiles,
+    });
+  });
+
+  app.put(
+    '/api/walikelas/students/:studentId',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const authUser = req.authUser!;
+      if (authUser.role !== 'walikelas' && authUser.role !== 'admin') {
+        res.status(403).json({ error: 'Akses ditolak. Khusus Wali Kelas.' });
+        return;
+      }
+
+      const studentId = String(req.params.studentId);
+      const store = readStore();
+      const idx = store.students.findIndex((s) => s.id === studentId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Siswa tidak ditemukan.' });
+        return;
+      }
+
+      const existing = store.students[idx];
+      const studentClass = (existing.kelas || store.school.kelas || '').trim().toLowerCase();
+      if (authUser.role === 'walikelas') {
+        const allowedClassSet = new Set(
+          (authUser.managedClasses ?? []).map((c) => c.trim().toLowerCase())
+        );
+        if (!allowedClassSet.has(studentClass)) {
+          res.status(403).json({
+            error: `Siswa ini berada di kelas ${existing.kelas}, bukan kelas asuhan Anda.`,
+          });
+          return;
+        }
+      }
+
+      const body = req.body ?? {};
+      store.students[idx] = {
+        ...existing,
+        attendance: {
+          sakit: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.sakit) || 0))),
+          izin: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.izin) || 0))),
+          tanpaKeterangan: Math.max(
+            0,
+            Math.min(365, Math.floor(Number(body.attendance?.tanpaKeterangan) || 0))
+          ),
+        },
+        catatan: sanitizeStr(body.catatan, 500, ''),
+      };
+
+      writeStore(store);
+      res.json({ student: store.students[idx] });
+    }
+  );
+
+  // --- Admin Endpoints ---
+  app.get(
+    '/api/admin/bootstrap',
+    requireAuth,
+    requireAdmin,
+    (_req: AuthenticatedRequest, res: Response) => {
+      const store = readStore();
+      res.json({
+        school: store.school,
+        printOptions: store.printOptions,
+        subjects: store.subjects.map(toClientSubject),
+        students: store.students,
+        waliKelasAccounts: getClientWaliKelasList(store),
+      });
+    }
+  );
+
+  app.put(
+    '/api/admin/school',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const store = readStore();
+      const s = req.body?.school;
+      const p = req.body?.printOptions;
+
+      if (s && typeof s === 'object') {
+        store.school = {
+          namaSekolah: sanitizeStr(s.namaSekolah, 120, store.school.namaSekolah),
+          alamatSekolah: sanitizeStr(s.alamatSekolah, 200, store.school.alamatSekolah),
+          kelas: sanitizeStr(s.kelas, 30, store.school.kelas),
+          fase: sanitizeStr(s.fase, 10, store.school.fase),
+          semester: sanitizeStr(s.semester, 10, store.school.semester),
+          tahunPelajaran: sanitizeStr(s.tahunPelajaran, 20, store.school.tahunPelajaran),
+          kotaTanggal: sanitizeStr(s.kotaTanggal, 80, store.school.kotaTanggal),
+          waliKelasNama: sanitizeStr(s.waliKelasNama, 100, store.school.waliKelasNama),
+          waliKelasNip: sanitizeStr(s.waliKelasNip, 40, ''),
+          kepalaSekolahNama: sanitizeStr(s.kepalaSekolahNama, 100, store.school.kepalaSekolahNama),
+          kepalaSekolahNip: sanitizeStr(s.kepalaSekolahNip, 40, ''),
+          kkmDefault: Math.max(0, Math.min(100, Number(s.kkmDefault) || 0)),
+          classes: Array.isArray(s.classes)
+            ? Array.from(
+                new Set<string>(
+                  (s.classes as unknown[])
+                    .map((c) => sanitizeStr(c, 30, ''))
+                    .filter((c): c is string => Boolean(c))
+                )
+              ).slice(0, 60)
+            : store.school.classes,
+        };
+      }
+
+      if (p && typeof p === 'object') {
+        store.printOptions = {
+          showOverallAverageRow: Boolean(p.showOverallAverageRow),
+          showQrSignatures: Boolean(p.showQrSignatures),
+          showParentSignLine: Boolean(p.showParentSignLine),
+          paperSize: p.paperSize === 'F4' ? 'F4' : 'A4',
+        };
+      }
+
+      writeStore(store);
+      res.json({ school: store.school, printOptions: store.printOptions });
+    }
+  );
+
+  app.post(
+    '/api/admin/students',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const store = readStore();
+      const body = req.body ?? {};
+      const id = `stu_${Date.now()}`;
+      const newStudent: StudentRecord = {
+        id,
+        name: sanitizeStr(body.name, 120, 'SISWA').toUpperCase(),
+        nis: sanitizeStr(body.nis, 30, '-'),
+        nisn: sanitizeStr(body.nisn, 30, ''),
+        kelas: sanitizeStr(body.kelas, 30, store.school.kelas),
+        ...(sanitizeStr(body.namaSekolah, 120, '')
+          ? { namaSekolah: sanitizeStr(body.namaSekolah, 120, '') }
+          : {}),
+        ...(sanitizeStr(body.alamatSekolah, 200, '')
+          ? { alamatSekolah: sanitizeStr(body.alamatSekolah, 200, '') }
+          : {}),
+        ...(sanitizeStr(body.fase, 10, '') ? { fase: sanitizeStr(body.fase, 10, '') } : {}),
+        ...(sanitizeStr(body.semester, 10, '')
+          ? { semester: sanitizeStr(body.semester, 10, '') }
+          : {}),
+        ...(sanitizeStr(body.tahunPelajaran, 20, '')
+          ? { tahunPelajaran: sanitizeStr(body.tahunPelajaran, 20, '') }
+          : {}),
+        enrolledSubjectIds: Array.isArray(body.enrolledSubjectIds)
+          ? body.enrolledSubjectIds.map(String).slice(0, 40)
+          : store.subjects.map((s) => s.id),
+        scores: {},
+        attendance: {
+          sakit: Math.max(0, Number(body.attendance?.sakit) || 0),
+          izin: Math.max(0, Number(body.attendance?.izin) || 0),
+          tanpaKeterangan: Math.max(0, Number(body.attendance?.tanpaKeterangan) || 0),
+        },
+        catatan: sanitizeStr(body.catatan, 500, 'Tetap semangat dalam belajar dan terus tingkatkan prestasimu!'),
+      };
+
+      store.students.push(newStudent);
+      const clsSet = new Set<string>(store.school.classes ?? [store.school.kelas]);
+      if (newStudent.kelas) clsSet.add(newStudent.kelas);
+      store.school.classes = Array.from(clsSet).sort((a, b) => a.localeCompare(b));
+      writeStore(store);
+      res.json({ student: newStudent });
+    }
+  );
+
+  app.post(
+    '/api/admin/students/import',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const incoming = Array.isArray(req.body?.students) ? req.body.students : null;
+      if (!incoming || incoming.length === 0) {
+        res.status(400).json({ error: 'Daftar siswa yang akan diimpor masih kosong.' });
+        return;
+      }
+      if (incoming.length > 500) {
+        res.status(400).json({ error: 'Maksimal 500 siswa dalam satu kali impor.' });
+        return;
+      }
+
+      const duplicateMode: 'skip' | 'update' | 'add' =
+        req.body?.duplicateMode === 'update'
+          ? 'update'
+          : req.body?.duplicateMode === 'add'
+            ? 'add'
+            : 'skip';
+      const applySchoolFromFirst = Boolean(req.body?.applySchoolFromFirst);
+
+      const store = readStore();
+      const subjIds = store.subjects.map((s) => s.id);
+      const classSet = new Set<string>(store.school.classes ?? [store.school.kelas]);
+
+      let importedCount = 0;
+      let updatedCount = 0;
+      let skippedCount = 0;
+      let appliedSchool = false;
+
+      incoming.forEach((raw: Record<string, unknown>, idx: number) => {
+        if (!raw || typeof raw !== 'object') {
+          skippedCount += 1;
+          return;
+        }
+        const name = sanitizeStr(raw.name, 120, '').toUpperCase();
+        if (!name) {
+          skippedCount += 1;
+          return;
+        }
+
+        const nis = sanitizeStr(raw.nis, 30, '-');
+        const nisn = sanitizeStr(raw.nisn, 30, '-');
+        const kelas = sanitizeStr(raw.kelas, 30, store.school.kelas) || store.school.kelas;
+        const namaSekolah = sanitizeStr(raw.namaSekolah, 120, '');
+        const alamatSekolah = sanitizeStr(raw.alamatSekolah, 200, '');
+        const fase = sanitizeStr(raw.fase, 10, '');
+        const semester = sanitizeStr(raw.semester, 10, '');
+        const tahunPelajaran = sanitizeStr(raw.tahunPelajaran, 20, '');
+
+        if (applySchoolFromFirst && !appliedSchool) {
+          if (namaSekolah) store.school.namaSekolah = namaSekolah.toUpperCase();
+          if (alamatSekolah) store.school.alamatSekolah = alamatSekolah.toUpperCase();
+          if (kelas) store.school.kelas = kelas;
+          if (fase) store.school.fase = fase;
+          if (semester) store.school.semester = semester;
+          if (tahunPelajaran) store.school.tahunPelajaran = tahunPelajaran;
+          appliedSchool = true;
+        }
+
+        classSet.add(kelas);
+
+        const existingIndex =
+          duplicateMode === 'add'
+            ? -1
+            : store.students.findIndex((st) => {
+                const sameNis = nis !== '-' && st.nis !== '-' && st.nis.toLowerCase() === nis.toLowerCase();
+                const sameNameAndClass =
+                  st.name.toLowerCase() === name.toLowerCase() &&
+                  st.kelas.toLowerCase() === kelas.toLowerCase();
+                return sameNis || sameNameAndClass;
+              });
+
+        if (existingIndex !== -1) {
+          if (duplicateMode === 'skip') {
+            skippedCount += 1;
+            return;
+          }
+          const existing = store.students[existingIndex];
+          store.students[existingIndex] = {
+            ...existing,
+            name,
+            nis: nis !== '-' ? nis : existing.nis,
+            nisn: nisn !== '-' ? nisn : existing.nisn,
+            kelas,
+            namaSekolah: namaSekolah || existing.namaSekolah,
+            alamatSekolah: alamatSekolah || existing.alamatSekolah,
+            fase: fase || existing.fase,
+            semester: semester || existing.semester,
+            tahunPelajaran: tahunPelajaran || existing.tahunPelajaran,
+          };
+          updatedCount += 1;
+          return;
+        }
+
+        const newStudent: StudentRecord = {
+          id: `stu_${Date.now()}_${idx}`,
+          name,
+          nis,
+          nisn,
+          kelas,
+          ...(namaSekolah ? { namaSekolah: namaSekolah.toUpperCase() } : {}),
+          ...(alamatSekolah ? { alamatSekolah: alamatSekolah.toUpperCase() } : {}),
+          ...(fase ? { fase } : {}),
+          ...(semester ? { semester } : {}),
+          ...(tahunPelajaran ? { tahunPelajaran } : {}),
+          enrolledSubjectIds: [...subjIds],
+          scores: {},
+          attendance: { sakit: 0, izin: 0, tanpaKeterangan: 0 },
+          catatan: 'Tetap semangat dalam belajar dan terus tingkatkan prestasimu!',
+        };
+        store.students.push(newStudent);
+        importedCount += 1;
+      });
+
+      store.school.classes = Array.from(classSet).filter(Boolean).sort((a, b) => a.localeCompare(b));
+      writeStore(store);
+
+      res.json({
+        students: store.students,
+        school: store.school,
+        importedCount,
+        updatedCount,
+        skippedCount,
+      });
+    }
+  );
+
+  app.put(
+    '/api/admin/students/:studentId',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const studentId = String(req.params.studentId);
+      const store = readStore();
+      const idx = store.students.findIndex((s) => s.id === studentId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Siswa tidak ditemukan.' });
+        return;
+      }
+
+      const body = req.body ?? {};
+      const existing = store.students[idx];
+      const nextScores: Record<string, number[]> = { ...existing.scores };
+      if (body.scores && typeof body.scores === 'object') {
+        for (const [subId, arr] of Object.entries(body.scores)) {
+          nextScores[subId] = sanitizeScores(arr);
+        }
+      }
+
+      const nextKelas = sanitizeStr(body.kelas, 30, existing.kelas);
+      const nextSchoolName =
+        body.namaSekolah !== undefined
+          ? sanitizeStr(body.namaSekolah, 120, '')
+          : existing.namaSekolah;
+      const nextAddress =
+        body.alamatSekolah !== undefined
+          ? sanitizeStr(body.alamatSekolah, 200, '')
+          : existing.alamatSekolah;
+      const nextFase =
+        body.fase !== undefined ? sanitizeStr(body.fase, 10, '') : existing.fase;
+      const nextSemester =
+        body.semester !== undefined ? sanitizeStr(body.semester, 10, '') : existing.semester;
+      const nextTahun =
+        body.tahunPelajaran !== undefined
+          ? sanitizeStr(body.tahunPelajaran, 20, '')
+          : existing.tahunPelajaran;
+
+      store.students[idx] = {
+        ...existing,
+        name: sanitizeStr(body.name, 120, existing.name).toUpperCase(),
+        nis: sanitizeStr(body.nis, 30, existing.nis),
+        nisn: sanitizeStr(body.nisn, 30, ''),
+        kelas: nextKelas,
+        ...(nextSchoolName ? { namaSekolah: nextSchoolName.toUpperCase() } : {}),
+        ...(nextAddress ? { alamatSekolah: nextAddress.toUpperCase() } : {}),
+        ...(nextFase ? { fase: nextFase } : {}),
+        ...(nextSemester ? { semester: nextSemester } : {}),
+        ...(nextTahun ? { tahunPelajaran: nextTahun } : {}),
+        enrolledSubjectIds: Array.isArray(body.enrolledSubjectIds)
+          ? body.enrolledSubjectIds.map(String).slice(0, 40)
+          : existing.enrolledSubjectIds,
+        scores: nextScores,
+        attendance: {
+          sakit: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.sakit) || 0))),
+          izin: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.izin) || 0))),
+          tanpaKeterangan: Math.max(
+            0,
+            Math.min(365, Math.floor(Number(body.attendance?.tanpaKeterangan) || 0))
+          ),
+        },
+        catatan: sanitizeStr(body.catatan, 500, ''),
+      };
+
+      if (nextKelas) {
+        const clsSet = new Set<string>(store.school.classes ?? [store.school.kelas]);
+        clsSet.add(nextKelas);
+        store.school.classes = Array.from(clsSet).sort((a, b) => a.localeCompare(b));
+      }
+
+      writeStore(store);
+      res.json({ student: store.students[idx] });
+    }
+  );
+
+  app.delete(
+    '/api/admin/students/:studentId',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const studentId = String(req.params.studentId);
+      const store = readStore();
+      store.students = store.students.filter((s) => s.id !== studentId);
+      writeStore(store);
+      res.json({ ok: true });
+    }
+  );
+
+  app.put(
+    '/api/admin/subjects',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const incomingList = Array.isArray(req.body?.subjects) ? req.body.subjects : null;
+      if (!incomingList) {
+        res.status(400).json({ error: 'Daftar mata pelajaran tidak valid.' });
+        return;
+      }
+
+      const store = readStore();
+      const prevMap = new Map(store.subjects.map((s) => [s.id, s]));
+
+      const updatedSubjects: SubjectRecord[] = incomingList.map((item: Record<string, unknown>, idx: number) => {
+        const id = sanitizeStr(item.id, 120, `mapel_${Date.now()}_${idx}`);
+        const prev = prevMap.get(id);
+        const suggestedUsername =
+          sanitizeUsername(item.teacherUsername) ??
+          prev?.teacherUsername ??
+          `guru_${id.replace(/[^a-z0-9]/gi, '').toLowerCase().slice(0, 20) || idx + 1}`;
+
+        return {
+          id,
+          name: sanitizeStr(item.name, 120, prev?.name ?? 'Mata Pelajaran'),
+          group: sanitizeStr(item.group, 120, prev?.group ?? DEFAULT_GROUP),
+          order: idx + 1,
+          teacherUsername: suggestedUsername,
+          teacherPasswordHash: prev?.teacherPasswordHash ?? '',
+          teacherName: sanitizeStr(item.teacherName, 100, prev?.teacherName ?? ''),
+          teacherNip: sanitizeStr(item.teacherNip, 40, prev?.teacherNip ?? ''),
+        };
+      });
+
+      const nextIds = new Set(updatedSubjects.map((s) => s.id));
+      for (const st of store.students) {
+        const currentSet = new Set(st.enrolledSubjectIds);
+        for (const s of updatedSubjects) {
+          if (!prevMap.has(s.id)) currentSet.add(s.id);
+        }
+        st.enrolledSubjectIds = Array.from(currentSet).filter((id) => nextIds.has(id));
+      }
+
+      store.subjects = updatedSubjects;
+      writeStore(store);
+      res.json({ subjects: store.subjects.map(toClientSubject) });
+    }
+  );
+
+  app.put(
+    '/api/admin/teacher-accounts/:subjectId',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const subjectId = String(req.params.subjectId);
+      const store = readStore();
+      const subj = store.subjects.find((s) => s.id === subjectId);
+      if (!subj) {
+        res.status(404).json({ error: 'Mata pelajaran tidak ditemukan.' });
+        return;
+      }
+
+      const username = sanitizeUsername(req.body?.teacherUsername);
+      if (!username) {
+        res.status(400).json({
+          error: 'Username minimal 3 karakter (huruf kecil, angka, titik, garis bawah, atau strip).',
+        });
+        return;
+      }
+
+      if (
+        (store.adminAccount && store.adminAccount.username === username) ||
+        (store.waliKelasAccounts ?? []).some((w) => w.username.toLowerCase() === username)
+      ) {
+        res.status(409).json({
+          error: 'Username tidak boleh sama dengan username Admin atau akun Wali Kelas.',
+        });
+        return;
+      }
+
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      if (newPassword && newPassword.length < 6) {
+        res.status(400).json({ error: 'Password baru minimal 6 karakter.' });
+        return;
+      }
+
+      const sameUserSubjects = store.subjects.filter(
+        (s) => s.id !== subjectId && s.teacherUsername.toLowerCase() === username
+      );
+
+      subj.teacherUsername = username;
+      if (req.body?.teacherEmail !== undefined) {
+        subj.teacherEmail = sanitizeStr(req.body.teacherEmail, 120, '').toLowerCase();
+      }
+      subj.teacherName = sanitizeStr(req.body?.teacherName, 100, subj.teacherName);
+      subj.teacherNip = sanitizeStr(req.body?.teacherNip, 40, '');
+
+      if (newPassword) {
+        const hashed = hashPassword(newPassword);
+        subj.teacherPasswordHash = hashed;
+        for (const other of sameUserSubjects) {
+          other.teacherPasswordHash = hashed;
+        }
+      } else if (!subj.teacherPasswordHash && sameUserSubjects[0]?.teacherPasswordHash) {
+        subj.teacherPasswordHash = sameUserSubjects[0].teacherPasswordHash;
+      }
+
+      writeStore(store);
+      res.json({ subjects: store.subjects.map(toClientSubject) });
+    }
+  );
+
+  app.post(
+    '/api/admin/teacher-accounts/bulk-provision',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const mode = req.body?.mode === 'uniform' ? 'uniform' : 'random';
+      const customPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+      const overwriteExisting = Boolean(req.body?.overwriteExisting);
+
+      if (mode === 'uniform' && customPassword.length < 6) {
+        res.status(400).json({ error: 'Password seragam minimal 6 karakter.' });
+        return;
+      }
+
+      const store = readStore();
+      const provisionedCredentials: Array<{
+        subjectId: string;
+        subjectName: string;
+        teacherName: string;
+        username: string;
+        password: string;
+      }> = [];
+
+      const generatedByUsername = new Map<string, { plain: string; hash: string }>();
+
+      for (const subj of store.subjects) {
+        if (!overwriteExisting && subj.teacherPasswordHash) {
+          continue;
+        }
+        const uname =
+          sanitizeUsername(subj.teacherUsername) ??
+          `guru_${subj.id.replace(/[^a-z0-9]/gi, '').toLowerCase()}`;
+        subj.teacherUsername = uname;
+
+        let pair = generatedByUsername.get(uname);
+        if (!pair) {
+          const plain = mode === 'uniform' ? customPassword : generateReadablePassword(8);
+          pair = { plain, hash: hashPassword(plain) };
+          generatedByUsername.set(uname, pair);
+        }
+
+        subj.teacherPasswordHash = pair.hash;
+        provisionedCredentials.push({
+          subjectId: subj.id,
+          subjectName: subj.name,
+          teacherName: subj.teacherName,
+          username: uname,
+          password: pair.plain,
+        });
+      }
+
+      writeStore(store);
+      res.json({
+        subjects: store.subjects.map(toClientSubject),
+        credentials: provisionedCredentials,
+      });
+    }
+  );
+
+  app.put(
+    '/api/admin/walikelas-accounts/:className',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const targetClass = sanitizeStr(safeDecodeParam(req.params.className), 30, '');
+      if (!targetClass) {
+        res.status(400).json({ error: 'Nama kelas tidak valid.' });
+        return;
+      }
+
+      const username = sanitizeUsername(req.body?.username);
+      if (!username) {
+        res.status(400).json({
+          error: 'Username minimal 3 karakter (huruf kecil, angka, titik, garis bawah, atau strip).',
+        });
+        return;
+      }
+
+      const store = readStore();
+      if (
+        (store.adminAccount && store.adminAccount.username === username) ||
+        store.subjects.some((s) => s.teacherUsername.toLowerCase() === username)
+      ) {
+        res.status(409).json({
+          error: 'Username tidak boleh sama dengan username Admin atau akun Guru Mapel.',
+        });
+        return;
+      }
+
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      if (newPassword && newPassword.length < 6) {
+        res.status(400).json({ error: 'Password baru minimal 6 karakter.' });
+        return;
+      }
+
+      if (!Array.isArray(store.waliKelasAccounts)) {
+        store.waliKelasAccounts = [];
+      }
+
+      let record = store.waliKelasAccounts.find(
+        (w) => w.className.trim().toLowerCase() === targetClass.toLowerCase()
+      );
+      if (!record) {
+        record = {
+          id: `wali_${targetClass.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${Date.now()}`,
+          className: targetClass,
+          username,
+          passwordHash: '',
+          fullName: `Wali Kelas ${targetClass}`,
+          nip: '',
+        };
+        store.waliKelasAccounts.push(record);
+      }
+
+      const sameUserAccounts = store.waliKelasAccounts.filter(
+        (w) => w.id !== record!.id && w.username.toLowerCase() === username
+      );
+
+      record.className = targetClass;
+      record.username = username;
+      if (req.body?.waliEmail !== undefined) {
+        record.waliEmail = sanitizeStr(req.body.waliEmail, 120, '').toLowerCase();
+      }
+      record.fullName = sanitizeStr(req.body?.fullName, 100, record.fullName || `Wali Kelas ${targetClass}`);
+      record.nip = sanitizeStr(req.body?.nip, 40, '');
+
+      if (newPassword) {
+        const hashed = hashPassword(newPassword);
+        record.passwordHash = hashed;
+        for (const other of sameUserAccounts) {
+          other.passwordHash = hashed;
+        }
+      } else if (!record.passwordHash && sameUserAccounts[0]?.passwordHash) {
+        record.passwordHash = sameUserAccounts[0].passwordHash;
+      }
+
+      if (targetClass.toLowerCase() === (store.school.kelas || '').trim().toLowerCase()) {
+        if (record.fullName) store.school.waliKelasNama = record.fullName;
+        store.school.waliKelasNip = record.nip;
+      }
+
+      const clsSet = new Set<string>(store.school.classes ?? [store.school.kelas]);
+      clsSet.add(targetClass);
+      store.school.classes = Array.from(clsSet).filter(Boolean).sort((a, b) => a.localeCompare(b));
+
+      writeStore(store);
+      res.json({
+        waliKelasAccounts: getClientWaliKelasList(store),
+        school: store.school,
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/walikelas-accounts/bulk-provision',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const mode = req.body?.mode === 'uniform' ? 'uniform' : 'random';
+      const customPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+      const overwriteExisting = Boolean(req.body?.overwriteExisting);
+      const incomingAccounts = Array.isArray(req.body?.accounts) ? req.body.accounts : [];
+
+      if (mode === 'uniform' && customPassword.length < 6) {
+        res.status(400).json({ error: 'Password seragam minimal 6 karakter.' });
+        return;
+      }
+
+      const store = readStore();
+      if (!Array.isArray(store.waliKelasAccounts)) {
+        store.waliKelasAccounts = [];
+      }
+
+      const incomingMap = new Map<
+        string,
+        { className: string; username?: string; fullName?: string; nip?: string; waliEmail?: string }
+      >();
+      const extraClasses: string[] = [];
+      for (const raw of incomingAccounts) {
+        if (!raw || typeof raw !== 'object') continue;
+        const cls = sanitizeStr((raw as Record<string, unknown>).className, 30, '');
+        if (!cls) continue;
+        extraClasses.push(cls);
+        incomingMap.set(cls.toLowerCase(), {
+          className: cls,
+          username: sanitizeUsername((raw as Record<string, unknown>).username) ?? undefined,
+          fullName: sanitizeStr((raw as Record<string, unknown>).fullName, 100, '') || undefined,
+          nip: sanitizeStr((raw as Record<string, unknown>).nip, 40, ''),
+          waliEmail: sanitizeStr((raw as Record<string, unknown>).waliEmail, 120, '').toLowerCase(),
+        });
+      }
+
+      const knownClasses = Array.from(new Set([...getAllKnownClasses(store), ...extraClasses])).sort(
+        (a, b) => a.localeCompare(b)
+      );
+      const credentials: Array<{
+        className: string;
+        fullName: string;
+        username: string;
+        password: string;
+      }> = [];
+      const generatedByUsername = new Map<string, { plain: string; hash: string }>();
+
+      for (const cls of knownClasses) {
+        const extra = incomingMap.get(cls.toLowerCase());
+        let record = store.waliKelasAccounts.find(
+          (w) => w.className.trim().toLowerCase() === cls.toLowerCase()
+        );
+        if (!record) {
+          const isDefaultClass = cls.toLowerCase() === (store.school.kelas || '').trim().toLowerCase();
+          record = {
+            id: `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${Date.now()}`,
+            className: cls,
+            username: extra?.username ?? defaultWaliUsername(cls),
+            waliEmail: extra?.waliEmail ?? '',
+            passwordHash: '',
+            fullName:
+              extra?.fullName ?? (isDefaultClass ? store.school.waliKelasNama : `Wali Kelas ${cls}`),
+            nip: extra?.nip ?? (isDefaultClass ? store.school.waliKelasNip : ''),
+          };
+          store.waliKelasAccounts.push(record);
+        } else if (extra) {
+          if (extra.fullName) record.fullName = extra.fullName;
+          if (extra.nip !== undefined) record.nip = extra.nip;
+          if (extra.waliEmail !== undefined) record.waliEmail = extra.waliEmail;
+          if (extra.username) record.username = extra.username;
+        }
+
+        if (!overwriteExisting && record.passwordHash) {
+          continue;
+        }
+
+        let uname = sanitizeUsername(record.username) ?? defaultWaliUsername(cls);
+        if (
+          (store.adminAccount && store.adminAccount.username === uname) ||
+          store.subjects.some((s) => s.teacherUsername.toLowerCase() === uname)
+        ) {
+          uname = `walikelas_${cls.toLowerCase().replace(/[^a-z0-9]/g, '') || 'kelas'}`;
+        }
+        record.username = uname;
+
+        let pair = generatedByUsername.get(uname);
+        if (!pair) {
+          const plain = mode === 'uniform' ? customPassword : generateReadablePassword(8);
+          pair = { plain, hash: hashPassword(plain) };
+          generatedByUsername.set(uname, pair);
+        }
+
+        record.passwordHash = pair.hash;
+        credentials.push({
+          className: cls,
+          fullName: record.fullName,
+          username: uname,
+          password: pair.plain,
+        });
+      }
+
+      const clsSet = new Set<string>(store.school.classes ?? [store.school.kelas]);
+      for (const cls of knownClasses) clsSet.add(cls);
+      store.school.classes = Array.from(clsSet).filter(Boolean).sort((a, b) => a.localeCompare(b));
+
+      writeStore(store);
+      res.json({
+        waliKelasAccounts: getClientWaliKelasList(store),
+        credentials,
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/restore',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const payload = req.body;
+      if (!payload || !payload.school || !Array.isArray(payload.subjects) || !Array.isArray(payload.students)) {
+        res.status(400).json({ error: 'Format data cadangan tidak valid.' });
+        return;
+      }
+
+      const store = readStore();
+      const prevSubjMap = new Map(store.subjects.map((s) => [s.id, s]));
+
+      store.school = {
+        namaSekolah: sanitizeStr(payload.school.namaSekolah, 120, store.school.namaSekolah),
+        alamatSekolah: sanitizeStr(payload.school.alamatSekolah, 200, store.school.alamatSekolah),
+        kelas: sanitizeStr(payload.school.kelas, 30, store.school.kelas),
+        fase: sanitizeStr(payload.school.fase, 10, store.school.fase),
+        semester: sanitizeStr(payload.school.semester, 10, store.school.semester),
+        tahunPelajaran: sanitizeStr(payload.school.tahunPelajaran, 20, store.school.tahunPelajaran),
+        kotaTanggal: sanitizeStr(payload.school.kotaTanggal, 80, store.school.kotaTanggal),
+        waliKelasNama: sanitizeStr(payload.school.waliKelasNama, 100, store.school.waliKelasNama),
+        waliKelasNip: sanitizeStr(payload.school.waliKelasNip, 40, ''),
+        kepalaSekolahNama: sanitizeStr(
+          payload.school.kepalaSekolahNama,
+          100,
+          store.school.kepalaSekolahNama
+        ),
+        kepalaSekolahNip: sanitizeStr(payload.school.kepalaSekolahNip, 40, ''),
+        kkmDefault: Math.max(0, Math.min(100, Number(payload.school.kkmDefault) || 75)),
+        classes: Array.isArray(payload.school.classes)
+          ? Array.from(
+              new Set<string>(
+                (payload.school.classes as unknown[])
+                  .map((c) => sanitizeStr(c, 30, ''))
+                  .filter((c): c is string => Boolean(c))
+              )
+            ).slice(0, 60)
+          : undefined,
+      };
+
+      if (payload.printOptions) {
+        store.printOptions = {
+          showOverallAverageRow: Boolean(payload.printOptions.showOverallAverageRow),
+          showQrSignatures: Boolean(payload.printOptions.showQrSignatures),
+          showParentSignLine: Boolean(payload.printOptions.showParentSignLine),
+          paperSize: payload.printOptions.paperSize === 'F4' ? 'F4' : 'A4',
+        };
+      }
+
+      store.subjects = payload.subjects.map((s: Record<string, unknown>, idx: number) => {
+        const id = sanitizeStr(s.id, 120, `mapel_${idx + 1}`);
+        const prev = prevSubjMap.get(id);
+        return {
+          id,
+          name: sanitizeStr(s.name, 120, 'Mata Pelajaran'),
+          group: sanitizeStr(s.group, 120, DEFAULT_GROUP),
+          order: idx + 1,
+          teacherUsername:
+            sanitizeUsername(s.teacherUsername) ??
+            prev?.teacherUsername ??
+            `guru_${id.replace(/[^a-z0-9]/gi, '').toLowerCase()}`,
+          teacherPasswordHash: prev?.teacherPasswordHash ?? '',
+          teacherName: sanitizeStr(s.teacherName, 100, prev?.teacherName ?? ''),
+          teacherNip: sanitizeStr(s.teacherNip, 40, prev?.teacherNip ?? ''),
+        };
+      });
+
+      const subjIds = store.subjects.map((s) => s.id);
+      store.students = payload.students.map((st: Record<string, unknown>, idx: number) => {
+        const cleanScores: Record<string, number[]> = {};
+        if (st.scores && typeof st.scores === 'object') {
+          for (const [k, v] of Object.entries(st.scores)) {
+            cleanScores[k] = sanitizeScores(v);
+          }
+        }
+        const att = (st.attendance ?? {}) as Record<string, unknown>;
+        return {
+          id: sanitizeStr(st.id, 120, `stu_${idx + 1}`),
+          name: sanitizeStr(st.name, 120, 'SISWA').toUpperCase(),
+          nis: sanitizeStr(st.nis, 30, '-'),
+          nisn: sanitizeStr(st.nisn, 30, ''),
+          kelas: sanitizeStr(st.kelas, 30, store.school.kelas),
+          enrolledSubjectIds: Array.isArray(st.enrolledSubjectIds)
+            ? st.enrolledSubjectIds.map(String)
+            : [...subjIds],
+          scores: cleanScores,
+          attendance: {
+            sakit: Math.max(0, Number(att.sakit) || 0),
+            izin: Math.max(0, Number(att.izin) || 0),
+            tanpaKeterangan: Math.max(0, Number(att.tanpaKeterangan) || 0),
+          },
+          catatan: sanitizeStr(st.catatan, 500, ''),
+        };
+      });
+
+      writeStore(store);
+      res.json({
+        school: store.school,
+        printOptions: store.printOptions,
+        subjects: store.subjects.map(toClientSubject),
+        students: store.students,
+        waliKelasAccounts: getClientWaliKelasList(store),
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/reset',
+    requireAuth,
+    requireAdmin,
+    (_req: AuthenticatedRequest, res: Response) => {
+      const prevStore = readStore();
+      const fresh = createInitialStore();
+      fresh.adminAccount = prevStore.adminAccount;
+
+      const prevMap = new Map(prevStore.subjects.map((s) => [s.id, s]));
+      for (const s of fresh.subjects) {
+        const old = prevMap.get(s.id);
+        if (old) {
+          s.teacherUsername = old.teacherUsername;
+          s.teacherPasswordHash = old.teacherPasswordHash;
+          s.teacherName = old.teacherName;
+          s.teacherNip = old.teacherNip;
+        }
+      }
+
+      const prevWaliMap = new Map(
+        (prevStore.waliKelasAccounts ?? []).map((w) => [w.className.trim().toLowerCase(), w])
+      );
+      for (const w of fresh.waliKelasAccounts ?? []) {
+        const old = prevWaliMap.get(w.className.trim().toLowerCase());
+        if (old) {
+          w.username = old.username;
+          w.passwordHash = old.passwordHash;
+          w.fullName = old.fullName;
+          w.nip = old.nip;
+        }
+      }
+
+      writeStore(fresh);
+      res.json({
+        school: fresh.school,
+        printOptions: fresh.printOptions,
+        subjects: fresh.subjects.map(toClientSubject),
+        students: fresh.students,
+        waliKelasAccounts: getClientWaliKelasList(fresh),
+      });
+    }
+  );
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const message = err instanceof Error ? err.message : 'Terjadi kesalahan pada server.';
+    res.status(500).json({ error: message });
+  });
+
+  return app;
+}

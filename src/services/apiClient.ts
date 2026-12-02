@@ -1,0 +1,285 @@
+import {
+  AuthUser,
+  PrintOptions,
+  ProvisionedCredential,
+  ProvisionedWaliCredential,
+  SasDatabase,
+  SchoolConfig,
+  Student,
+  Subject,
+  WaliKelasAccount,
+} from '../types/sas';
+
+// Session Bearer token held strictly in JS memory (never localStorage/sessionStorage)
+let inMemoryToken: string | null = null;
+
+export function setAuthToken(token: string | null) {
+  inMemoryToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryToken;
+}
+
+async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers);
+  if (!headers.has('Content-Type') && options.body) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (inMemoryToken) {
+    headers.set('Authorization', `Bearer ${inMemoryToken}`);
+  }
+
+  const res = await fetch(url, { ...options, headers });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `Permintaan gagal (${res.status})`);
+  }
+  return data;
+}
+
+export interface AuthStatusResponse {
+  adminClaimed: boolean;
+  envPasscodeActive: boolean;
+  googleLoginAvailable: boolean;
+}
+
+export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
+  return apiFetch<AuthStatusResponse>('/api/auth/status');
+}
+
+export async function bootstrapAdminAccount(payload: {
+  username: string;
+  password: string;
+  displayName: string;
+}): Promise<{ token: string; user: AuthUser }> {
+  const res = await apiFetch<{ token: string; user: AuthUser }>('/api/auth/bootstrap-admin', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  setAuthToken(res.token);
+  return res;
+}
+
+export async function loginWithPassword(
+  username: string,
+  password: string
+): Promise<{ token: string; user: AuthUser }> {
+  const res = await apiFetch<{ token: string; user: AuthUser }>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username, password }),
+  });
+  setAuthToken(res.token);
+  return res;
+}
+
+export async function loginWithGoogleToken(
+  idToken: string
+): Promise<{ token: string; user: AuthUser }> {
+  const res = await apiFetch<{ token: string; user: AuthUser }>('/api/auth/google', {
+    method: 'POST',
+    body: JSON.stringify({ idToken }),
+  });
+  setAuthToken(res.token);
+  return res;
+}
+
+export async function fetchAdminBootstrap(): Promise<SasDatabase> {
+  return apiFetch<SasDatabase>('/api/admin/bootstrap');
+}
+
+export async function fetchTeacherWorkspace(): Promise<{
+  school: SchoolConfig;
+  subjects: Subject[];
+  students: Student[];
+}> {
+  return apiFetch('/api/teacher/workspace');
+}
+
+export async function saveSchoolConfigApi(
+  school: SchoolConfig,
+  printOptions: PrintOptions
+): Promise<{ school: SchoolConfig; printOptions: PrintOptions }> {
+  return apiFetch('/api/admin/school', {
+    method: 'PUT',
+    body: JSON.stringify({ school, printOptions }),
+  });
+}
+
+export async function addStudentApi(student: Omit<Student, 'id'>): Promise<{ student: Student }> {
+  return apiFetch('/api/admin/students', {
+    method: 'POST',
+    body: JSON.stringify(student),
+  });
+}
+
+export async function updateStudentApi(student: Student): Promise<{ student: Student }> {
+  return apiFetch(`/api/admin/students/${encodeURIComponent(student.id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(student),
+  });
+}
+
+export async function deleteStudentApi(studentId: string): Promise<void> {
+  await apiFetch(`/api/admin/students/${encodeURIComponent(studentId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export interface ImportStudentPayloadItem {
+  name: string;
+  nis: string;
+  nisn: string;
+  kelas: string;
+  namaSekolah?: string;
+  alamatSekolah?: string;
+  fase?: string;
+  semester?: string;
+  tahunPelajaran?: string;
+}
+
+export async function importStudentsApi(payload: {
+  students: ImportStudentPayloadItem[];
+  duplicateMode: 'skip' | 'update' | 'add';
+  applySchoolFromFirst: boolean;
+}): Promise<{
+  students: Student[];
+  school: SchoolConfig;
+  importedCount: number;
+  updatedCount: number;
+  skippedCount: number;
+}> {
+  return apiFetch('/api/admin/students/import', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function saveSubjectsListApi(subjects: Subject[]): Promise<{ subjects: Subject[] }> {
+  return apiFetch('/api/admin/subjects', {
+    method: 'PUT',
+    body: JSON.stringify({ subjects }),
+  });
+}
+
+export async function saveTeacherAccountApi(
+  subjectId: string,
+  payload: {
+    teacherUsername: string;
+    teacherEmail?: string;
+    teacherName: string;
+    teacherNip: string;
+    newPassword?: string;
+  }
+): Promise<{ subjects: Subject[] }> {
+  return apiFetch(`/api/admin/teacher-accounts/${encodeURIComponent(subjectId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bulkProvisionTeacherAccountsApi(payload: {
+  mode: 'random' | 'uniform';
+  password?: string;
+  overwriteExisting: boolean;
+}): Promise<{ subjects: Subject[]; credentials: ProvisionedCredential[] }> {
+  return apiFetch('/api/admin/teacher-accounts/bulk-provision', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function saveTeacherSubjectScoreApi(
+  studentId: string,
+  subjectId: string,
+  scores: number[]
+): Promise<{ studentId: string; subjectId: string; scores: number[] }> {
+  return apiFetch(
+    `/api/teacher/scores/${encodeURIComponent(studentId)}/${encodeURIComponent(subjectId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ scores }),
+    }
+  );
+}
+
+export async function batchSaveTeacherSubjectScoresApi(
+  subjectId: string,
+  updates: Array<{ studentId: string; scores: number[] }>
+): Promise<void> {
+  await apiFetch(`/api/teacher/scores/${encodeURIComponent(subjectId)}/batch`, {
+    method: 'POST',
+    body: JSON.stringify({ updates }),
+  });
+}
+
+export async function saveWaliKelasAccountApi(
+  className: string,
+  payload: {
+    username: string;
+    waliEmail?: string;
+    fullName: string;
+    nip: string;
+    newPassword?: string;
+  }
+): Promise<{ waliKelasAccounts: WaliKelasAccount[]; school?: SchoolConfig }> {
+  return apiFetch(`/api/admin/walikelas-accounts/${encodeURIComponent(className)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function bulkProvisionWaliKelasAccountsApi(payload: {
+  mode: 'random' | 'uniform';
+  password?: string;
+  overwriteExisting: boolean;
+  accounts?: Array<{
+    className: string;
+    username?: string;
+    fullName?: string;
+    nip?: string;
+    waliEmail?: string;
+  }>;
+}): Promise<{ waliKelasAccounts: WaliKelasAccount[]; credentials: ProvisionedWaliCredential[] }> {
+  return apiFetch('/api/admin/walikelas-accounts/bulk-provision', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchWaliKelasWorkspace(): Promise<{
+  school: SchoolConfig;
+  printOptions: PrintOptions;
+  subjects: Subject[];
+  students: Student[];
+  managedClasses: string[];
+  waliProfiles: WaliKelasAccount[];
+}> {
+  return apiFetch('/api/walikelas/workspace');
+}
+
+export async function updateWaliKelasStudentNotesApi(
+  studentId: string,
+  payload: {
+    attendance: { sakit: number; izin: number; tanpaKeterangan: number };
+    catatan: string;
+  }
+): Promise<{ student: Student }> {
+  return apiFetch(`/api/walikelas/students/${encodeURIComponent(studentId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function restoreDatabaseApi(db: SasDatabase): Promise<SasDatabase> {
+  return apiFetch<SasDatabase>('/api/admin/restore', {
+    method: 'POST',
+    body: JSON.stringify(db),
+  });
+}
+
+export async function resetDatabaseApi(): Promise<SasDatabase> {
+  return apiFetch<SasDatabase>('/api/admin/reset', {
+    method: 'POST',
+  });
+}

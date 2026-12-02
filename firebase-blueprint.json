@@ -1,0 +1,178 @@
+{
+  "entities": {
+    "SchoolSettings": {
+      "title": "SchoolSettings",
+      "description": "Global school configuration, class list, signatories, and print preferences.",
+      "type": "object",
+      "properties": {
+        "namaSekolah": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "alamatSekolah": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "kelas": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "fase": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "semester": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "tahunPelajaran": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "kotaTanggal": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "waliKelasNama": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "waliKelasNip": { "type": "string", "maxLength": 40 },
+        "kepalaSekolahNama": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "kepalaSekolahNip": { "type": "string", "maxLength": 40 },
+        "kkmDefault": { "type": "number" },
+        "classes": { "type": "array" },
+        "showOverallAverageRow": { "type": "boolean" },
+        "showQrSignatures": { "type": "boolean" },
+        "showParentSignLine": { "type": "boolean" },
+        "paperSize": { "type": "string", "enum": ["A4", "F4"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "namaSekolah",
+        "alamatSekolah",
+        "kelas",
+        "fase",
+        "semester",
+        "tahunPelajaran",
+        "kotaTanggal",
+        "waliKelasNama",
+        "kepalaSekolahNama",
+        "kkmDefault",
+        "updatedAt"
+      ]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "A school subject with assigned teacher metadata and authorized viewer emails.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "group": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "order": { "type": "number" },
+        "teacherUsername": { "type": "string", "maxLength": 40 },
+        "teacherEmail": { "type": "string", "maxLength": 120 },
+        "teacherName": { "type": "string", "maxLength": 100 },
+        "teacherNip": { "type": "string", "maxLength": 40 },
+        "allowedViewerEmails": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name",
+        "group",
+        "order",
+        "teacherEmail",
+        "teacherName",
+        "allowedViewerEmails",
+        "updatedAt"
+      ]
+    },
+    "WaliKelasAccount": {
+      "title": "WaliKelasAccount",
+      "description": "Homeroom teacher profile mapped to a class and optional verified Google email.",
+      "type": "object",
+      "properties": {
+        "className": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "waliEmail": { "type": "string", "maxLength": 120 },
+        "fullName": { "type": "string", "maxLength": 100 },
+        "nip": { "type": "string", "maxLength": 40 },
+        "hasPassword": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["className", "username", "waliEmail", "fullName", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Student profile, attendance, homeroom note, and authorized teacher/wali lists.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nis": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "nisn": { "type": "string", "maxLength": 30 },
+        "kelas": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "namaSekolah": { "type": "string", "maxLength": 120 },
+        "alamatSekolah": { "type": "string", "maxLength": 200 },
+        "fase": { "type": "string", "maxLength": 10 },
+        "semester": { "type": "string", "maxLength": 10 },
+        "tahunPelajaran": { "type": "string", "maxLength": 20 },
+        "sakit": { "type": "number" },
+        "izin": { "type": "number" },
+        "tanpaKeterangan": { "type": "number" },
+        "catatan": { "type": "string", "maxLength": 500 },
+        "allowedTeacherEmails": { "type": "array" },
+        "allowedWaliEmails": { "type": "array" },
+        "enrolledSubjectIds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name",
+        "nis",
+        "kelas",
+        "sakit",
+        "izin",
+        "tanpaKeterangan",
+        "catatan",
+        "allowedTeacherEmails",
+        "allowedWaliEmails",
+        "enrolledSubjectIds",
+        "updatedAt"
+      ]
+    },
+    "SubjectScore": {
+      "title": "SubjectScore",
+      "description": "Sumatif scores for a single student and subject, editable by assigned teacher or admin and readable by assigned wali kelas.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "subjectId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "teacherEmail": { "type": "string", "maxLength": 120 },
+        "allowedWaliEmails": { "type": "array" },
+        "scores": { "type": "array" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "studentId",
+        "subjectId",
+        "teacherEmail",
+        "allowedWaliEmails",
+        "scores",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Optional admin elevation record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SchoolSettings" },
+      "description": "Singleton school configuration document (/settings/school)."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Subject definitions and assigned teacher accounts."
+    },
+    "/waliKelasAccounts/{waliId}": {
+      "schema": { "$ref": "#/entities/WaliKelasAccount" },
+      "description": "Per-class homeroom teacher (Wali Kelas) mappings."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Student records with attendance, homeroom note, and teacher/wali access lists."
+    },
+    "/subjectScores/{scoreId}": {
+      "schema": { "$ref": "#/entities/SubjectScore" },
+      "description": "Per-student, per-subject sumatif scores keyed as {studentId}__{subjectId}."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Admin role documents."
+    }
+  }
+}
