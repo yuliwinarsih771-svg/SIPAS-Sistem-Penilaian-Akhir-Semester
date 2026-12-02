@@ -13,6 +13,13 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidCredentialUsername(username) {
+      return username is string
+        && username.size() >= 3
+        && username.size() <= 40
+        && username.matches('^[a-z0-9._-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -108,6 +115,22 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidWaliKelasCredential(data, username) {
+      return data.keys().hasAll(['username', 'passwordHash', 'classNames', 'displayName', 'updatedAt'])
+        && data.keys().hasOnly(['username', 'passwordHash', 'classNames', 'displayName', 'updatedAt'])
+        && data.username is string
+        && data.username == username
+        && data.username.size() >= 3 && data.username.size() <= 40
+        && data.username.matches('^[a-z0-9._-]+$')
+        && data.passwordHash is string
+        && data.passwordHash.size() >= 20 && data.passwordHash.size() <= 200
+        && data.classNames is list
+        && data.classNames.size() >= 1 && data.classNames.size() <= 20
+        && data.classNames[0] is string
+        && data.displayName is string && data.displayName.size() <= 100
+        && data.updatedAt == request.time;
+    }
+
     function isValidStudent(data) {
       return data.keys().hasAll([
           'name', 'nis', 'kelas', 'sakit', 'izin', 'tanpaKeterangan',
@@ -198,7 +221,7 @@ service cloud.firestore {
       allow delete: if isValidId(subjectId) && isAdmin();
     }
 
-    // Wali Kelas Accounts
+    // Wali Kelas Accounts (PII isolated to Admin or matching verified Google email)
     match /waliKelasAccounts/{waliId} {
       allow get: if isValidId(waliId) && (
         isAdmin() || (isSignedIn() && existing().waliEmail == authEmail())
@@ -207,6 +230,16 @@ service cloud.firestore {
       allow create: if isValidId(waliId) && isAdmin() && isValidWaliKelasAccount(incoming());
       allow update: if isValidId(waliId) && isAdmin() && isValidWaliKelasAccount(incoming());
       allow delete: if isValidId(waliId) && isAdmin();
+    }
+
+    // Wali Kelas Credentials (Hashed username/password lookup only, no PII, no list)
+    match /waliKelasCredentials/{username} {
+      allow get: if isValidCredentialUsername(username);
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && isValidCredentialUsername(username)
+        && isValidWaliKelasCredential(incoming(), username);
+      allow delete: if isAdmin() && isValidCredentialUsername(username);
     }
 
     // Students

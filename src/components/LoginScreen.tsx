@@ -182,7 +182,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
           <p className="text-xs leading-relaxed text-slate-500">
             {mode === 'setup'
               ? 'Buat username dan password Admin untuk akses server lokal.'
-              : 'Untuk akses lokal dengan username & password dari Admin.'}
+              : 'Gunakan username & password yang diatur Admin (termasuk akun Wali Kelas Cloud).'}
           </p>
         </div>
 

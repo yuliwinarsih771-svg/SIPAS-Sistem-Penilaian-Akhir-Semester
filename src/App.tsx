@@ -84,6 +84,7 @@ import {
 } from './services/apiClient';
 
 const loadFirestoreDb = () => import('./services/firestoreDb');
+const loadPasswordHash = () => import('./utils/passwordHash');
 import {
   ActiveTab,
   AuthUser,
@@ -554,31 +555,41 @@ export default function App() {
     }
   ) {
     if (isCloudMode) {
-      const existingWali = (databaseRef.current.waliKelasAccounts ?? []).find(
-        (w) => w.className.trim().toLowerCase() === className.trim().toLowerCase()
-      );
-      let nextHasPassword = Boolean(existingWali?.hasPassword);
+      const [{ saveWaliAccountFirestore }, { hashPasswordClient, isValidCredentialUsername }] =
+        await Promise.all([loadFirestoreDb(), loadPasswordHash()]);
 
-      if (payload.newPassword) {
-        const apiRes = await runWithAdminServerAuth(() =>
-          saveWaliKelasAccountApi(className, payload)
+      const cleanUsername = payload.username.trim().toLowerCase();
+      if (!isValidCredentialUsername(cleanUsername)) {
+        throw new Error(
+          'Username minimal 3 karakter (huruf kecil, angka, titik, garis bawah, atau strip).'
         );
-        const updatedAcc = apiRes.waliKelasAccounts.find(
-          (w) => w.className.trim().toLowerCase() === className.trim().toLowerCase()
-        );
-        nextHasPassword = Boolean(updatedAcc?.hasPassword ?? true);
-      } else {
-        await runWithAdminServerAuth(() =>
-          saveWaliKelasAccountApi(className, payload)
-        ).catch(() => null);
+      }
+      if (payload.newPassword && payload.newPassword.length < 6) {
+        throw new Error('Password baru minimal 6 karakter.');
       }
 
-      const { saveWaliAccountFirestore } = await loadFirestoreDb();
+      const passwordHash = payload.newPassword
+        ? await hashPasswordClient(payload.newPassword)
+        : undefined;
+
       await saveWaliAccountFirestore(
         className,
-        { ...payload, hasPassword: nextHasPassword },
+        {
+          ...payload,
+          username: cleanUsername,
+          passwordHash,
+          hasPassword: passwordHash ? true : undefined,
+        },
         databaseRef.current
       );
+
+      // Best-effort sync with local Express store when available
+      const hasToken = await ensureServerAdminToken(false).catch(() => false);
+      if (hasToken) {
+        await saveWaliKelasAccountApi(className, { ...payload, username: cleanUsername }).catch(
+          () => null
+        );
+      }
       return;
     }
     const res = await saveWaliKelasAccountApi(className, payload);
@@ -595,10 +606,119 @@ export default function App() {
     overwriteExisting: boolean;
   }): Promise<ProvisionedWaliCredential[]> {
     if (isCloudMode) {
-      const res = await runWithAdminServerAuth(() => bulkProvisionWaliKelasAccountsApi(payload));
-      const { syncBulkWaliAccountsFirestore } = await loadFirestoreDb();
-      await syncBulkWaliAccountsFirestore(res.waliKelasAccounts, databaseRef.current);
-      return res.credentials;
+      if (payload.mode === 'uniform' && (payload.password ?? '').length < 6) {
+        throw new Error('Password seragam minimal 6 karakter.');
+      }
+
+      const [
+        { syncBulkWaliAccountsFirestore },
+        { generateReadablePasswordClient, hashPasswordClient, isValidCredentialUsername },
+      ] = await Promise.all([loadFirestoreDb(), loadPasswordHash()]);
+
+      const dbSnap = databaseRef.current;
+      const existingByClass = new Map(
+        (dbSnap.waliKelasAccounts ?? []).map((w) => [w.className.trim().toLowerCase(), w])
+      );
+      const subjectUsernames = new Set(
+        dbSnap.subjects.map((s) => s.teacherUsername.trim().toLowerCase()).filter(Boolean)
+      );
+
+      const knownClasses = Array.from(
+        new Set(
+          [
+            dbSnap.school.kelas,
+            ...(dbSnap.school.classes ?? []),
+            ...dbSnap.students.map((st) => st.kelas),
+            ...(dbSnap.waliKelasAccounts ?? []).map((w) => w.className),
+          ]
+            .map((c) => (c || '').trim())
+            .filter(Boolean)
+        )
+      ).sort((a, b) => a.localeCompare(b));
+
+      const nextAccounts: WaliKelasAccount[] = [];
+      const credentials: ProvisionedWaliCredential[] = [];
+      const credentialHashesByUsername: Record<string, string> = {};
+      const generatedByUsername = new Map<string, { plain: string; hash: string }>();
+
+      for (const cls of knownClasses) {
+        const existing = existingByClass.get(cls.toLowerCase());
+        const slug = cls.toLowerCase().replace(/[^a-z0-9]/g, '') || 'kelas';
+        const isDefaultClass = cls.toLowerCase() === (dbSnap.school.kelas || '').trim().toLowerCase();
+
+        let uname = (existing?.username ?? `wali_${slug}`).trim().toLowerCase();
+        if (!isValidCredentialUsername(uname) || uname === 'admin' || subjectUsernames.has(uname)) {
+          uname = `walikelas_${slug}`;
+        }
+
+        const fullName =
+          existing?.fullName?.trim() ||
+          (isDefaultClass ? dbSnap.school.waliKelasNama : `Wali Kelas ${cls}`);
+        const nip = existing?.nip ?? (isDefaultClass ? dbSnap.school.waliKelasNip : '');
+        const waliEmail = existing?.waliEmail ?? '';
+        const id = existing?.id || `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+
+        const alreadyHasPassword = Boolean(existing?.hasPassword);
+        if (!payload.overwriteExisting && alreadyHasPassword) {
+          nextAccounts.push({
+            id,
+            className: cls,
+            username: uname,
+            waliEmail,
+            fullName,
+            nip,
+            hasPassword: true,
+          });
+          continue;
+        }
+
+        let pair = generatedByUsername.get(uname);
+        if (!pair) {
+          const plain =
+            payload.mode === 'uniform'
+              ? (payload.password as string)
+              : generateReadablePasswordClient(8);
+          const hash = await hashPasswordClient(plain);
+          pair = { plain, hash };
+          generatedByUsername.set(uname, pair);
+        }
+
+        credentialHashesByUsername[uname] = pair.hash;
+        nextAccounts.push({
+          id,
+          className: cls,
+          username: uname,
+          waliEmail,
+          fullName,
+          nip,
+          hasPassword: true,
+        });
+        credentials.push({
+          className: cls,
+          fullName,
+          username: uname,
+          password: pair.plain,
+        });
+      }
+
+      await syncBulkWaliAccountsFirestore(nextAccounts, dbSnap, credentialHashesByUsername);
+
+      // Best-effort sync to local Express store if active
+      const hasToken = await ensureServerAdminToken(false).catch(() => false);
+      if (hasToken) {
+        await bulkProvisionWaliKelasAccountsApi({
+          ...payload,
+          accounts: nextAccounts.map((acc) => ({
+            className: acc.className,
+            username: acc.username,
+            fullName: acc.fullName,
+            nip: acc.nip,
+            waliEmail: acc.waliEmail,
+          })),
+        }).catch(() => null);
+      }
+
+      return credentials;
     }
     const res = await bulkProvisionWaliKelasAccountsApi(payload);
     setDatabase((prev) => ({ ...prev, waliKelasAccounts: res.waliKelasAccounts }));

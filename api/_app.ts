@@ -44,23 +44,32 @@ const SESSION_SECRET: Buffer = process.env.SESSION_SECRET
   : crypto.randomBytes(32);
 
 // Initialize Firebase Admin ONLY for verifyIdToken (zero IAM required)
-function resolveFirebaseProjectId(): string {
-  const envId = (
+function resolveFirebaseConfig(): { projectId: string; databaseId: string } {
+  const envProjectId = (
     process.env.FIREBASE_PROJECT_ID ||
     process.env.VITE_FIREBASE_PROJECT_ID ||
     ''
   ).trim();
-  if (envId && envId !== 'remixed-project-id') {
-    return envId;
+  const envDatabaseId = (
+    process.env.FIREBASE_DATABASE_ID ||
+    process.env.VITE_FIREBASE_DATABASE_ID ||
+    ''
+  ).trim();
+
+  if (envProjectId && envProjectId !== 'remixed-project-id') {
+    return { projectId: envProjectId, databaseId: envDatabaseId || '(default)' };
   }
 
   try {
     const req = createRequire(import.meta.url);
     for (const relPath of ['../firebase-applet-config.json', './firebase-applet-config.json']) {
       try {
-        const cfg = req(relPath) as { projectId?: string };
+        const cfg = req(relPath) as { projectId?: string; firestoreDatabaseId?: string };
         if (cfg?.projectId && cfg.projectId !== 'remixed-project-id') {
-          return cfg.projectId;
+          return {
+            projectId: cfg.projectId,
+            databaseId: cfg.firestoreDatabaseId?.trim() || envDatabaseId || '(default)',
+          };
         }
       } catch {
         // Try next relative path
@@ -79,19 +88,25 @@ function resolveFirebaseProjectId(): string {
   for (const cfgPath of candidateConfigs) {
     try {
       if (fs.existsSync(cfgPath)) {
-        const rawCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+        const rawCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+          projectId?: string;
+          firestoreDatabaseId?: string;
+        };
         if (rawCfg?.projectId && rawCfg.projectId !== 'remixed-project-id') {
-          return rawCfg.projectId;
+          return {
+            projectId: rawCfg.projectId,
+            databaseId: rawCfg.firestoreDatabaseId?.trim() || envDatabaseId || '(default)',
+          };
         }
       }
     } catch {
       // Try next path
     }
   }
-  return '';
+  return { projectId: '', databaseId: '(default)' };
 }
 
-const firebaseProjectId = resolveFirebaseProjectId();
+const { projectId: firebaseProjectId, databaseId: firestoreDatabaseId } = resolveFirebaseConfig();
 try {
   if (firebaseProjectId && !getApps().length) {
     initializeApp({ projectId: firebaseProjectId });
@@ -196,7 +211,7 @@ interface AuthenticatedRequest extends Request {
   authUser?: AuthSessionPayload;
 }
 
-// --- Password Hashing (scrypt + timingSafeEqual) ---
+// --- Password Hashing (scrypt + PBKDF2-SHA256 + timingSafeEqual) ---
 function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -204,13 +219,78 @@ function hashPassword(password: string): string {
 }
 
 function verifyPassword(password: string, storedHash: string): boolean {
-  if (!storedHash || !storedHash.includes(':')) return false;
+  if (!storedHash) return false;
+  if (storedHash.startsWith('pbkdf2_sha256$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 4) return false;
+    const iterations = Number.parseInt(parts[1], 10);
+    const saltHex = parts[2];
+    const hashHex = parts[3];
+    if (
+      !Number.isFinite(iterations) ||
+      iterations < 1000 ||
+      iterations > 500000 ||
+      !/^[0-9a-fA-F]+$/.test(saltHex) ||
+      !/^[0-9a-fA-F]+$/.test(hashHex) ||
+      saltHex.length % 2 !== 0 ||
+      hashHex.length % 2 !== 0
+    ) {
+      return false;
+    }
+    const salt = Buffer.from(saltHex, 'hex');
+    const expected = Buffer.from(hashHex, 'hex');
+    const actual = crypto.pbkdf2Sync(password, salt, iterations, expected.length, 'sha256');
+    if (expected.length !== actual.length) return false;
+    return crypto.timingSafeEqual(expected, actual);
+  }
+  if (!storedHash.includes(':')) return false;
   const [salt, hashHex] = storedHash.split(':');
   if (!salt || !hashHex) return false;
   const expected = Buffer.from(hashHex, 'hex');
   const actual = crypto.scryptSync(password, salt, 64);
   if (expected.length !== actual.length) return false;
   return crypto.timingSafeEqual(expected, actual);
+}
+
+async function fetchWaliCredentialFromFirestore(username: string): Promise<{
+  username: string;
+  passwordHash: string;
+  classNames: string[];
+  displayName: string;
+} | null> {
+  if (!firebaseProjectId || !/^[a-z0-9._-]{3,40}$/.test(username)) {
+    return null;
+  }
+  const dbId = firestoreDatabaseId || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodeURIComponent(dbId)}/documents/waliKelasCredentials/${encodeURIComponent(username)}`;
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    const docJson = (await resp.json()) as {
+      fields?: {
+        username?: { stringValue?: string };
+        passwordHash?: { stringValue?: string };
+        displayName?: { stringValue?: string };
+        classNames?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+      };
+    };
+    const fields = docJson?.fields;
+    const passwordHash = fields?.passwordHash?.stringValue?.trim() ?? '';
+    if (!passwordHash) return null;
+    const classNames = (fields?.classNames?.arrayValue?.values ?? [])
+      .map((v) => v.stringValue?.trim() ?? '')
+      .filter(Boolean);
+    if (classNames.length === 0) return null;
+    return {
+      username: fields?.username?.stringValue?.trim().toLowerCase() || username,
+      passwordHash,
+      classNames,
+      displayName:
+        fields?.displayName?.stringValue?.trim() || `Wali Kelas ${classNames.join(', ')}`,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function constantTimeStringEqual(a: string, b: string): boolean {
@@ -674,12 +754,16 @@ async function requireAuth(
       const matchedWali = (store.waliKelasAccounts ?? []).filter(
         (w) => w.username.toLowerCase() === payload.username.toLowerCase()
       );
-      payload.managedClasses = Array.from(
-        new Set(matchedWali.map((w) => w.className.trim()).filter(Boolean))
-      ).sort((a, b) => a.localeCompare(b));
-      if (matchedWali[0]) {
+      if (matchedWali.length > 0) {
+        payload.managedClasses = Array.from(
+          new Set(matchedWali.map((w) => w.className.trim()).filter(Boolean))
+        ).sort((a, b) => a.localeCompare(b));
         payload.displayName = matchedWali[0].fullName || payload.displayName;
         payload.nip = matchedWali[0].nip;
+      } else {
+        payload.managedClasses = Array.isArray(payload.managedClasses)
+          ? payload.managedClasses
+          : [];
       }
     }
 
@@ -764,93 +848,116 @@ export function createApiApp(): Express {
     res.json({ token, user: userSession });
   });
 
-  app.post('/api/auth/login', (req: Request, res: Response) => {
-    const rawUsername = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  app.post('/api/auth/login', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const rawUsername =
+        typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
-    if (!rawUsername || !password) {
-      res.status(400).json({ error: 'Masukkan username dan password.' });
-      return;
-    }
-
-    const store = readStore();
-    const envPasscode = process.env.ADMIN_PASSCODE?.trim();
-
-    const adminUsername = store.adminAccount?.username ?? 'admin';
-    if (envPasscode && (rawUsername === 'admin' || rawUsername === adminUsername)) {
-      if (constantTimeStringEqual(password, envPasscode)) {
-        const userSession = {
-          role: 'admin' as const,
-          username: adminUsername,
-          displayName: store.adminAccount?.displayName ?? 'Admin / Wali Kelas',
-          subjectIds: store.subjects.map((s) => s.id),
-        };
-        res.json({ token: signToken(userSession), user: userSession });
+      if (!rawUsername || !password) {
+        res.status(400).json({ error: 'Masukkan username dan password.' });
         return;
       }
-    }
 
-    if (store.adminAccount && rawUsername === store.adminAccount.username) {
-      if (verifyPassword(password, store.adminAccount.passwordHash)) {
-        const userSession = {
-          role: 'admin' as const,
-          username: store.adminAccount.username,
-          displayName: store.adminAccount.displayName,
-          subjectIds: store.subjects.map((s) => s.id),
-        };
-        res.json({ token: signToken(userSession), user: userSession });
+      const store = readStore();
+      const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+
+      const adminUsername = store.adminAccount?.username ?? 'admin';
+      if (envPasscode && (rawUsername === 'admin' || rawUsername === adminUsername)) {
+        if (constantTimeStringEqual(password, envPasscode)) {
+          const userSession = {
+            role: 'admin' as const,
+            username: adminUsername,
+            displayName: store.adminAccount?.displayName ?? 'Admin / Wali Kelas',
+            subjectIds: store.subjects.map((s) => s.id),
+          };
+          res.json({ token: signToken(userSession), user: userSession });
+          return;
+        }
+      }
+
+      if (store.adminAccount && rawUsername === store.adminAccount.username) {
+        if (verifyPassword(password, store.adminAccount.passwordHash)) {
+          const userSession = {
+            role: 'admin' as const,
+            username: store.adminAccount.username,
+            displayName: store.adminAccount.displayName,
+            subjectIds: store.subjects.map((s) => s.id),
+          };
+          res.json({ token: signToken(userSession), user: userSession });
+          return;
+        }
+        res.status(401).json({ error: 'Username atau password salah.' });
         return;
       }
-      res.status(401).json({ error: 'Username atau password salah.' });
-      return;
-    }
 
-    const matchingSubjects = store.subjects.filter(
-      (s) => s.teacherUsername.toLowerCase() === rawUsername && Boolean(s.teacherPasswordHash)
-    );
+      const matchingSubjects = store.subjects.filter(
+        (s) => s.teacherUsername.toLowerCase() === rawUsername && Boolean(s.teacherPasswordHash)
+      );
 
-    if (matchingSubjects.length > 0) {
-      const valid = matchingSubjects.some((s) => verifyPassword(password, s.teacherPasswordHash));
-      if (valid) {
-        const primary = matchingSubjects[0];
-        const userSession = {
-          role: 'teacher' as const,
-          username: primary.teacherUsername,
-          displayName: primary.teacherName || primary.teacherUsername,
-          subjectIds: matchingSubjects.map((s) => s.id),
-        };
-        res.json({ token: signToken(userSession), user: userSession });
-        return;
+      if (matchingSubjects.length > 0) {
+        const valid = matchingSubjects.some((s) => verifyPassword(password, s.teacherPasswordHash));
+        if (valid) {
+          const primary = matchingSubjects[0];
+          const userSession = {
+            role: 'teacher' as const,
+            username: primary.teacherUsername,
+            displayName: primary.teacherName || primary.teacherUsername,
+            subjectIds: matchingSubjects.map((s) => s.id),
+          };
+          res.json({ token: signToken(userSession), user: userSession });
+          return;
+        }
       }
-    }
 
-    const matchingWali = (store.waliKelasAccounts ?? []).filter(
-      (w) => w.username.toLowerCase() === rawUsername && Boolean(w.passwordHash)
-    );
+      const matchingWali = (store.waliKelasAccounts ?? []).filter(
+        (w) => w.username.toLowerCase() === rawUsername && Boolean(w.passwordHash)
+      );
 
-    if (matchingWali.length > 0) {
-      const valid = matchingWali.some((w) => verifyPassword(password, w.passwordHash));
-      if (valid) {
-        const primary = matchingWali[0];
-        const managedClasses = Array.from(
-          new Set(matchingWali.map((w) => w.className.trim()).filter(Boolean))
-        ).sort((a, b) => a.localeCompare(b));
+      if (matchingWali.length > 0) {
+        const valid = matchingWali.some((w) => verifyPassword(password, w.passwordHash));
+        if (valid) {
+          const primary = matchingWali[0];
+          const managedClasses = Array.from(
+            new Set(matchingWali.map((w) => w.className.trim()).filter(Boolean))
+          ).sort((a, b) => a.localeCompare(b));
+          const userSession = {
+            role: 'walikelas' as const,
+            username: primary.username,
+            displayName: primary.fullName || `Wali Kelas ${managedClasses.join(', ')}`,
+            subjectIds: [] as string[],
+            managedClasses,
+            nip: primary.nip,
+          };
+          res.json({ token: signToken(userSession), user: userSession });
+          return;
+        }
+      }
+
+      // Cross-device fallback: verify against hashed credential stored in Cloud Firestore
+      const cloudCred = await fetchWaliCredentialFromFirestore(rawUsername);
+      if (cloudCred && verifyPassword(password, cloudCred.passwordHash)) {
+        const localProfile = (store.waliKelasAccounts ?? []).find(
+          (w) => w.username.toLowerCase() === cloudCred.username
+        );
         const userSession = {
           role: 'walikelas' as const,
-          username: primary.username,
-          displayName: primary.fullName || `Wali Kelas ${managedClasses.join(', ')}`,
+          username: cloudCred.username,
+          displayName: cloudCred.displayName,
           subjectIds: [] as string[],
-          managedClasses,
-          nip: primary.nip,
+          managedClasses: cloudCred.classNames,
+          nip: localProfile?.nip ?? '',
         };
         res.json({ token: signToken(userSession), user: userSession });
         return;
       }
-    }
 
-    res.status(401).json({
-      error: 'Username atau password salah, atau akun guru / wali kelas belum diaktifkan.',
-    });
+      res.status(401).json({
+        error: 'Username atau password salah, atau akun guru / wali kelas belum diaktifkan.',
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.post('/api/auth/google', async (req: Request, res: Response) => {

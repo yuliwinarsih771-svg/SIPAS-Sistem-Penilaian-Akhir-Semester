@@ -138,6 +138,19 @@
         "updatedAt"
       ]
     },
+    "WaliKelasCredential": {
+      "title": "WaliKelasCredential",
+      "description": "Salted PBKDF2 password hash and class mapping for homeroom teacher (Wali Kelas) username/password login.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9._-]+$" },
+        "passwordHash": { "type": "string", "minLength": 20, "maxLength": 200 },
+        "classNames": { "type": "array" },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "passwordHash", "classNames", "displayName", "updatedAt"]
+    },
     "AdminMarker": {
       "title": "AdminMarker",
       "description": "Optional admin elevation record keyed by Firebase Auth UID.",
@@ -161,6 +174,10 @@
     "/waliKelasAccounts/{waliId}": {
       "schema": { "$ref": "#/entities/WaliKelasAccount" },
       "description": "Per-class homeroom teacher (Wali Kelas) mappings."
+    },
+    "/waliKelasCredentials/{username}": {
+      "schema": { "$ref": "#/entities/WaliKelasCredential" },
+      "description": "Hashed username and password credentials for Wali Kelas login."
     },
     "/students/{studentId}": {
       "schema": { "$ref": "#/entities/Student" },
