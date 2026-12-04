@@ -12,6 +12,9 @@ try {
 
 const handler = express();
 handler.use((req: Request, res: Response, next) => {
+  if (req.url && !req.url.startsWith('/api')) {
+    req.url = '/api' + (req.url.startsWith('/') ? req.url : `/${req.url}`);
+  }
   if (cachedApp) {
     return cachedApp(req, res, next);
   }

@@ -1,19 +1,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import dotenv from 'dotenv';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
-import { getApp, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 
-dotenv.config();
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
+const BASE_DIR = typeof __dirname !== 'undefined' ? __dirname : process.cwd();
 const ADMIN_GOOGLE_EMAIL = 'yuliwinarsih771@guru.sma.belajar.id';
 
 function resolveStoreDir(): string {
@@ -23,7 +14,7 @@ function resolveStoreDir(): string {
   if (process.env.VERCEL) {
     return path.join(os.tmpdir(), 'raporsas-data');
   }
-  const localDir = path.resolve(__dirname, '..', 'data');
+  const localDir = path.resolve(BASE_DIR, '..', 'data');
   try {
     if (!fs.existsSync(localDir)) {
       fs.mkdirSync(localDir, { recursive: true });
@@ -43,7 +34,6 @@ const SESSION_SECRET: Buffer = process.env.SESSION_SECRET
   ? Buffer.from(process.env.SESSION_SECRET, 'utf8')
   : crypto.randomBytes(32);
 
-// Initialize Firebase Admin ONLY for verifyIdToken (zero IAM required)
 function resolveFirebaseConfig(): { projectId: string; databaseId: string } {
   const envProjectId = (
     process.env.FIREBASE_PROJECT_ID ||
@@ -60,30 +50,12 @@ function resolveFirebaseConfig(): { projectId: string; databaseId: string } {
     return { projectId: envProjectId, databaseId: envDatabaseId || '(default)' };
   }
 
-  try {
-    const req = createRequire(import.meta.url);
-    for (const relPath of ['../firebase-applet-config.json', './firebase-applet-config.json']) {
-      try {
-        const cfg = req(relPath) as { projectId?: string; firestoreDatabaseId?: string };
-        if (cfg?.projectId && cfg.projectId !== 'remixed-project-id') {
-          return {
-            projectId: cfg.projectId,
-            databaseId: cfg.firestoreDatabaseId?.trim() || envDatabaseId || '(default)',
-          };
-        }
-      } catch {
-        // Try next relative path
-      }
-    }
-  } catch {
-    // Fall back to filesystem paths below
-  }
-
   const candidateConfigs = [
-    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
-    path.resolve(__dirname, 'firebase-applet-config.json'),
     path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(BASE_DIR, '..', 'firebase-applet-config.json'),
+    path.resolve(BASE_DIR, 'firebase-applet-config.json'),
     '/var/task/firebase-applet-config.json',
+    '/var/task/api/firebase-applet-config.json',
   ];
   for (const cfgPath of candidateConfigs) {
     try {
@@ -107,12 +79,18 @@ function resolveFirebaseConfig(): { projectId: string; databaseId: string } {
 }
 
 const { projectId: firebaseProjectId, databaseId: firestoreDatabaseId } = resolveFirebaseConfig();
-try {
-  if (firebaseProjectId && !getApps().length) {
+
+// Lazy-load Firebase Admin ONLY for verifyIdToken (zero IAM required, fast cold start)
+async function verifyFirebaseIdToken(idToken: string) {
+  if (!firebaseProjectId) return null;
+  const [{ getApp, getApps, initializeApp }, { getAuth }] = await Promise.all([
+    import('firebase-admin/app'),
+    import('firebase-admin/auth'),
+  ]);
+  if (!getApps().length) {
     initializeApp({ projectId: firebaseProjectId });
   }
-} catch {
-  // Ignore if already initialized
+  return getAuth(getApp()).verifyIdToken(idToken);
 }
 
 // --- Data Interfaces ---
@@ -720,9 +698,9 @@ async function requireAuth(
     // Fallback for serverless instances: verify Firebase ID token directly
     if (!payload && firebaseProjectId) {
       try {
-        const decoded = await getAdminAuth(getApp()).verifyIdToken(token);
-        const email = (decoded.email ?? '').trim().toLowerCase();
-        if (decoded.email_verified && email === ADMIN_GOOGLE_EMAIL) {
+        const decoded = await verifyFirebaseIdToken(token);
+        const email = (decoded?.email ?? '').trim().toLowerCase();
+        if (decoded?.email_verified && email === ADMIN_GOOGLE_EMAIL) {
           const store = readStore();
           payload = {
             role: 'admin',
@@ -783,11 +761,12 @@ function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFuncti
 }
 
 export function createApiApp(): Express {
-  // Ensure initial store exists on disk
-  readStore();
-
   const app = express();
   app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true, firebaseConfigured: Boolean(firebaseProjectId) });
+  });
 
   // --- Auth Endpoints ---
   app.get('/api/auth/status', (_req: Request, res: Response) => {
@@ -972,9 +951,9 @@ export function createApiApp(): Express {
     }
 
     try {
-      const decoded = await getAdminAuth(getApp()).verifyIdToken(idToken);
-      const email = (decoded.email ?? '').trim().toLowerCase();
-      if (!decoded.email_verified || email !== ADMIN_GOOGLE_EMAIL) {
+      const decoded = await verifyFirebaseIdToken(idToken);
+      const email = (decoded?.email ?? '').trim().toLowerCase();
+      if (!decoded?.email_verified || email !== ADMIN_GOOGLE_EMAIL) {
         res.status(403).json({
           error: `Email ${email || 'ini'} bukan akun Admin. Guru mapel silakan masuk menggunakan Username & Password.`,
         });
