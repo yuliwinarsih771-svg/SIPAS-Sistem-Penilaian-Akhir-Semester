@@ -611,7 +611,7 @@ export default function App() {
       }
 
       const [
-        { syncBulkWaliAccountsFirestore },
+        { makeWaliAccountDocId, syncBulkWaliAccountsFirestore },
         { generateReadablePasswordClient, hashPasswordClient, isValidCredentialUsername },
       ] = await Promise.all([loadFirestoreDb(), loadPasswordHash()]);
 
@@ -656,7 +656,7 @@ export default function App() {
           (isDefaultClass ? dbSnap.school.waliKelasNama : `Wali Kelas ${cls}`);
         const nip = existing?.nip ?? (isDefaultClass ? dbSnap.school.waliKelasNip : '');
         const waliEmail = existing?.waliEmail ?? '';
-        const id = existing?.id || `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+        const id = existing?.id || makeWaliAccountDocId(cls);
 
         const alreadyHasPassword = Boolean(existing?.hasPassword);
         if (!payload.overwriteExisting && alreadyHasPassword) {
@@ -723,6 +723,77 @@ export default function App() {
     const res = await bulkProvisionWaliKelasAccountsApi(payload);
     setDatabase((prev) => ({ ...prev, waliKelasAccounts: res.waliKelasAccounts }));
     return res.credentials;
+  }
+
+  async function handleSaveAllWaliAccounts(
+    items: Array<{
+      className: string;
+      username: string;
+      waliEmail?: string;
+      fullName: string;
+      nip: string;
+      newPassword?: string;
+    }>
+  ) {
+    if (items.length === 0) return;
+
+    if (isCloudMode) {
+      const [{ saveAllWaliAccountsFirestore }, { hashPasswordClient, isValidCredentialUsername }] =
+        await Promise.all([loadFirestoreDb(), loadPasswordHash()]);
+
+      const prepared = await Promise.all(
+        items.map(async (item) => {
+          const cleanUsername = item.username.trim().toLowerCase();
+          if (!isValidCredentialUsername(cleanUsername)) {
+            throw new Error(
+              `Username kelas ${item.className} minimal 3 karakter (huruf kecil, angka, titik, garis bawah, atau strip).`
+            );
+          }
+          if (item.newPassword && item.newPassword.length < 6) {
+            throw new Error(`Password baru kelas ${item.className} minimal 6 karakter.`);
+          }
+          const passwordHash = item.newPassword
+            ? await hashPasswordClient(item.newPassword)
+            : undefined;
+          return {
+            className: item.className,
+            username: cleanUsername,
+            waliEmail: item.waliEmail?.trim().toLowerCase() ?? '',
+            fullName: item.fullName.trim(),
+            nip: item.nip.trim(),
+            passwordHash,
+          };
+        })
+      );
+
+      await saveAllWaliAccountsFirestore(prepared, databaseRef.current);
+
+      const hasToken = await ensureServerAdminToken(false).catch(() => false);
+      if (hasToken) {
+        for (const item of items) {
+          await saveWaliKelasAccountApi(item.className, {
+            ...item,
+            username: item.username.trim().toLowerCase(),
+          }).catch(() => null);
+        }
+      }
+      return;
+    }
+
+    let latestAccounts: WaliKelasAccount[] | undefined;
+    let latestSchool: SchoolConfig | undefined;
+    for (const item of items) {
+      const res = await saveWaliKelasAccountApi(item.className, item);
+      latestAccounts = res.waliKelasAccounts;
+      if (res.school) latestSchool = res.school;
+    }
+    if (latestAccounts) {
+      setDatabase((prev) => ({
+        ...prev,
+        waliKelasAccounts: latestAccounts,
+        school: latestSchool ?? prev.school,
+      }));
+    }
   }
 
   async function handleSaveWaliStudentNotes(
@@ -1192,6 +1263,7 @@ export default function App() {
                 school={database.school}
                 isCloudMode={isCloudMode}
                 onSaveWaliAccount={handleSaveWaliAccount}
+                onSaveAllWaliAccounts={handleSaveAllWaliAccounts}
                 onBulkProvision={handleBulkProvisionWali}
               />
             )}

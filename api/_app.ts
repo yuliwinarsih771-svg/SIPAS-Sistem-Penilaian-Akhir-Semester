@@ -1994,6 +1994,33 @@ export function createApiApp(): Express {
         };
       });
 
+      if (Array.isArray(payload.waliKelasAccounts)) {
+        const prevWaliMap = new Map(
+          (store.waliKelasAccounts ?? []).map((w) => [w.className.trim().toLowerCase(), w])
+        );
+        const restoredList: WaliKelasAccountRecord[] = [];
+        for (const raw of payload.waliKelasAccounts as Array<Record<string, unknown>>) {
+          if (!raw || typeof raw !== 'object') continue;
+          const cls = sanitizeStr(raw.className, 30, '');
+          if (!cls) continue;
+          const prev = prevWaliMap.get(cls.toLowerCase());
+          restoredList.push({
+            id: sanitizeStr(raw.id, 120, prev?.id ?? `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '')}`),
+            className: cls,
+            username: sanitizeUsername(raw.username) ?? prev?.username ?? defaultWaliUsername(cls),
+            waliEmail: sanitizeStr(raw.waliEmail, 120, prev?.waliEmail ?? '').toLowerCase(),
+            passwordHash: prev?.passwordHash ?? '',
+            fullName: sanitizeStr(raw.fullName, 100, prev?.fullName ?? `Wali Kelas ${cls}`),
+            nip: sanitizeStr(raw.nip, 40, prev?.nip ?? ''),
+          });
+          prevWaliMap.delete(cls.toLowerCase());
+        }
+        for (const remaining of prevWaliMap.values()) {
+          restoredList.push(remaining);
+        }
+        store.waliKelasAccounts = restoredList;
+      }
+
       writeStore(store);
       res.json({
         school: store.school,
