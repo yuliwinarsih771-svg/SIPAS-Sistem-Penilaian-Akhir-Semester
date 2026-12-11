@@ -8,6 +8,7 @@
 5. **No Unverified Emails**: Every read/write requires `request.auth != null && request.auth.token.email_verified == true`.
 6. **Bounded Arrays & Strings**: `scores` list is capped at 20 items (`0..100`), `allowedTeacherEmails`, `allowedViewerEmails`, and `enrolledSubjectIds` capped at 40 items, `allowedWaliEmails` capped at 10 items, `classes` capped at 60 items, and all string lengths strictly bounded.
 7. **Temporal Integrity**: `updatedAt` MUST equal `request.time` on writes.
+8. **Google Sheets Integration Isolation**: Only verified Admins (`isAdmin()`) can read (`get`), create, update, or delete `/integrations/googleSheet`. Listing `/integrations` is forbidden (`allow list: if false`). `spreadsheetUrl` must start with `https://docs.google.com/spreadsheets/`, `linkedByEmail` must match `authEmail()`, and `updatedByUid` must match `request.auth.uid`.
 
 ## 2. Dirty Dozen Payloads (Must Return PERMISSION_DENIED)
 1. Unauthenticated read/write to `/students/stu-florean`.
@@ -22,3 +23,6 @@
 10. Non-admin user attempting to modify `/settings/school` or `/subjects/{subjectId}`.
 11. Client sending `updatedAt` with a forged client timestamp instead of `request.time`.
 12. Client sending an oversized 5,000-char document ID (`isValidId` guard) or > 20 scores.
+13. Non-admin Guru Mapel or Wali Kelas attempting to read or overwrite `/integrations/googleSheet`.
+14. Admin or user attempting to write a non-Google-Sheets `spreadsheetUrl` (e.g., `javascript:...`) or ghost field into `/integrations/googleSheet`.
+

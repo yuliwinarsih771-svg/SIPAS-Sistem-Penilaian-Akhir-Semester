@@ -1991,3 +1991,4 @@ export async function deleteDocSafe(col: string, id: string): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, `${col}/${id}`);
   }
 }
+

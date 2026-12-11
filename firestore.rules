@@ -197,6 +197,37 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidGoogleSheetIntegration(data) {
+      return data.keys().hasAll([
+          'spreadsheetId', 'spreadsheetUrl', 'title', 'lastSyncedAt',
+          'linkedByEmail', 'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'spreadsheetId', 'spreadsheetUrl', 'title', 'lastSyncedAt',
+          'linkedByEmail', 'updatedByUid', 'updatedAt'
+        ])
+        && data.spreadsheetId is string
+        && data.spreadsheetId.size() >= 10
+        && data.spreadsheetId.size() <= 128
+        && data.spreadsheetId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.spreadsheetUrl is string
+        && data.spreadsheetUrl.size() >= 35
+        && data.spreadsheetUrl.size() <= 300
+        && data.spreadsheetUrl.matches('^https://docs\\.google\\.com/spreadsheets/.*$')
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 150
+        && data.lastSyncedAt is string
+        && data.lastSyncedAt.size() <= 64
+        && data.linkedByEmail is string
+        && data.linkedByEmail.size() <= 120
+        && data.linkedByEmail == authEmail()
+        && data.updatedByUid is string
+        && data.updatedByUid == request.auth.uid
+        && data.updatedByUid.size() <= 128
+        && data.updatedAt == request.time;
+    }
+
     // --- Collection Rules ---
 
     // Singleton school settings
@@ -313,6 +344,17 @@ service cloud.firestore {
       allow create: if isValidId(adminUid) && isBootstrappedAdmin() && isValidAdminMarker(incoming());
       allow update: if false;
       allow delete: if isValidId(adminUid) && isBootstrappedAdmin();
+    }
+
+    // Linked Google Sheets integration config (singleton doc 'googleSheet', Admin-only)
+    match /integrations/{integrationId} {
+      allow get: if isValidId(integrationId) && integrationId == 'googleSheet' && isAdmin();
+      allow list: if false;
+      allow create, update: if isValidId(integrationId)
+        && integrationId == 'googleSheet'
+        && isAdmin()
+        && isValidGoogleSheetIntegration(incoming());
+      allow delete: if isValidId(integrationId) && integrationId == 'googleSheet' && isAdmin();
     }
   }
 }

@@ -87,6 +87,7 @@ import {
 } from './services/apiClient';
 
 const loadFirestoreDb = () => import('./services/firestoreDb');
+const loadGoogleSheetCloudLink = () => import('./services/googleSheetCloudLink');
 const loadGoogleSheetsDb = () => import('./services/googleSheetsDb');
 const loadPasswordHash = () => import('./utils/passwordHash');
 import {
@@ -202,6 +203,7 @@ export default function App() {
 
   const debounceTimersRef = useRef<Record<string, number>>({});
   const firestoreUnsubRef = useRef<(() => void) | null>(null);
+  const sheetUnsubRef = useRef<(() => void) | null>(null);
   const databaseRef = useRef<SasDatabase>(database);
   databaseRef.current = database;
 
@@ -209,6 +211,8 @@ export default function App() {
     if (!authUser) {
       firestoreUnsubRef.current?.();
       firestoreUnsubRef.current = null;
+      sheetUnsubRef.current?.();
+      sheetUnsubRef.current = null;
       setDataReady(false);
       setWaliManagedClasses([]);
       setWaliProfiles([]);
@@ -218,18 +222,20 @@ export default function App() {
     let cancelled = false;
     setLoadError(null);
 
-    async function syncGoogleSheetConfigFromServer(useCloudAuth: boolean) {
+    async function syncGoogleSheetConfigFromServer(useCloudAuth: boolean): Promise<GoogleSheetLinkConfig | null> {
       try {
         const res = useCloudAuth
           ? await runWithAdminServerAuth(() => fetchGoogleSheetConfigApi())
           : await fetchGoogleSheetConfigApi();
-        if (cancelled) return;
+        if (cancelled) return null;
         if (res.googleSheetConfig) {
           hasCheckedSheetMigrationRef.current = true;
           setGoogleSheetConfig(res.googleSheetConfig);
           const { saveGoogleSheetConfig } = await loadGoogleSheetsDb();
           saveGoogleSheetConfig(res.googleSheetConfig);
-        } else if (!hasCheckedSheetMigrationRef.current) {
+          return res.googleSheetConfig;
+        }
+        if (!hasCheckedSheetMigrationRef.current) {
           hasCheckedSheetMigrationRef.current = true;
           const { getSavedGoogleSheetConfig } = await loadGoogleSheetsDb();
           const localConfig = getSavedGoogleSheetConfig();
@@ -239,26 +245,34 @@ export default function App() {
               ? runWithAdminServerAuth(() => saveGoogleSheetConfigApi(localConfig))
               : saveGoogleSheetConfigApi(localConfig)
             ).catch(() => {});
-          } else if (!cancelled) {
+            return localConfig;
+          }
+          if (!cancelled) {
             setGoogleSheetConfig(null);
           }
         }
       } catch {
-        if (cancelled) return;
+        if (cancelled) return null;
         const { getSavedGoogleSheetConfig } = await loadGoogleSheetsDb();
-        if (!cancelled) setGoogleSheetConfig(getSavedGoogleSheetConfig());
+        const localConfig = getSavedGoogleSheetConfig();
+        if (!cancelled) setGoogleSheetConfig(localConfig);
+        return localConfig;
       }
+      return null;
     }
 
     async function loadWorkspace() {
       try {
         if (authUser?.authProvider === 'firebase') {
-          const {
-            ensureFirestoreSeeded,
-            subscribeAdminDatabase,
-            subscribeTeacherDatabase,
-            subscribeWaliKelasDatabase,
-          } = await loadFirestoreDb();
+          const [
+            {
+              ensureFirestoreSeeded,
+              subscribeAdminDatabase,
+              subscribeTeacherDatabase,
+              subscribeWaliKelasDatabase,
+            },
+            { saveGoogleSheetConfigFirestore, subscribeGoogleSheetConfigFirestore },
+          ] = await Promise.all([loadFirestoreDb(), loadGoogleSheetCloudLink()]);
           if (cancelled) return;
 
           if (authUser.role === 'admin') {
@@ -266,6 +280,7 @@ export default function App() {
             await ensureFirestoreSeeded(localSeed ?? DEFAULT_DATABASE);
             if (cancelled) return;
             firestoreUnsubRef.current?.();
+            sheetUnsubRef.current?.();
             hasCheckedSheetMigrationRef.current = false;
 
             firestoreUnsubRef.current = subscribeAdminDatabase(
@@ -287,7 +302,34 @@ export default function App() {
               }
             );
 
-            void syncGoogleSheetConfigFromServer(true);
+            sheetUnsubRef.current = subscribeGoogleSheetConfigFirestore(
+              async (cloudConfig) => {
+                if (cancelled) return;
+                if (cloudConfig) {
+                  hasCheckedSheetMigrationRef.current = true;
+                  setGoogleSheetConfig(cloudConfig);
+                  const { saveGoogleSheetConfig } = await loadGoogleSheetsDb();
+                  saveGoogleSheetConfig(cloudConfig);
+                  return;
+                }
+                if (!hasCheckedSheetMigrationRef.current) {
+                  hasCheckedSheetMigrationRef.current = true;
+                  const existingFallback = await syncGoogleSheetConfigFromServer(true);
+                  if (existingFallback && !cancelled) {
+                    await saveGoogleSheetConfigFirestore(existingFallback).catch(() => {});
+                  }
+                  return;
+                }
+                setGoogleSheetConfig(null);
+                const { saveGoogleSheetConfig } = await loadGoogleSheetsDb();
+                saveGoogleSheetConfig(null);
+              },
+              () => {
+                if (!cancelled) {
+                  void syncGoogleSheetConfigFromServer(true);
+                }
+              }
+            );
             return;
           }
 
@@ -382,6 +424,8 @@ export default function App() {
       cancelled = true;
       firestoreUnsubRef.current?.();
       firestoreUnsubRef.current = null;
+      sheetUnsubRef.current?.();
+      sheetUnsubRef.current = null;
     };
   }, [authUser]);
 
@@ -977,15 +1021,27 @@ export default function App() {
     setGoogleSheetConfig(nextConfig);
     const { saveGoogleSheetConfig } = await loadGoogleSheetsDb();
     saveGoogleSheetConfig(nextConfig);
+
+    if (isCloudMode) {
+      const { clearGoogleSheetConfigFirestore, saveGoogleSheetConfigFirestore } =
+        await loadGoogleSheetCloudLink();
+      if (nextConfig) {
+        await saveGoogleSheetConfigFirestore(nextConfig);
+      } else {
+        await clearGoogleSheetConfigFirestore();
+      }
+      await (nextConfig
+        ? runWithAdminServerAuth(() => saveGoogleSheetConfigApi(nextConfig))
+        : runWithAdminServerAuth(() => clearGoogleSheetConfigApi())
+      ).catch(() => {});
+      return;
+    }
+
     try {
       if (nextConfig) {
-        await (isCloudMode
-          ? runWithAdminServerAuth(() => saveGoogleSheetConfigApi(nextConfig))
-          : saveGoogleSheetConfigApi(nextConfig));
+        await saveGoogleSheetConfigApi(nextConfig);
       } else {
-        await (isCloudMode
-          ? runWithAdminServerAuth(() => clearGoogleSheetConfigApi())
-          : clearGoogleSheetConfigApi());
+        await clearGoogleSheetConfigApi();
       }
     } catch {
       // Local cache already updated; ignore transient server sync failure
@@ -995,6 +1051,8 @@ export default function App() {
   async function handleSignOut() {
     firestoreUnsubRef.current?.();
     firestoreUnsubRef.current = null;
+    sheetUnsubRef.current?.();
+    sheetUnsubRef.current = null;
     hasCheckedSheetMigrationRef.current = false;
     setGoogleSheetConfig(null);
     setAuthToken(null);

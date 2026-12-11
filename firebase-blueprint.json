@@ -160,6 +160,39 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "createdAt"]
+    },
+    "GoogleSheetIntegration": {
+      "title": "GoogleSheetIntegration",
+      "description": "Linked Google Sheets spreadsheet metadata synced permanently across devices for Admin.",
+      "type": "object",
+      "properties": {
+        "spreadsheetId": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "spreadsheetUrl": {
+          "type": "string",
+          "minLength": 35,
+          "maxLength": 300,
+          "pattern": "^https://docs\\.google\\.com/spreadsheets/.*$"
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "lastSyncedAt": { "type": "string", "maxLength": 64 },
+        "linkedByEmail": { "type": "string", "maxLength": 120 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "spreadsheetId",
+        "spreadsheetUrl",
+        "title",
+        "lastSyncedAt",
+        "linkedByEmail",
+        "updatedByUid",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -190,6 +223,10 @@
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminMarker" },
       "description": "Admin role documents."
+    },
+    "/integrations/{integrationId}": {
+      "schema": { "$ref": "#/entities/GoogleSheetIntegration" },
+      "description": "Singleton Google Sheets integration link (/integrations/googleSheet)."
     }
   }
 }
