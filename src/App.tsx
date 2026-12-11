@@ -119,7 +119,7 @@ const TAB_DESCRIPTIONS: Record<ActiveTab, string> = {
   guru: 'Atur akun login & Email Google guru untuk setiap mata pelajaran agar bisa diakses lintas perangkat.',
   walikelas: 'Atur akun & Email Google Wali Kelas agar dapat mengecek kelas asuhannya.',
   cetak: 'Pratinjau dokumen Laporan Hasil Penilaian Sumatif Siswa siap cetak.',
-  pengaturan: 'Atur profil sekolah, wali kelas, kepala sekolah, daftar mapel, dan cadangan data.',
+  pengaturan: 'Atur profil sekolah, wali kelas, kepala sekolah, daftar mapel, database Google Sheets, dan cadangan data.',
 };
 
 export default function App() {
@@ -194,11 +194,14 @@ export default function App() {
   }, [database.school.kelas, database.school.classes, database.students]);
 
   const debounceTimersRef = useRef<Record<string, number>>({});
+  const firestoreUnsubRef = useRef<(() => void) | null>(null);
   const databaseRef = useRef<SasDatabase>(database);
   databaseRef.current = database;
 
   useEffect(() => {
     if (!authUser) {
+      firestoreUnsubRef.current?.();
+      firestoreUnsubRef.current = null;
       setDataReady(false);
       setWaliManagedClasses([]);
       setWaliProfiles([]);
@@ -206,7 +209,6 @@ export default function App() {
     }
 
     let cancelled = false;
-    let firestoreUnsub: (() => void) | null = null;
     setLoadError(null);
 
     async function loadWorkspace() {
@@ -224,7 +226,8 @@ export default function App() {
             const localSeed = await fetchAdminBootstrap().catch(() => null);
             await ensureFirestoreSeeded(localSeed ?? DEFAULT_DATABASE);
             if (cancelled) return;
-            firestoreUnsub = subscribeAdminDatabase(
+            firestoreUnsubRef.current?.();
+            firestoreUnsubRef.current = subscribeAdminDatabase(
               DEFAULT_DATABASE,
               (nextDb) => {
                 if (cancelled) return;
@@ -247,7 +250,8 @@ export default function App() {
 
           if (authUser.role === 'walikelas') {
             const email = authUser.email || authUser.username;
-            firestoreUnsub = subscribeWaliKelasDatabase(
+            firestoreUnsubRef.current?.();
+            firestoreUnsubRef.current = subscribeWaliKelasDatabase(
               email,
               DEFAULT_DATABASE,
               ({ db: nextDb, managedClasses, waliProfiles: profiles }) => {
@@ -272,7 +276,8 @@ export default function App() {
           }
 
           const email = authUser.email || authUser.username;
-          firestoreUnsub = subscribeTeacherDatabase(
+          firestoreUnsubRef.current?.();
+          firestoreUnsubRef.current = subscribeTeacherDatabase(
             email,
             DEFAULT_DATABASE,
             (nextDb) => {
@@ -330,7 +335,8 @@ export default function App() {
     void loadWorkspace();
     return () => {
       cancelled = true;
-      if (firestoreUnsub) firestoreUnsub();
+      firestoreUnsubRef.current?.();
+      firestoreUnsubRef.current = null;
     };
   }, [authUser]);
 
@@ -923,15 +929,18 @@ export default function App() {
   }
 
   async function handleSignOut() {
+    firestoreUnsubRef.current?.();
+    firestoreUnsubRef.current = null;
     setAuthToken(null);
     setAuthUser(null);
     setActiveTab('rekap');
     setSelectedClass('ALL');
     try {
-      const [{ signOut }, { auth }] = await Promise.all([
+      const [{ signOut }, { auth, setGoogleAccessToken }] = await Promise.all([
         import('firebase/auth'),
         loadFirebaseAuth(),
       ]);
+      setGoogleAccessToken(null);
       await signOut(auth).catch(() => {});
     } catch {
       // Ignore Firebase sign-out cleanup errors
@@ -1139,7 +1148,7 @@ export default function App() {
             <p className="text-xs text-slate-500 truncate">{TAB_DESCRIPTIONS[activeTab]}</p>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={handleSignOut}
@@ -1148,6 +1157,16 @@ export default function App() {
               <LogOut className="w-3.5 h-3.5" />
               Keluar
             </button>
+            {activeTab !== 'pengaturan' && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('pengaturan')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Database Sheets
+              </button>
+            )}
             {activeTab !== 'cetak' && (
               <button
                 type="button"

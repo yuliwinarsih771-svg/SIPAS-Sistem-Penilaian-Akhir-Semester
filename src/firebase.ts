@@ -1,8 +1,31 @@
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+} from 'firebase/firestore';
 import { auth, firebaseApp, firestoreDatabaseId, googleProvider } from './firebaseAuth';
 
 export { auth, googleProvider };
-export const db = getFirestore(firebaseApp, firestoreDatabaseId);
+
+function createFirestoreDb() {
+  try {
+    return initializeFirestore(
+      firebaseApp,
+      {
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: {
+          timeoutSeconds: 25,
+        },
+      },
+      firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(firebaseApp, firestoreDatabaseId);
+  }
+}
+
+export const db = createFirestoreDb();
 
 export enum OperationType {
   CREATE = 'create',

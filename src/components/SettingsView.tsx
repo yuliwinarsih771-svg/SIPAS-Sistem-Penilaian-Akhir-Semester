@@ -2,12 +2,13 @@ import { useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Download, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { SasDatabase, SchoolConfig, Subject } from '../types/sas';
 import { DEFAULT_SUBJECT_GROUP } from '../constants/defaultData';
+import { GoogleSheetsDatabaseCard } from './GoogleSheetsDatabaseCard';
 
 interface SettingsViewProps {
   database: SasDatabase;
   onUpdateSchool: (school: SchoolConfig) => void;
   onUpdateSubjects: (subjects: Subject[]) => void;
-  onRestoreDatabase: (db: SasDatabase) => void;
+  onRestoreDatabase: (db: SasDatabase) => Promise<void> | void;
   onResetDefault: () => void;
 }
 
@@ -341,13 +342,16 @@ export function SettingsView({
         </div>
       </div>
 
+      {/* Google Sheets Database */}
+      <GoogleSheetsDatabaseCard database={database} onRestoreDatabase={onRestoreDatabase} />
+
       {/* Backup & Reset */}
       <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h3 className="text-sm font-semibold text-slate-900">Cadangan Data &amp; Reset</h3>
+          <h3 className="text-sm font-semibold text-slate-900">Cadangan Data JSON &amp; Reset</h3>
           <p className="text-xs text-slate-500">
-            Data tersimpan otomatis di browser Anda. Unduh file JSON untuk cadangan atau pindah
-            perangkat.
+            Selain sinkronisasi Google Sheets &amp; Cloud, Anda dapat mengunduh file JSON sebagai
+            cadangan offline atau pindah perangkat.
           </p>
         </div>
 

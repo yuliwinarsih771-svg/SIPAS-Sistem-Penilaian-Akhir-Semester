@@ -67,7 +67,10 @@ function resolveFirebaseConfig(): { projectId: string; databaseId: string } {
         if (rawCfg?.projectId && rawCfg.projectId !== 'remixed-project-id') {
           return {
             projectId: rawCfg.projectId,
-            databaseId: rawCfg.firestoreDatabaseId?.trim() || envDatabaseId || '(default)',
+            databaseId:
+              rawCfg.firestoreDatabaseId?.trim() ||
+              envDatabaseId ||
+              'ai-studio-raporsasaplikasi-038fb5bd-a3a4-4e3e-b39a-5a26ce6587c7',
           };
         }
       }
@@ -75,7 +78,10 @@ function resolveFirebaseConfig(): { projectId: string; databaseId: string } {
       // Try next path
     }
   }
-  return { projectId: '', databaseId: '(default)' };
+  return {
+    projectId: '',
+    databaseId: envDatabaseId || 'ai-studio-raporsasaplikasi-038fb5bd-a3a4-4e3e-b39a-5a26ce6587c7',
+  };
 }
 
 const { projectId: firebaseProjectId, databaseId: firestoreDatabaseId } = resolveFirebaseConfig();
