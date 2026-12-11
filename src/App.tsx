@@ -63,8 +63,10 @@ import {
   batchSaveTeacherSubjectScoresApi,
   bulkProvisionTeacherAccountsApi,
   bulkProvisionWaliKelasAccountsApi,
+  clearGoogleSheetConfigApi,
   deleteStudentApi,
   fetchAdminBootstrap,
+  fetchGoogleSheetConfigApi,
   fetchTeacherWorkspace,
   fetchWaliKelasWorkspace,
   getAuthToken,
@@ -73,6 +75,7 @@ import {
   loginWithGoogleToken,
   resetDatabaseApi,
   restoreDatabaseApi,
+  saveGoogleSheetConfigApi,
   saveSchoolConfigApi,
   saveSubjectsListApi,
   saveTeacherAccountApi,
@@ -84,10 +87,12 @@ import {
 } from './services/apiClient';
 
 const loadFirestoreDb = () => import('./services/firestoreDb');
+const loadGoogleSheetsDb = () => import('./services/googleSheetsDb');
 const loadPasswordHash = () => import('./utils/passwordHash');
 import {
   ActiveTab,
   AuthUser,
+  GoogleSheetLinkConfig,
   PrintOptions,
   ProvisionedCredential,
   ProvisionedWaliCredential,
@@ -135,6 +140,8 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [waliManagedClasses, setWaliManagedClasses] = useState<string[]>([]);
   const [waliProfiles, setWaliProfiles] = useState<WaliKelasAccount[]>([]);
+  const [googleSheetConfig, setGoogleSheetConfig] = useState<GoogleSheetLinkConfig | null>(null);
+  const hasCheckedSheetMigrationRef = useRef(false);
 
   const isCloudMode = authUser?.authProvider === 'firebase';
 
@@ -211,6 +218,38 @@ export default function App() {
     let cancelled = false;
     setLoadError(null);
 
+    async function syncGoogleSheetConfigFromServer(useCloudAuth: boolean) {
+      try {
+        const res = useCloudAuth
+          ? await runWithAdminServerAuth(() => fetchGoogleSheetConfigApi())
+          : await fetchGoogleSheetConfigApi();
+        if (cancelled) return;
+        if (res.googleSheetConfig) {
+          hasCheckedSheetMigrationRef.current = true;
+          setGoogleSheetConfig(res.googleSheetConfig);
+          const { saveGoogleSheetConfig } = await loadGoogleSheetsDb();
+          saveGoogleSheetConfig(res.googleSheetConfig);
+        } else if (!hasCheckedSheetMigrationRef.current) {
+          hasCheckedSheetMigrationRef.current = true;
+          const { getSavedGoogleSheetConfig } = await loadGoogleSheetsDb();
+          const localConfig = getSavedGoogleSheetConfig();
+          if (localConfig && !cancelled) {
+            setGoogleSheetConfig(localConfig);
+            await (useCloudAuth
+              ? runWithAdminServerAuth(() => saveGoogleSheetConfigApi(localConfig))
+              : saveGoogleSheetConfigApi(localConfig)
+            ).catch(() => {});
+          } else if (!cancelled) {
+            setGoogleSheetConfig(null);
+          }
+        }
+      } catch {
+        if (cancelled) return;
+        const { getSavedGoogleSheetConfig } = await loadGoogleSheetsDb();
+        if (!cancelled) setGoogleSheetConfig(getSavedGoogleSheetConfig());
+      }
+    }
+
     async function loadWorkspace() {
       try {
         if (authUser?.authProvider === 'firebase') {
@@ -227,6 +266,8 @@ export default function App() {
             await ensureFirestoreSeeded(localSeed ?? DEFAULT_DATABASE);
             if (cancelled) return;
             firestoreUnsubRef.current?.();
+            hasCheckedSheetMigrationRef.current = false;
+
             firestoreUnsubRef.current = subscribeAdminDatabase(
               DEFAULT_DATABASE,
               (nextDb) => {
@@ -245,6 +286,8 @@ export default function App() {
                 }
               }
             );
+
+            void syncGoogleSheetConfigFromServer(true);
             return;
           }
 
@@ -302,6 +345,8 @@ export default function App() {
           setSelectedStudentId((curr) =>
             curr && data.students.some((s) => s.id === curr) ? curr : (data.students[0]?.id ?? '')
           );
+          hasCheckedSheetMigrationRef.current = false;
+          void syncGoogleSheetConfigFromServer(false);
         } else if (authUser?.role === 'walikelas') {
           const data = await fetchWaliKelasWorkspace();
           if (cancelled) return;
@@ -928,9 +973,30 @@ export default function App() {
     setSelectedStudentId(res.students[0]?.id ?? '');
   }
 
+  async function handleSaveGoogleSheetConfig(nextConfig: GoogleSheetLinkConfig | null) {
+    setGoogleSheetConfig(nextConfig);
+    const { saveGoogleSheetConfig } = await loadGoogleSheetsDb();
+    saveGoogleSheetConfig(nextConfig);
+    try {
+      if (nextConfig) {
+        await (isCloudMode
+          ? runWithAdminServerAuth(() => saveGoogleSheetConfigApi(nextConfig))
+          : saveGoogleSheetConfigApi(nextConfig));
+      } else {
+        await (isCloudMode
+          ? runWithAdminServerAuth(() => clearGoogleSheetConfigApi())
+          : clearGoogleSheetConfigApi());
+      }
+    } catch {
+      // Local cache already updated; ignore transient server sync failure
+    }
+  }
+
   async function handleSignOut() {
     firestoreUnsubRef.current?.();
     firestoreUnsubRef.current = null;
+    hasCheckedSheetMigrationRef.current = false;
+    setGoogleSheetConfig(null);
     setAuthToken(null);
     setAuthUser(null);
     setActiveTab('rekap');
@@ -1164,7 +1230,7 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
-                Database Sheets
+                {googleSheetConfig ? 'Sheets Terhubung' : 'Database Sheets'}
               </button>
             )}
             {activeTab !== 'cetak' && (
@@ -1310,6 +1376,9 @@ export default function App() {
                 onUpdateSubjects={handleUpdateSubjects}
                 onRestoreDatabase={handleRestoreDatabase}
                 onResetDefault={handleResetDefault}
+                googleSheetConfig={googleSheetConfig}
+                isCloudMode={isCloudMode}
+                onSaveGoogleSheetConfig={handleSaveGoogleSheetConfig}
               />
             )}
           </Suspense>

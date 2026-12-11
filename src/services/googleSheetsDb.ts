@@ -1,5 +1,6 @@
 import { setGoogleAccessToken } from '../firebaseAuth';
 import {
+  GoogleSheetLinkConfig,
   PrintOptions,
   SasDatabase,
   SchoolConfig,
@@ -7,6 +8,8 @@ import {
   Subject,
   WaliKelasAccount,
 } from '../types/sas';
+
+export type { GoogleSheetLinkConfig };
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 const CONFIG_STORAGE_KEY = 'raporsas_google_sheet_config';
@@ -18,13 +21,6 @@ export const SHEET_TABS = {
   STUDENTS: 'Siswa & Absensi',
   SCORES: 'Nilai Sumatif',
 } as const;
-
-export interface GoogleSheetLinkConfig {
-  spreadsheetId: string;
-  spreadsheetUrl: string;
-  title: string;
-  lastSyncedAt: string | null;
-}
 
 export interface SheetSyncSummary {
   spreadsheetId: string;
@@ -80,6 +76,9 @@ export function getSavedGoogleSheetConfig(): GoogleSheetLinkConfig | null {
           ? parsed.title
           : 'Database RaporSAS',
       lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
+      ...(typeof parsed.linkedByEmail === 'string' && parsed.linkedByEmail
+        ? { linkedByEmail: parsed.linkedByEmail }
+        : {}),
     };
   } catch {
     return null;

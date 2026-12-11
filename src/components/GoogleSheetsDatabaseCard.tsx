@@ -29,6 +29,9 @@ import { SasDatabase } from '../types/sas';
 interface GoogleSheetsDatabaseCardProps {
   database: SasDatabase;
   onRestoreDatabase: (db: SasDatabase) => Promise<void> | void;
+  sheetConfig?: GoogleSheetLinkConfig | null;
+  isCloudMode?: boolean;
+  onSaveSheetConfig?: (config: GoogleSheetLinkConfig | null) => Promise<void> | void;
 }
 
 type PendingDialog =
@@ -41,10 +44,14 @@ type PendingDialog =
 export function GoogleSheetsDatabaseCard({
   database,
   onRestoreDatabase,
+  sheetConfig: cloudSheetConfig,
+  isCloudMode = false,
+  onSaveSheetConfig,
 }: GoogleSheetsDatabaseCardProps) {
-  const [sheetConfig, setSheetConfig] = useState<GoogleSheetLinkConfig | null>(() =>
+  const [localSheetConfig, setLocalSheetConfig] = useState<GoogleSheetLinkConfig | null>(() =>
     getSavedGoogleSheetConfig()
   );
+  const sheetConfig = onSaveSheetConfig ? (cloudSheetConfig ?? null) : localSheetConfig;
   const [hasToken, setHasToken] = useState<boolean>(() => Boolean(getGoogleAccessToken()));
   const [newTitle, setNewTitle] = useState(
     () => `Database RaporSAS - ${database.school.namaSekolah}`
@@ -55,6 +62,15 @@ export function GoogleSheetsDatabaseCard({
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
+
+  async function persistSheetConfig(nextConfig: GoogleSheetLinkConfig | null): Promise<void> {
+    if (onSaveSheetConfig) {
+      await onSaveSheetConfig(nextConfig);
+    } else {
+      saveGoogleSheetConfig(nextConfig);
+      setLocalSheetConfig(nextConfig);
+    }
+  }
 
   const totalScoreEntries = useMemo(() => {
     let count = 0;
@@ -117,13 +133,13 @@ export function GoogleSheetsDatabaseCard({
         spreadsheetUrl: meta.spreadsheetUrl,
         title: meta.title,
         lastSyncedAt: null,
+        ...(auth.currentUser?.email ? { linkedByEmail: auth.currentUser.email } : {}),
       };
-      saveGoogleSheetConfig(nextConfig);
-      setSheetConfig(nextConfig);
+      await persistSheetConfig(nextConfig);
       setLinkInput('');
       setFeedback({
         type: 'success',
-        text: `Spreadsheet "${meta.title}" berhasil ditautkan. Anda dapat menyimpan atau memuat data sekarang.`,
+        text: `Spreadsheet "${meta.title}" berhasil ditautkan secara permanen${isCloudMode ? ' ke semua perangkat' : ''}.`,
       });
     } catch (err) {
       setHasToken(Boolean(getGoogleAccessToken()));
@@ -161,13 +177,23 @@ export function GoogleSheetsDatabaseCard({
     if (!pendingDialog) return;
 
     if (pendingDialog.type === 'unlink') {
-      saveGoogleSheetConfig(null);
-      setSheetConfig(null);
-      setPendingDialog(null);
-      setFeedback({
-        type: 'success',
-        text: 'Tautan Google Spreadsheet dilepaskan. File di Google Drive Anda tetap aman.',
-      });
+      setBusyAction('unlink');
+      setFeedback(null);
+      try {
+        await persistSheetConfig(null);
+        setPendingDialog(null);
+        setFeedback({
+          type: 'success',
+          text: 'Tautan Google Spreadsheet dilepaskan. File di Google Drive Anda tetap aman.',
+        });
+      } catch (err) {
+        setFeedback({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Gagal melepaskan tautan spreadsheet.',
+        });
+      } finally {
+        setBusyAction(null);
+      }
       return;
     }
 
@@ -177,11 +203,12 @@ export function GoogleSheetsDatabaseCard({
       setFeedback(null);
       try {
         await onRestoreDatabase(loaded.database);
-        setSheetConfig({
+        await persistSheetConfig({
           spreadsheetId: loaded.spreadsheetId,
           spreadsheetUrl: loaded.spreadsheetUrl,
           title: loaded.title,
           lastSyncedAt: new Date().toISOString(),
+          ...(auth.currentUser?.email ? { linkedByEmail: auth.currentUser.email } : {}),
         });
         setPendingDialog(null);
         setFeedback({
@@ -207,16 +234,17 @@ export function GoogleSheetsDatabaseCard({
       setFeedback(null);
       try {
         const res = await createRaporSasSpreadsheet(token, pendingDialog.title, database);
-        setSheetConfig({
+        await persistSheetConfig({
           spreadsheetId: res.spreadsheetId,
           spreadsheetUrl: res.spreadsheetUrl,
           title: res.title,
           lastSyncedAt: res.lastSyncedAt,
+          ...(auth.currentUser?.email ? { linkedByEmail: auth.currentUser.email } : {}),
         });
         setPendingDialog(null);
         setFeedback({
           type: 'success',
-          text: `Database Google Sheets "${res.title}" berhasil dibuat dan diisi (${res.studentsCount} siswa, ${res.subjectsCount} mapel, ${res.scoreEntriesCount} entri nilai).`,
+          text: `Database Google Sheets "${res.title}" berhasil dibuat, diisi (${res.studentsCount} siswa, ${res.subjectsCount} mapel, ${res.scoreEntriesCount} entri nilai), dan tersambung permanen di semua perangkat.`,
         });
       } catch (err) {
         setHasToken(Boolean(getGoogleAccessToken()));
@@ -235,11 +263,12 @@ export function GoogleSheetsDatabaseCard({
       setFeedback(null);
       try {
         const res = await syncDatabaseToGoogleSheet(token, sheetConfig.spreadsheetId, database);
-        setSheetConfig({
+        await persistSheetConfig({
           spreadsheetId: res.spreadsheetId,
           spreadsheetUrl: res.spreadsheetUrl,
           title: res.title,
           lastSyncedAt: res.lastSyncedAt,
+          ...(auth.currentUser?.email ? { linkedByEmail: auth.currentUser.email } : {}),
         });
         setPendingDialog(null);
         setFeedback({
@@ -329,11 +358,17 @@ export function GoogleSheetsDatabaseCard({
         <div className="p-4 bg-slate-50 border border-slate-200 rounded-md space-y-4">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="space-y-1 min-w-0">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <FileSpreadsheet className="w-4 h-4 text-emerald-700 shrink-0" />
                 <p className="text-sm font-semibold text-slate-900 truncate">
                   {sheetConfig.title}
                 </p>
+                {isCloudMode && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold bg-emerald-100 text-emerald-900 rounded">
+                    <CheckCircle2 className="w-3 h-3" />
+                    Terhubung Permanen di Semua Perangkat
+                  </span>
+                )}
               </div>
               <p className="text-[11px] font-mono-num text-slate-500 truncate">
                 ID: {sheetConfig.spreadsheetId}
@@ -342,6 +377,12 @@ export function GoogleSheetsDatabaseCard({
                 <p className="text-[11px] text-slate-500">
                   Sinkronisasi terakhir:{' '}
                   {new Date(sheetConfig.lastSyncedAt).toLocaleString('id-ID')}
+                </p>
+              )}
+              {!hasToken && (
+                <p className="text-[11px] text-blue-800 pt-0.5">
+                  Tautan database sudah otomatis aktif di perangkat ini. Klik tombol Simpan/Muat
+                  di bawah untuk menyetujui akses Google Sheets pada sesi browser ini.
                 </p>
               )}
             </div>

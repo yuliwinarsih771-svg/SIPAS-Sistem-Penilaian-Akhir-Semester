@@ -1,5 +1,6 @@
 import {
   AuthUser,
+  GoogleSheetLinkConfig,
   PrintOptions,
   ProvisionedCredential,
   ProvisionedWaliCredential,
@@ -281,5 +282,26 @@ export async function restoreDatabaseApi(db: SasDatabase): Promise<SasDatabase> 
 export async function resetDatabaseApi(): Promise<SasDatabase> {
   return apiFetch<SasDatabase>('/api/admin/reset', {
     method: 'POST',
+  });
+}
+
+export async function fetchGoogleSheetConfigApi(): Promise<{
+  googleSheetConfig: GoogleSheetLinkConfig | null;
+}> {
+  return apiFetch('/api/admin/google-sheet');
+}
+
+export async function saveGoogleSheetConfigApi(
+  config: GoogleSheetLinkConfig
+): Promise<{ googleSheetConfig: GoogleSheetLinkConfig }> {
+  return apiFetch('/api/admin/google-sheet', {
+    method: 'PUT',
+    body: JSON.stringify(config),
+  });
+}
+
+export async function clearGoogleSheetConfigApi(): Promise<void> {
+  await apiFetch('/api/admin/google-sheet', {
+    method: 'DELETE',
   });
 }

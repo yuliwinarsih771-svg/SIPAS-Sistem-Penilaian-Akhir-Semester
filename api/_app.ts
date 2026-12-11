@@ -172,6 +172,14 @@ interface WaliKelasAccountRecord {
   nip: string;
 }
 
+interface GoogleSheetConfigRecord {
+  spreadsheetId: string;
+  spreadsheetUrl: string;
+  title: string;
+  lastSyncedAt: string | null;
+  linkedByEmail?: string;
+}
+
 interface StoreData {
   adminAccount: AdminCredential | null;
   school: SchoolConfig;
@@ -179,6 +187,7 @@ interface StoreData {
   subjects: SubjectRecord[];
   students: StudentRecord[];
   waliKelasAccounts?: WaliKelasAccountRecord[];
+  googleSheetConfig?: GoogleSheetConfigRecord | null;
 }
 
 interface AuthSessionPayload {
@@ -2050,6 +2059,8 @@ export function createApiApp(): Express {
         }
       }
 
+      fresh.googleSheetConfig = prevStore.googleSheetConfig ?? null;
+
       writeStore(fresh);
       res.json({
         school: fresh.school,
@@ -2058,6 +2069,62 @@ export function createApiApp(): Express {
         students: fresh.students,
         waliKelasAccounts: getClientWaliKelasList(fresh),
       });
+    }
+  );
+
+  app.get(
+    '/api/admin/google-sheet',
+    requireAuth,
+    requireAdmin,
+    (_req: AuthenticatedRequest, res: Response) => {
+      const store = readStore();
+      res.json({ googleSheetConfig: store.googleSheetConfig ?? null });
+    }
+  );
+
+  app.put(
+    '/api/admin/google-sheet',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const spreadsheetId = sanitizeStr(req.body?.spreadsheetId, 128, '');
+      if (!/^[a-zA-Z0-9_-]{10,128}$/.test(spreadsheetId)) {
+        res.status(400).json({ error: 'ID Google Spreadsheet tidak valid.' });
+        return;
+      }
+
+      const rawUrl = sanitizeStr(req.body?.spreadsheetUrl, 300, '');
+      const spreadsheetUrl = rawUrl.startsWith('https://docs.google.com/spreadsheets/')
+        ? rawUrl
+        : `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+      const title = sanitizeStr(req.body?.title, 160, 'Database RaporSAS');
+      const lastSyncedAt = sanitizeStr(req.body?.lastSyncedAt, 64, '') || null;
+      const linkedByEmail = sanitizeStr(req.body?.linkedByEmail, 120, '').toLowerCase();
+
+      const nextConfig: GoogleSheetConfigRecord = {
+        spreadsheetId,
+        spreadsheetUrl,
+        title,
+        lastSyncedAt,
+        ...(linkedByEmail ? { linkedByEmail } : {}),
+      };
+
+      const store = readStore();
+      store.googleSheetConfig = nextConfig;
+      writeStore(store);
+      res.json({ googleSheetConfig: nextConfig });
+    }
+  );
+
+  app.delete(
+    '/api/admin/google-sheet',
+    requireAuth,
+    requireAdmin,
+    (_req: AuthenticatedRequest, res: Response) => {
+      const store = readStore();
+      store.googleSheetConfig = null;
+      writeStore(store);
+      res.json({ ok: true });
     }
   );
 

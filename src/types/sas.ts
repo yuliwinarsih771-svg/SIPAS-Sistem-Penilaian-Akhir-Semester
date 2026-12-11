@@ -112,3 +112,11 @@ export interface ProvisionedWaliCredential {
   username: string;
   password: string;
 }
+
+export interface GoogleSheetLinkConfig {
+  spreadsheetId: string;
+  spreadsheetUrl: string;
+  title: string;
+  lastSyncedAt: string | null;
+  linkedByEmail?: string;
+}

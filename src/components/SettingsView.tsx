@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Download, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
-import { SasDatabase, SchoolConfig, Subject } from '../types/sas';
+import { GoogleSheetLinkConfig, SasDatabase, SchoolConfig, Subject } from '../types/sas';
 import { DEFAULT_SUBJECT_GROUP } from '../constants/defaultData';
 import { GoogleSheetsDatabaseCard } from './GoogleSheetsDatabaseCard';
 
@@ -10,6 +10,9 @@ interface SettingsViewProps {
   onUpdateSubjects: (subjects: Subject[]) => void;
   onRestoreDatabase: (db: SasDatabase) => Promise<void> | void;
   onResetDefault: () => void;
+  googleSheetConfig?: GoogleSheetLinkConfig | null;
+  isCloudMode?: boolean;
+  onSaveGoogleSheetConfig?: (config: GoogleSheetLinkConfig | null) => Promise<void> | void;
 }
 
 export function SettingsView({
@@ -18,6 +21,9 @@ export function SettingsView({
   onUpdateSubjects,
   onRestoreDatabase,
   onResetDefault,
+  googleSheetConfig,
+  isCloudMode = false,
+  onSaveGoogleSheetConfig,
 }: SettingsViewProps) {
   const { school, subjects } = database;
   const [newSubjName, setNewSubjName] = useState('');
@@ -343,7 +349,13 @@ export function SettingsView({
       </div>
 
       {/* Google Sheets Database */}
-      <GoogleSheetsDatabaseCard database={database} onRestoreDatabase={onRestoreDatabase} />
+      <GoogleSheetsDatabaseCard
+        database={database}
+        onRestoreDatabase={onRestoreDatabase}
+        sheetConfig={googleSheetConfig}
+        isCloudMode={isCloudMode}
+        onSaveSheetConfig={onSaveGoogleSheetConfig}
+      />
 
       {/* Backup & Reset */}
       <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
