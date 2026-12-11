@@ -3,20 +3,20 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  setLogLevel,
 } from 'firebase/firestore';
 import { auth, firebaseApp, firestoreDatabaseId, googleProvider } from './firebaseAuth';
 
 export { auth, googleProvider };
+
+setLogLevel('error');
 
 function createFirestoreDb() {
   try {
     return initializeFirestore(
       firebaseApp,
       {
-        experimentalForceLongPolling: true,
-        experimentalLongPollingOptions: {
-          timeoutSeconds: 25,
-        },
+        experimentalAutoDetectLongPolling: true,
       },
       firestoreDatabaseId
     );
