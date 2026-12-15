@@ -120,3 +120,10 @@ export interface GoogleSheetLinkConfig {
   lastSyncedAt: string | null;
   linkedByEmail?: string;
 }
+
+export interface AdminEmailAccess {
+  email: string;
+  label: string;
+  addedByEmail: string;
+}
+

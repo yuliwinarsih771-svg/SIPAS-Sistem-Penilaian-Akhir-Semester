@@ -15,6 +15,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  AdminEmailAccess,
   AuthUser,
   PrintOptions,
   SasDatabase,
@@ -212,7 +213,15 @@ export async function resolveFirebaseAuthUser(
       const adminSnap = await getDoc(doc(db, 'admins', toFirestoreDocId(uid, 'uid')));
       if (adminSnap.exists()) isAdmin = true;
     } catch {
-      // Not an admin
+      // Not an admin by UID
+    }
+  }
+  if (!isAdmin) {
+    try {
+      const adminEmailSnap = await getDoc(doc(db, 'adminEmails', email));
+      if (adminEmailSnap.exists()) isAdmin = true;
+    } catch {
+      // Not a delegated admin email
     }
   }
 
@@ -1991,4 +2000,71 @@ export async function deleteDocSafe(col: string, id: string): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, `${col}/${id}`);
   }
 }
+
+const EMAIL_ID_REGEX = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+
+export function subscribeAdminEmailsFirestore(
+  onData: (items: AdminEmailAccess[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  return onSnapshot(
+    collection(db, 'adminEmails'),
+    (snap) => {
+      const items: AdminEmailAccess[] = snap.docs
+        .map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            email: cleanEmail(data.email || d.id),
+            label: clampStr(data.label, 100, ''),
+            addedByEmail: cleanEmail(data.addedByEmail),
+          };
+        })
+        .filter((item) => Boolean(item.email))
+        .sort((a, b) => a.email.localeCompare(b.email));
+      onData(items);
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'adminEmails');
+      } catch (wrapped) {
+        if (onError) onError(wrapped);
+      }
+    }
+  );
+}
+
+export async function addAdminEmailFirestore(emailRaw: string, labelRaw: string): Promise<void> {
+  const email = cleanEmail(emailRaw);
+  const currentEmail = cleanEmail(auth.currentUser?.email);
+  if (!currentEmail) {
+    throw new Error('Sesi login Admin belum aktif.');
+  }
+  if (!EMAIL_ID_REGEX.test(email) || email.length > 120) {
+    throw new Error('Masukkan alamat email Google yang valid.');
+  }
+  if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
+    throw new Error('Email ini sudah menjadi Admin Utama.');
+  }
+  try {
+    await setDoc(doc(db, 'adminEmails', email), {
+      email,
+      label: clampStr(labelRaw, 100, 'Operator / Co-Admin'),
+      addedByEmail: currentEmail,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `adminEmails/${email}`);
+  }
+}
+
+export async function removeAdminEmailFirestore(emailRaw: string): Promise<void> {
+  const email = cleanEmail(emailRaw);
+  if (!EMAIL_ID_REGEX.test(email)) return;
+  try {
+    await deleteDoc(doc(db, 'adminEmails', email));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `adminEmails/${email}`);
+  }
+}
+
 

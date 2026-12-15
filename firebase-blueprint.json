@@ -193,6 +193,23 @@
         "updatedByUid",
         "updatedAt"
       ]
+    },
+    "AdminEmailInvite": {
+      "title": "AdminEmailInvite",
+      "description": "Delegated admin Google email invite keyed by lowercase email for multi-device/multi-operator access.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"
+        },
+        "label": { "type": "string", "maxLength": 100 },
+        "addedByEmail": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "label", "addedByEmail", "updatedAt"]
     }
   },
   "firestore": {
@@ -223,6 +240,10 @@
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminMarker" },
       "description": "Admin role documents."
+    },
+    "/adminEmails/{adminEmail}": {
+      "schema": { "$ref": "#/entities/AdminEmailInvite" },
+      "description": "Delegated Admin Google emails managed by primary Admin."
     },
     "/integrations/{integrationId}": {
       "schema": { "$ref": "#/entities/GoogleSheetIntegration" },

@@ -92,6 +92,7 @@ const loadGoogleSheetsDb = () => import('./services/googleSheetsDb');
 const loadPasswordHash = () => import('./utils/passwordHash');
 import {
   ActiveTab,
+  AdminEmailAccess,
   AuthUser,
   GoogleSheetLinkConfig,
   PrintOptions,
@@ -103,6 +104,8 @@ import {
   Subject,
   WaliKelasAccount,
 } from './types/sas';
+
+const PRIMARY_ADMIN_EMAIL = 'yuliwinarsih771@guru.sma.belajar.id';
 
 const ADMIN_NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof Users }> = [
   { id: 'kelas', label: 'Menu Kelas', icon: GraduationCap },
@@ -142,9 +145,12 @@ export default function App() {
   const [waliManagedClasses, setWaliManagedClasses] = useState<string[]>([]);
   const [waliProfiles, setWaliProfiles] = useState<WaliKelasAccount[]>([]);
   const [googleSheetConfig, setGoogleSheetConfig] = useState<GoogleSheetLinkConfig | null>(null);
+  const [adminEmailInvites, setAdminEmailInvites] = useState<AdminEmailAccess[]>([]);
   const hasCheckedSheetMigrationRef = useRef(false);
 
   const isCloudMode = authUser?.authProvider === 'firebase';
+  const isPrimaryAdmin =
+    isCloudMode && authUser?.email?.trim().toLowerCase() === PRIMARY_ADMIN_EMAIL;
 
   // Restore existing Firebase Google session on page refresh / cross-device reload
   useEffect(() => {
@@ -204,6 +210,7 @@ export default function App() {
   const debounceTimersRef = useRef<Record<string, number>>({});
   const firestoreUnsubRef = useRef<(() => void) | null>(null);
   const sheetUnsubRef = useRef<(() => void) | null>(null);
+  const adminEmailsUnsubRef = useRef<(() => void) | null>(null);
   const databaseRef = useRef<SasDatabase>(database);
   databaseRef.current = database;
 
@@ -213,6 +220,9 @@ export default function App() {
       firestoreUnsubRef.current = null;
       sheetUnsubRef.current?.();
       sheetUnsubRef.current = null;
+      adminEmailsUnsubRef.current?.();
+      adminEmailsUnsubRef.current = null;
+      setAdminEmailInvites([]);
       setDataReady(false);
       setWaliManagedClasses([]);
       setWaliProfiles([]);
@@ -268,6 +278,7 @@ export default function App() {
             {
               ensureFirestoreSeeded,
               subscribeAdminDatabase,
+              subscribeAdminEmailsFirestore,
               subscribeTeacherDatabase,
               subscribeWaliKelasDatabase,
             },
@@ -281,6 +292,8 @@ export default function App() {
             if (cancelled) return;
             firestoreUnsubRef.current?.();
             sheetUnsubRef.current?.();
+            adminEmailsUnsubRef.current?.();
+            adminEmailsUnsubRef.current = null;
             hasCheckedSheetMigrationRef.current = false;
 
             firestoreUnsubRef.current = subscribeAdminDatabase(
@@ -330,6 +343,19 @@ export default function App() {
                 }
               }
             );
+
+            if (authUser.email?.trim().toLowerCase() === PRIMARY_ADMIN_EMAIL) {
+              adminEmailsUnsubRef.current = subscribeAdminEmailsFirestore(
+                (invites) => {
+                  if (!cancelled) setAdminEmailInvites(invites);
+                },
+                () => {
+                  // Ignore transient list errors for adminEmails
+                }
+              );
+            } else {
+              setAdminEmailInvites([]);
+            }
             return;
           }
 
@@ -426,6 +452,8 @@ export default function App() {
       firestoreUnsubRef.current = null;
       sheetUnsubRef.current?.();
       sheetUnsubRef.current = null;
+      adminEmailsUnsubRef.current?.();
+      adminEmailsUnsubRef.current = null;
     };
   }, [authUser]);
 
@@ -1048,12 +1076,25 @@ export default function App() {
     }
   }
 
+  async function handleAddAdminEmail(email: string, label: string) {
+    const { addAdminEmailFirestore } = await loadFirestoreDb();
+    await addAdminEmailFirestore(email, label);
+  }
+
+  async function handleRemoveAdminEmail(email: string) {
+    const { removeAdminEmailFirestore } = await loadFirestoreDb();
+    await removeAdminEmailFirestore(email);
+  }
+
   async function handleSignOut() {
     firestoreUnsubRef.current?.();
     firestoreUnsubRef.current = null;
     sheetUnsubRef.current?.();
     sheetUnsubRef.current = null;
+    adminEmailsUnsubRef.current?.();
+    adminEmailsUnsubRef.current = null;
     hasCheckedSheetMigrationRef.current = false;
+    setAdminEmailInvites([]);
     setGoogleSheetConfig(null);
     setAuthToken(null);
     setAuthUser(null);
@@ -1437,6 +1478,11 @@ export default function App() {
                 googleSheetConfig={googleSheetConfig}
                 isCloudMode={isCloudMode}
                 onSaveGoogleSheetConfig={handleSaveGoogleSheetConfig}
+                adminEmailInvites={adminEmailInvites}
+                isPrimaryAdmin={isPrimaryAdmin}
+                currentUserEmail={authUser.email ?? ''}
+                onAddAdminEmail={handleAddAdminEmail}
+                onRemoveAdminEmail={handleRemoveAdminEmail}
               />
             )}
           </Suspense>

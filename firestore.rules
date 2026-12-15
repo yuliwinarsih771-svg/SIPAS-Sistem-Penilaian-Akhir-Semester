@@ -13,6 +13,13 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidEmailId(email) {
+      return email is string
+        && email.size() >= 5
+        && email.size() <= 120
+        && email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
     function isValidCredentialUsername(username) {
       return username is string
         && username.size() >= 3
@@ -44,7 +51,8 @@ service cloud.firestore {
 
     function isAdmin() {
       return isBootstrappedAdmin()
-        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+        || (isSignedIn() && exists(/databases/$(database)/documents/adminEmails/$(authEmail())));
     }
 
     // --- Validation Blueprints ---
@@ -197,6 +205,20 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidAdminEmailInvite(data, emailId) {
+      return data.keys().hasAll(['email', 'label', 'addedByEmail', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'label', 'addedByEmail', 'updatedAt'])
+        && data.email is string
+        && data.email == emailId
+        && isValidEmailId(data.email)
+        && data.label is string
+        && data.label.size() <= 100
+        && data.addedByEmail is string
+        && data.addedByEmail == authEmail()
+        && data.addedByEmail.size() <= 120
+        && data.updatedAt == request.time;
+    }
+
     function isValidGoogleSheetIntegration(data) {
       return data.keys().hasAll([
           'spreadsheetId', 'spreadsheetUrl', 'title', 'lastSyncedAt',
@@ -244,7 +266,7 @@ service cloud.firestore {
         isAdmin()
         || (isSignedIn() && (existing().teacherEmail == authEmail() || authEmail() in existing().allowedViewerEmails))
       );
-      allow list: if isBootstrappedAdmin() || (
+      allow list: if isAdmin() || (
         isSignedIn() && (resource.data.teacherEmail == authEmail() || authEmail() in resource.data.allowedViewerEmails)
       );
       allow create: if isValidId(subjectId) && isAdmin() && isValidSubject(incoming());
@@ -257,7 +279,7 @@ service cloud.firestore {
       allow get: if isValidId(waliId) && (
         isAdmin() || (isSignedIn() && existing().waliEmail == authEmail())
       );
-      allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.waliEmail == authEmail());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.waliEmail == authEmail());
       allow create: if isValidId(waliId) && isAdmin() && isValidWaliKelasAccount(incoming());
       allow update: if isValidId(waliId) && isAdmin() && isValidWaliKelasAccount(incoming());
       allow delete: if isValidId(waliId) && isAdmin();
@@ -279,7 +301,7 @@ service cloud.firestore {
         isAdmin()
         || (isSignedIn() && (authEmail() in existing().allowedTeacherEmails || authEmail() in existing().allowedWaliEmails))
       );
-      allow list: if isBootstrappedAdmin() || (
+      allow list: if isAdmin() || (
         isSignedIn() && (authEmail() in resource.data.allowedTeacherEmails || authEmail() in resource.data.allowedWaliEmails)
       );
       allow create: if isValidId(studentId) && isAdmin() && isValidStudent(incoming());
@@ -304,7 +326,7 @@ service cloud.firestore {
         isAdmin()
         || (isSignedIn() && (existing().teacherEmail == authEmail() || authEmail() in existing().allowedWaliEmails))
       );
-      allow list: if isBootstrappedAdmin() || (
+      allow list: if isAdmin() || (
         isSignedIn() && (resource.data.teacherEmail == authEmail() || authEmail() in resource.data.allowedWaliEmails)
       );
       allow create: if isSignedIn()
@@ -344,6 +366,18 @@ service cloud.firestore {
       allow create: if isValidId(adminUid) && isBootstrappedAdmin() && isValidAdminMarker(incoming());
       allow update: if false;
       allow delete: if isValidId(adminUid) && isBootstrappedAdmin();
+    }
+
+    // Delegated Admin email invites (managed by primary Admin)
+    match /adminEmails/{adminEmail} {
+      allow get: if isValidEmailId(adminEmail) && (
+        isBootstrappedAdmin() || (isSignedIn() && authEmail() == adminEmail)
+      );
+      allow list: if isBootstrappedAdmin();
+      allow create, update: if isValidEmailId(adminEmail)
+        && isBootstrappedAdmin()
+        && isValidAdminEmailInvite(incoming(), adminEmail);
+      allow delete: if isValidEmailId(adminEmail) && isBootstrappedAdmin();
     }
 
     // Linked Google Sheets integration config (singleton doc 'googleSheet', Admin-only)

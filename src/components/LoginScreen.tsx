@@ -31,7 +31,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
     fetchAuthStatus()
       .then((res) => {
         setStatus(res);
-        if (!res.adminClaimed && !res.envPasscodeActive) {
+        if (!res.googleLoginAvailable && !res.adminClaimed && !res.envPasscodeActive) {
           setMode('setup');
           setUsername('admin');
         }
@@ -84,7 +84,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
         setGoogleAccessToken(null);
         await signOut(auth).catch(() => {});
         setErrorMsg(
-          `Email ${email || 'Google Anda'} belum terdaftar di database Cloud. Minta Admin mendaftarkan email Anda pada menu Akun Guru Mapel atau Akun Wali Kelas.`
+          `Email ${email || 'Google Anda'} belum terdaftar di database Cloud. Minta Admin Utama mendaftarkan email Anda pada menu Akun Guru Mapel, Akun Wali Kelas, atau Akses Multi-Admin di Pengaturan.`
         );
         return;
       }
@@ -113,7 +113,11 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
     }
   }
 
-  const canSetupAdmin = status && !status.adminClaimed && !status.envPasscodeActive;
+  const canSetupAdmin =
+    Boolean(status) &&
+    !status?.googleLoginAvailable &&
+    !status?.adminClaimed &&
+    !status?.envPasscodeActive;
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center p-6">
@@ -157,11 +161,14 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
                 d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
               />
             </svg>
-            {loading ? 'Menghubungkan...' : 'Masuk via Google (Cloud & Sheets)'}
+            {loading
+              ? 'Menghubungkan...'
+              : 'Masuk via Google (1 Database Cloud · Semua Perangkat)'}
           </button>
           <p className="text-[11px] text-center text-slate-500">
-            Gunakan akun Google terdaftar (Admin, Guru Mapel, atau Wali Kelas) agar data tersimpan
-            di Cloud dan dapat diakses dari perangkat mana saja.
+            Semua perangkat terhubung ke 1 database Firebase Cloud yang sama (Admin, Co-Admin,
+            Guru Mapel, &amp; Wali Kelas). Cukup masuk dengan akun Google terdaftar tanpa membuat
+            database baru.
           </p>
         </div>
 
@@ -198,12 +205,12 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
           <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
             {mode === 'setup'
               ? 'Pengaturan Akun Admin Lokal'
-              : 'Atau Masuk dengan Username & Password'}
+              : 'Masuk Server Lokal Perangkat Ini (Opsional)'}
           </h2>
           <p className="text-xs leading-relaxed text-slate-500">
             {mode === 'setup'
               ? 'Buat username dan password Admin untuk akses server lokal.'
-              : 'Gunakan username & password yang diatur Admin (termasuk akun Wali Kelas Cloud).'}
+              : 'Khusus data lokal pada perangkat ini (tidak tersinkron ke perangkat lain). Untuk akses database bersama di semua perangkat, gunakan tombol Masuk via Google di atas.'}
           </p>
         </div>
 
