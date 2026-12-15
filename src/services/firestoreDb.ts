@@ -82,6 +82,7 @@ function buildSchoolPayload(school: SchoolConfig, printOptions: PrintOptions) {
     .slice(0, 60);
 
   return {
+    appName: clampStr(school.appName, 60, 'RaporSAS'),
     namaSekolah: clampStr(school.namaSekolah, 120, 'SMA NEGERI'),
     alamatSekolah: clampStr(school.alamatSekolah, 200, '-'),
     kelas: clampStr(school.kelas, 30, 'X-1'),
@@ -430,6 +431,7 @@ function parseSchoolDoc(data: Record<string, unknown> | undefined, fallback: Sas
   }
   return {
     school: {
+      appName: clampStr(data.appName, 60, fallback.school.appName || 'RaporSAS'),
       namaSekolah: clampStr(data.namaSekolah, 120, fallback.school.namaSekolah),
       alamatSekolah: clampStr(data.alamatSekolah, 200, fallback.school.alamatSekolah),
       kelas: clampStr(data.kelas, 30, fallback.school.kelas),

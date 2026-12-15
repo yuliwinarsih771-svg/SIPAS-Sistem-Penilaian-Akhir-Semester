@@ -25,6 +25,7 @@ import {
   syncDatabaseToGoogleSheet,
 } from '../services/googleSheetsDb';
 import { SasDatabase } from '../types/sas';
+import { getAppName } from '../constants/defaultData';
 
 interface GoogleSheetsDatabaseCardProps {
   database: SasDatabase;
@@ -52,9 +53,10 @@ export function GoogleSheetsDatabaseCard({
     getSavedGoogleSheetConfig()
   );
   const sheetConfig = onSaveSheetConfig ? (cloudSheetConfig ?? null) : localSheetConfig;
+  const appName = getAppName(database.school.appName);
   const [hasToken, setHasToken] = useState<boolean>(() => Boolean(getGoogleAccessToken()));
   const [newTitle, setNewTitle] = useState(
-    () => `Database RaporSAS - ${database.school.namaSekolah}`
+    () => `Database ${appName} - ${database.school.namaSekolah}`
   );
   const [linkInput, setLinkInput] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -455,7 +457,7 @@ export function GoogleSheetsDatabaseCard({
               onClick={() =>
                 setPendingDialog({
                   type: 'create',
-                  title: newTitle.trim() || `Database RaporSAS - ${database.school.namaSekolah}`,
+                  title: newTitle.trim() || `Database ${appName} - ${database.school.namaSekolah}`,
                 })
               }
               disabled={busyAction !== null}

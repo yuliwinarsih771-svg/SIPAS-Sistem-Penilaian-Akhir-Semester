@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -7,8 +7,10 @@ import {
   Download,
   Globe,
   Mail,
+  Pencil,
   Plus,
   RotateCcw,
+  Save,
   ShieldCheck,
   Trash2,
   Upload,
@@ -21,7 +23,7 @@ import {
   SchoolConfig,
   Subject,
 } from '../types/sas';
-import { DEFAULT_SUBJECT_GROUP } from '../constants/defaultData';
+import { DEFAULT_APP_NAME, DEFAULT_SUBJECT_GROUP, getAppName } from '../constants/defaultData';
 import { GoogleSheetsDatabaseCard } from './GoogleSheetsDatabaseCard';
 
 const PRIMARY_ADMIN_EMAIL = 'yuliwinarsih771@guru.sma.belajar.id';
@@ -29,6 +31,7 @@ const PRIMARY_ADMIN_EMAIL = 'yuliwinarsih771@guru.sma.belajar.id';
 interface SettingsViewProps {
   database: SasDatabase;
   onUpdateSchool: (school: SchoolConfig) => void;
+  onSaveSchoolNow?: (school: SchoolConfig) => Promise<void> | void;
   onUpdateSubjects: (subjects: Subject[]) => void;
   onRestoreDatabase: (db: SasDatabase) => Promise<void> | void;
   onResetDefault: () => void;
@@ -45,6 +48,7 @@ interface SettingsViewProps {
 export function SettingsView({
   database,
   onUpdateSchool,
+  onSaveSchoolNow,
   onUpdateSubjects,
   onRestoreDatabase,
   onResetDefault,
@@ -58,6 +62,12 @@ export function SettingsView({
   onRemoveAdminEmail,
 }: SettingsViewProps) {
   const { school, subjects } = database;
+  const currentAppName = getAppName(school.appName);
+  const [draftAppName, setDraftAppName] = useState(currentAppName);
+  const [savingAppName, setSavingAppName] = useState(false);
+  const [appNameFeedback, setAppNameFeedback] = useState<string | null>(null);
+  const [appNameError, setAppNameError] = useState<string | null>(null);
+
   const [newSubjName, setNewSubjName] = useState('');
   const [newSubjGroup, setNewSubjGroup] = useState(DEFAULT_SUBJECT_GROUP);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -69,6 +79,57 @@ export function SettingsView({
   const [adminAccessLoading, setAdminAccessLoading] = useState(false);
   const [adminAccessError, setAdminAccessError] = useState<string | null>(null);
   const [copiedAppLink, setCopiedAppLink] = useState(false);
+
+  useEffect(() => {
+    setDraftAppName(currentAppName);
+  }, [currentAppName]);
+
+  async function handleSaveAppNameSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = draftAppName.trim();
+    if (!trimmed) {
+      setAppNameError('Nama aplikasi tidak boleh kosong.');
+      return;
+    }
+    const nextName = trimmed.slice(0, 60);
+    setSavingAppName(true);
+    setAppNameError(null);
+    setAppNameFeedback(null);
+    try {
+      const nextSchool: SchoolConfig = { ...school, appName: nextName };
+      if (onSaveSchoolNow) {
+        await onSaveSchoolNow(nextSchool);
+      } else {
+        onUpdateSchool(nextSchool);
+      }
+      setDraftAppName(nextName);
+      setAppNameFeedback(`Nama aplikasi berhasil diubah menjadi "${nextName}".`);
+    } catch (err) {
+      setAppNameError(err instanceof Error ? err.message : 'Gagal menyimpan nama aplikasi.');
+    } finally {
+      setSavingAppName(false);
+    }
+  }
+
+  async function handleResetAppName() {
+    setSavingAppName(true);
+    setAppNameError(null);
+    setAppNameFeedback(null);
+    try {
+      const nextSchool: SchoolConfig = { ...school, appName: DEFAULT_APP_NAME };
+      if (onSaveSchoolNow) {
+        await onSaveSchoolNow(nextSchool);
+      } else {
+        onUpdateSchool(nextSchool);
+      }
+      setDraftAppName(DEFAULT_APP_NAME);
+      setAppNameFeedback(`Nama aplikasi dikembalikan ke "${DEFAULT_APP_NAME}".`);
+    } catch (err) {
+      setAppNameError(err instanceof Error ? err.message : 'Gagal mereset nama aplikasi.');
+    } finally {
+      setSavingAppName(false);
+    }
+  }
 
   function handleAddSubject(e: React.FormEvent) {
     e.preventDefault();
@@ -112,7 +173,8 @@ export function SettingsView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Cadangan_RaporSAS_${school.kelas.replace(/\s+/g, '_')}.json`;
+    const safeBrand = currentAppName.replace(/[^a-zA-Z0-9_-]/g, '_') || DEFAULT_APP_NAME;
+    a.download = `Cadangan_${safeBrand}_${school.kelas.replace(/\s+/g, '_')}.json`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -188,6 +250,78 @@ export function SettingsView({
           {statusMessage}
         </div>
       )}
+
+      {/* Application Name / Brand Customizer */}
+      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <Pencil className="w-4 h-4 text-blue-800 shrink-0" />
+              <h3 className="text-sm font-semibold text-slate-900">Ubah Nama Aplikasi</h3>
+            </div>
+            <p className="text-xs text-slate-500">
+              Ubah nama utama aplikasi (bawaan: <strong>{DEFAULT_APP_NAME}</strong>) yang tampil di
+              sidebar, halaman masuk, portal guru/wali kelas, dan judul tab browser.
+            </p>
+          </div>
+          <span className="text-xs text-slate-500 whitespace-nowrap shrink-0">
+            Saat ini: <strong className="text-slate-900">{currentAppName}</strong>
+          </span>
+        </div>
+
+        <form onSubmit={handleSaveAppNameSubmit} className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
+          <div className="flex-1 min-w-0">
+            <label htmlFor="app-name-input" className="block text-xs font-medium text-slate-600 mb-1">
+              Nama Aplikasi
+            </label>
+            <input
+              id="app-name-input"
+              type="text"
+              maxLength={60}
+              required
+              value={draftAppName}
+              onChange={(e) => {
+                setDraftAppName(e.target.value);
+                if (appNameError) setAppNameError(null);
+              }}
+              placeholder="Contoh: E-Rapor SMAN 2 atau RaporSAS"
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="submit"
+              disabled={savingAppName}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 disabled:opacity-60 whitespace-nowrap shrink-0"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {savingAppName ? 'Menyimpan...' : 'Simpan Nama Aplikasi'}
+            </button>
+            {currentAppName !== DEFAULT_APP_NAME && (
+              <button
+                type="button"
+                disabled={savingAppName}
+                onClick={handleResetAppName}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset ke {DEFAULT_APP_NAME}
+              </button>
+            )}
+          </div>
+        </form>
+
+        {appNameError && (
+          <p className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2">
+            {appNameError}
+          </p>
+        )}
+        {appNameFeedback && (
+          <p className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2">
+            {appNameFeedback}
+          </p>
+        )}
+      </div>
 
       {/* School & Period Config */}
       <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">

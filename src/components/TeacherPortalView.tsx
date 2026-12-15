@@ -23,6 +23,7 @@ import {
   formatScore,
   formatSumatifDetails,
 } from '../utils/calculations';
+import { getAppName } from '../constants/defaultData';
 
 interface TeacherPortalViewProps {
   teacherUsername: string;
@@ -392,8 +393,8 @@ export function TeacherPortalView({
               <FileSpreadsheet className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <span className="font-display font-bold text-base tracking-tight text-slate-900 block leading-tight">
-                RaporSAS
+              <span className="font-display font-bold text-base tracking-tight text-slate-900 block leading-tight truncate">
+                {getAppName(school.appName)}
               </span>
               <span className="text-[11px] text-slate-500 block">Portal Guru Mapel</span>
             </div>

@@ -1,4 +1,5 @@
 export interface SchoolConfig {
+  appName?: string;
   namaSekolah: string;
   alamatSekolah: string;
   kelas: string;

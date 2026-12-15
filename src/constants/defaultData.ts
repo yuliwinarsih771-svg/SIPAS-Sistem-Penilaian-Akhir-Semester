@@ -1,5 +1,12 @@
 import { SasDatabase } from '../types/sas';
 
+export const DEFAULT_APP_NAME = 'RaporSAS';
+
+export function getAppName(appName?: string): string {
+  const cleaned = typeof appName === 'string' ? appName.trim() : '';
+  return cleaned || DEFAULT_APP_NAME;
+}
+
 export const DEFAULT_SUBJECT_GROUP = 'A. Kelompok Mata Pelajaran Umum';
 
 const ALL_DEFAULT_SUBJECT_IDS = [
@@ -23,6 +30,7 @@ const ALL_DEFAULT_SUBJECT_IDS = [
 
 export const DEFAULT_DATABASE: SasDatabase = {
   school: {
+    appName: DEFAULT_APP_NAME,
     namaSekolah: 'SMA NEGERI 2 PASURUAN',
     alamatSekolah: 'JL. PANGLIMA SUDIRMAN 163',
     kelas: 'X-7',

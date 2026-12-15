@@ -11,7 +11,10 @@ import {
   Layers,
   LogOut,
   Menu,
+  Pencil,
   Printer,
+  RotateCcw,
+  Save,
   Settings,
   ShieldCheck,
   UserCheck,
@@ -19,7 +22,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { DEFAULT_DATABASE } from './constants/defaultData';
+import { DEFAULT_APP_NAME, DEFAULT_DATABASE, getAppName } from './constants/defaultData';
+import { cacheAppName } from './utils/appBrand';
 
 const ClassLedgerView = lazy(() =>
   import('./components/ClassLedgerView').then((m) => ({ default: m.ClassLedgerView }))
@@ -60,6 +64,7 @@ const WaliKelasPortalView = lazy(() =>
 const loadFirebaseAuth = () => import('./firebaseAuth');
 import {
   ackPendingTeacherScoresApi,
+  ackPendingWaliNotesApi,
   addStudentApi,
   batchSaveTeacherSubjectScoresApi,
   bulkProvisionTeacherAccountsApi,
@@ -69,6 +74,7 @@ import {
   fetchAdminBootstrap,
   fetchGoogleSheetConfigApi,
   fetchPendingTeacherScoresApi,
+  fetchPendingWaliNotesApi,
   fetchTeacherWorkspace,
   fetchWaliKelasWorkspace,
   getAuthToken,
@@ -116,7 +122,7 @@ const ADMIN_NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof Users 
   { id: 'siswa', label: 'Input Nilai per Siswa', icon: UserCheck },
   { id: 'gabung', label: 'Gabung Nilai Mapel', icon: Layers },
   { id: 'guru', label: 'Akun Guru Mapel', icon: UserCog },
-  { id: 'walikelas', label: 'Akun Wali Kelas', icon: ShieldCheck },
+  { id: 'walikelas', label: 'Wali Kelas & Catatan', icon: ShieldCheck },
   { id: 'cetak', label: 'Pratinjau & Cetak', icon: Printer },
   { id: 'pengaturan', label: 'Sekolah & Mapel', icon: Settings },
 ];
@@ -125,12 +131,12 @@ const TAB_DESCRIPTIONS: Record<ActiveTab, string> = {
   kelas: 'Kelola daftar kelas, pantau statistik per kelas, dan buka rekap atau cetak per kelas.',
   rekap: 'Rekapitulasi nilai seluruh siswa, peringkat kelas, dan rata-rata akhir otomatis.',
   import: 'Impor data identitas siswa massal menggunakan templat Nama, NIS, NISN, Sekolah, Alamat, Kelas, Fase, Semester & Tahun.',
-  siswa: 'Kelola identitas, nilai sumatif tiap mata pelajaran, dan ketidakhadiran siswa.',
+  siswa: 'Kelola identitas, nilai sumatif tiap mata pelajaran, ketidakhadiran, dan Catatan Wali Kelas.',
   gabung: 'Gabungkan nilai per mata pelajaran untuk seluruh kelas atau tempel langsung dari Excel.',
   guru: 'Atur username, password, dan Email Google guru mata pelajaran agar dapat login mandiri untuk input nilai.',
   walikelas: 'Atur akun, Email Google Wali Kelas, serta kelola Catatan Wali Kelas untuk setiap kelas.',
   cetak: 'Pratinjau dokumen Laporan Hasil Penilaian Sumatif Siswa siap cetak.',
-  pengaturan: 'Atur profil sekolah, wali kelas, kepala sekolah, daftar mapel, database Google Sheets, dan cadangan data.',
+  pengaturan: 'Atur nama aplikasi, profil sekolah, wali kelas, kepala sekolah, daftar mapel, database Google Sheets, dan cadangan data.',
 };
 
 export default function App() {
@@ -150,9 +156,21 @@ export default function App() {
   const [adminEmailInvites, setAdminEmailInvites] = useState<AdminEmailAccess[]>([]);
   const [previewTeacherSubjectId, setPreviewTeacherSubjectId] = useState<string | null>(null);
   const [pendingScoresFlushed, setPendingScoresFlushed] = useState(false);
+  const [renameModalOpen, setRenameModalOpen] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renameSaving, setRenameSaving] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const hasCheckedSheetMigrationRef = useRef(false);
   const hasFlushedPendingScoresRef = useRef(false);
   const lastServerSyncSigRef = useRef('');
+
+  const appName = getAppName(database.school.appName);
+
+  useEffect(() => {
+    if (!authUser || !dataReady) return;
+    cacheAppName(appName);
+    document.title = `${appName} — Penilaian Sumatif & Cetak Laporan Siswa`;
+  }, [authUser, dataReady, appName]);
 
   const isCloudMode = authUser?.authProvider === 'firebase';
   const isPrimaryAdmin =
@@ -520,6 +538,34 @@ export default function App() {
           }
         }
 
+        const { pending: pendingNotes } = await fetchPendingWaliNotesApi();
+        if (cancelled) return;
+
+        if (pendingNotes.length > 0) {
+          const currentDb = databaseRef.current;
+          const validStudents = new Set(currentDb.students.map((s) => s.id));
+          const processedNoteAck: Array<{ studentId: string; updatedAt: string }> = [];
+          const { updateWaliStudentNotesFirestore } = await loadFirestoreDb();
+
+          for (const item of pendingNotes) {
+            if (cancelled) return;
+            if (validStudents.has(item.studentId)) {
+              await updateWaliStudentNotesFirestore(item.studentId, {
+                attendance: item.attendance,
+                catatan: item.catatan,
+              });
+            }
+            processedNoteAck.push({
+              studentId: item.studentId,
+              updatedAt: item.updatedAt,
+            });
+          }
+
+          if (processedNoteAck.length > 0 && !cancelled) {
+            await ackPendingWaliNotesApi(processedNoteAck).catch(() => null);
+          }
+        }
+
         if (!cancelled) {
           hasFlushedPendingScoresRef.current = true;
           setPendingScoresFlushed(true);
@@ -588,6 +634,24 @@ export default function App() {
         await updateStudentApi(updated);
       }
     });
+  }
+
+  async function handleSaveStudentNow(updated: Student) {
+    const key = `student_${updated.id}`;
+    if (debounceTimersRef.current[key]) {
+      window.clearTimeout(debounceTimersRef.current[key]);
+      delete debounceTimersRef.current[key];
+    }
+    setDatabase((prev) => ({
+      ...prev,
+      students: prev.students.map((s) => (s.id === updated.id ? updated : s)),
+    }));
+    if (isCloudMode) {
+      const { updateStudentFirestore } = await loadFirestoreDb();
+      await updateStudentFirestore(updated, databaseRef.current);
+    } else {
+      await updateStudentApi(updated);
+    }
   }
 
   async function handleAddStudent(studentData: Omit<Student, 'id'>) {
@@ -674,9 +738,54 @@ export default function App() {
         const { saveSchoolConfigFirestore } = await loadFirestoreDb();
         await saveSchoolConfigFirestore(nextSchool, databaseRef.current.printOptions);
       } else {
-        await saveSchoolConfigApi(nextSchool, database.printOptions);
+        await saveSchoolConfigApi(nextSchool, databaseRef.current.printOptions);
       }
     });
+  }
+
+  async function handleSaveSchoolNow(nextSchool: SchoolConfig) {
+    if (debounceTimersRef.current.school_settings) {
+      window.clearTimeout(debounceTimersRef.current.school_settings);
+      delete debounceTimersRef.current.school_settings;
+    }
+    const normalizedName = getAppName(nextSchool.appName);
+    const cleanedSchool: SchoolConfig = { ...nextSchool, appName: normalizedName };
+    setDatabase((prev) => ({ ...prev, school: cleanedSchool }));
+    cacheAppName(normalizedName);
+    if (isCloudMode) {
+      const { saveSchoolConfigFirestore } = await loadFirestoreDb();
+      await saveSchoolConfigFirestore(cleanedSchool, databaseRef.current.printOptions);
+    } else {
+      await saveSchoolConfigApi(cleanedSchool, databaseRef.current.printOptions);
+    }
+  }
+
+  function openRenameAppModal() {
+    setRenameDraft(appName);
+    setRenameError(null);
+    setRenameModalOpen(true);
+  }
+
+  async function handleRenameAppSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = renameDraft.trim();
+    if (!trimmed) {
+      setRenameError('Nama aplikasi tidak boleh kosong.');
+      return;
+    }
+    setRenameSaving(true);
+    setRenameError(null);
+    try {
+      await handleSaveSchoolNow({
+        ...databaseRef.current.school,
+        appName: trimmed.slice(0, 60),
+      });
+      setRenameModalOpen(false);
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : 'Gagal menyimpan nama aplikasi.');
+    } finally {
+      setRenameSaving(false);
+    }
   }
 
   function handleUpdatePrintOptions(nextPrint: PrintOptions) {
@@ -1555,14 +1664,23 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
       <aside className="no-print lg:w-64 lg:shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-md bg-blue-800 text-white flex items-center justify-center shrink-0">
               <FileSpreadsheet className="w-4 h-4" />
             </div>
-            <span className="font-display font-bold text-base tracking-tight text-slate-900 whitespace-nowrap">
-              RaporSAS
+            <span className="font-display font-bold text-base tracking-tight text-slate-900 truncate">
+              {appName}
             </span>
+            <button
+              type="button"
+              onClick={openRenameAppModal}
+              title="Ubah Nama Aplikasi"
+              aria-label="Ubah Nama Aplikasi"
+              className="p-1 text-slate-400 hover:text-blue-800 hover:bg-blue-50 rounded transition-colors shrink-0"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
           </div>
           <button
             type="button"
@@ -1732,6 +1850,7 @@ export default function App() {
                 onSelectClass={setSelectedClass}
                 onSelectStudent={setSelectedStudentId}
                 onUpdateStudent={handleUpdateStudent}
+                onSaveStudentNow={handleSaveStudentNow}
                 onPrintStudent={(id) => {
                   setSelectedStudentId(id);
                   setActiveTab('cetak');
@@ -1754,6 +1873,7 @@ export default function App() {
 
             {activeTab === 'guru' && (
               <TeacherAccountsView
+                appName={appName}
                 subjects={database.subjects}
                 students={database.students}
                 isCloudMode={isCloudMode}
@@ -1776,6 +1896,7 @@ export default function App() {
                 onSaveAllWaliAccounts={handleSaveAllWaliAccounts}
                 onBulkProvision={handleBulkProvisionWali}
                 onUpdateStudent={handleUpdateStudent}
+                onSaveStudentNow={handleSaveStudentNow}
               />
             )}
 
@@ -1799,6 +1920,7 @@ export default function App() {
               <SettingsView
                 database={database}
                 onUpdateSchool={handleUpdateSchool}
+                onSaveSchoolNow={handleSaveSchoolNow}
                 onUpdateSubjects={handleUpdateSubjects}
                 onRestoreDatabase={handleRestoreDatabase}
                 onResetDefault={handleResetDefault}
@@ -1815,6 +1937,94 @@ export default function App() {
           </Suspense>
         </main>
       </div>
+
+      {renameModalOpen && (
+        <div
+          className="no-print fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rename-app-modal-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-lg max-w-md w-full p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="rename-app-modal-title" className="text-sm font-semibold text-slate-900">
+                  Ubah Nama Aplikasi
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Mengganti nama utama (bawaan {DEFAULT_APP_NAME}) di seluruh tampilan dan portal.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRenameModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded"
+                aria-label="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleRenameAppSubmit} className="space-y-4">
+              <div>
+                <label htmlFor="modal-app-name" className="block text-xs font-medium text-slate-700 mb-1">
+                  Nama Aplikasi Baru
+                </label>
+                <input
+                  id="modal-app-name"
+                  type="text"
+                  maxLength={60}
+                  required
+                  autoFocus
+                  value={renameDraft}
+                  onChange={(e) => {
+                    setRenameDraft(e.target.value);
+                    if (renameError) setRenameError(null);
+                  }}
+                  placeholder={`Contoh: ${DEFAULT_APP_NAME} SMAN 2`}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+                />
+              </div>
+
+              {renameError && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2">
+                  {renameError}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={renameSaving}
+                  onClick={() => setRenameDraft(DEFAULT_APP_NAME)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-md whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Bawaan ({DEFAULT_APP_NAME})
+                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={renameSaving}
+                    onClick={() => setRenameModalOpen(false)}
+                    className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={renameSaving}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {renameSaving ? 'Menyimpan...' : 'Simpan Nama'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

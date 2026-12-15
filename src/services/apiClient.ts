@@ -43,6 +43,7 @@ export interface AuthStatusResponse {
   adminClaimed: boolean;
   envPasscodeActive: boolean;
   googleLoginAvailable: boolean;
+  appName?: string;
 }
 
 export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
@@ -217,6 +218,32 @@ export async function ackPendingTeacherScoresApi(
   items: Array<{ studentId: string; subjectId: string; updatedAt: string }>
 ): Promise<void> {
   await apiFetch('/api/admin/pending-teacher-scores/ack', {
+    method: 'POST',
+    body: JSON.stringify({ items }),
+  });
+}
+
+export interface PendingWaliNoteSync {
+  studentId: string;
+  attendance: {
+    sakit: number;
+    izin: number;
+    tanpaKeterangan: number;
+  };
+  catatan: string;
+  updatedAt: string;
+}
+
+export async function fetchPendingWaliNotesApi(): Promise<{
+  pending: PendingWaliNoteSync[];
+}> {
+  return apiFetch('/api/admin/pending-wali-notes');
+}
+
+export async function ackPendingWaliNotesApi(
+  items: Array<{ studentId: string; updatedAt: string }>
+): Promise<void> {
+  await apiFetch('/api/admin/pending-wali-notes/ack', {
     method: 'POST',
     body: JSON.stringify({ items }),
   });

@@ -1,7 +1,11 @@
 import { useMemo, useState } from 'react';
 import { Layers, Plus, Printer, Trash2, Users } from 'lucide-react';
 import { ActiveTab, SchoolConfig, Student, Subject, WaliKelasAccount } from '../types/sas';
-import { calculateStudentOverallWithKkm, formatScore } from '../utils/calculations';
+import {
+  calculateStudentOverallWithKkm,
+  computeRankedClassList,
+  formatScore,
+} from '../utils/calculations';
 
 interface ClassMenuViewProps {
   students: Student[];
@@ -40,29 +44,24 @@ export function ClassMenuView({
   const classRows = useMemo(() => {
     return classList.map((className) => {
       const list = students.filter((s) => (s.kelas || school.kelas || '').trim() === className);
-      const avgs = list
-        .map((st) => ({
-          name: st.name,
-          overall: calculateStudentOverallWithKkm(st, subjects, school.kkmDefault),
-        }))
-        .filter((x) => x.overall.average !== null);
+      const ranked = computeRankedClassList(list, subjects, school.kkmDefault);
+      const scored = ranked.filter((x) => x.overall.average !== null);
 
       const classAvg =
-        avgs.length > 0
-          ? avgs.reduce((acc, x) => acc + (x.overall.average ?? 0), 0) / avgs.length
+        scored.length > 0
+          ? scored.reduce((acc, x) => acc + (x.overall.average ?? 0), 0) / scored.length
           : null;
 
-      const topStudent =
-        avgs.length > 0
-          ? [...avgs].sort((a, b) => (b.overall.average ?? 0) - (a.overall.average ?? 0))[0]
-          : null;
+      const topEntry = scored[0] ?? null;
 
       return {
         className,
         studentCount: list.length,
-        scoredCount: avgs.length,
+        scoredCount: scored.length,
         average: classAvg,
-        topStudent,
+        topStudent: topEntry
+          ? { name: topEntry.student.name, overall: topEntry.overall }
+          : null,
       };
     });
   }, [classList, students, subjects, school.kelas, school.kkmDefault]);
@@ -263,7 +262,7 @@ export function ClassMenuView({
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-600">
                       {row.topStudent
-                        ? `${row.topStudent.name} (${formatScore(row.topStudent.overall.average)})`
+                        ? `${row.topStudent.name} (${row.topStudent.overall.totalPoints.toFixed(2)} · ${formatScore(row.topStudent.overall.average)})`
                         : '-'}
                     </td>
                     <td className="py-3 px-4 text-right">

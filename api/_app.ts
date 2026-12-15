@@ -101,6 +101,7 @@ async function verifyFirebaseIdToken(idToken: string) {
 
 // --- Data Interfaces ---
 interface SchoolConfig {
+  appName?: string;
   namaSekolah: string;
   alamatSekolah: string;
   kelas: string;
@@ -187,6 +188,17 @@ interface PendingTeacherScoreSync {
   updatedAt: string;
 }
 
+interface PendingWaliNoteSync {
+  studentId: string;
+  attendance: {
+    sakit: number;
+    izin: number;
+    tanpaKeterangan: number;
+  };
+  catatan: string;
+  updatedAt: string;
+}
+
 interface StoreData {
   adminAccount: AdminCredential | null;
   school: SchoolConfig;
@@ -196,6 +208,7 @@ interface StoreData {
   waliKelasAccounts?: WaliKelasAccountRecord[];
   googleSheetConfig?: GoogleSheetConfigRecord | null;
   pendingTeacherScores?: PendingTeacherScoreSync[];
+  pendingWaliNotes?: PendingWaliNoteSync[];
 }
 
 interface AuthSessionPayload {
@@ -414,6 +427,7 @@ function createInitialStore(): StoreData {
   return {
     adminAccount: null,
     school: {
+      appName: 'RaporSAS',
       namaSekolah: 'SMA NEGERI 2 PASURUAN',
       alamatSekolah: 'JL. PANGLIMA SUDIRMAN 163',
       kelas: 'X-7',
@@ -841,6 +855,7 @@ export function createApiApp(): Express {
       adminClaimed: Boolean(store.adminAccount),
       envPasscodeActive,
       googleLoginAvailable: Boolean(firebaseProjectId),
+      appName: sanitizeStr(store.school.appName, 60, 'RaporSAS'),
     });
   });
 
@@ -1255,18 +1270,32 @@ export function createApiApp(): Express {
       }
 
       const body = req.body ?? {};
+      const nextAttendance = {
+        sakit: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.sakit) || 0))),
+        izin: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.izin) || 0))),
+        tanpaKeterangan: Math.max(
+          0,
+          Math.min(365, Math.floor(Number(body.attendance?.tanpaKeterangan) || 0))
+        ),
+      };
+      const nextCatatan = sanitizeStr(body.catatan, 500, '');
+
       store.students[idx] = {
         ...existing,
-        attendance: {
-          sakit: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.sakit) || 0))),
-          izin: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.izin) || 0))),
-          tanpaKeterangan: Math.max(
-            0,
-            Math.min(365, Math.floor(Number(body.attendance?.tanpaKeterangan) || 0))
-          ),
-        },
-        catatan: sanitizeStr(body.catatan, 500, ''),
+        attendance: nextAttendance,
+        catatan: nextCatatan,
       };
+
+      const nowIso = new Date().toISOString();
+      const pendingNotes = Array.isArray(store.pendingWaliNotes) ? store.pendingWaliNotes : [];
+      const filteredNotes = pendingNotes.filter((p) => p.studentId !== studentId);
+      filteredNotes.push({
+        studentId,
+        attendance: nextAttendance,
+        catatan: nextCatatan,
+        updatedAt: nowIso,
+      });
+      store.pendingWaliNotes = filteredNotes;
 
       writeStore(store);
       res.json({ student: store.students[idx] });
@@ -1301,6 +1330,7 @@ export function createApiApp(): Express {
 
       if (s && typeof s === 'object') {
         store.school = {
+          appName: sanitizeStr(s.appName, 60, store.school.appName || 'RaporSAS'),
           namaSekolah: sanitizeStr(s.namaSekolah, 120, store.school.namaSekolah),
           alamatSekolah: sanitizeStr(s.alamatSekolah, 200, store.school.alamatSekolah),
           kelas: sanitizeStr(s.kelas, 30, store.school.kelas),
@@ -2055,6 +2085,7 @@ export function createApiApp(): Express {
       const prevSubjMap = new Map(store.subjects.map((s) => [s.id, s]));
 
       store.school = {
+        appName: sanitizeStr(payload.school.appName, 60, store.school.appName || 'RaporSAS'),
         namaSekolah: sanitizeStr(payload.school.namaSekolah, 120, store.school.namaSekolah),
         alamatSekolah: sanitizeStr(payload.school.alamatSekolah, 200, store.school.alamatSekolah),
         kelas: sanitizeStr(payload.school.kelas, 30, store.school.kelas),
@@ -2207,6 +2238,38 @@ export function createApiApp(): Express {
       );
       store.pendingTeacherScores = (store.pendingTeacherScores ?? []).filter(
         (p) => !ackKeys.has(`${p.studentId}__${p.subjectId}__${p.updatedAt}`)
+      );
+      writeStore(store);
+      res.json({ ok: true });
+    }
+  );
+
+  app.get(
+    '/api/admin/pending-wali-notes',
+    requireAuth,
+    requireAdmin,
+    (_req: AuthenticatedRequest, res: Response) => {
+      const store = readStore();
+      res.json({ pending: store.pendingWaliNotes ?? [] });
+    }
+  );
+
+  app.post(
+    '/api/admin/pending-wali-notes/ack',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const items: unknown[] = Array.isArray(req.body?.items) ? req.body.items : [];
+      const store = readStore();
+      const ackKeys = new Set(
+        items
+          .filter((i: unknown): i is { studentId: string; updatedAt: string } =>
+            Boolean(i && typeof i === 'object')
+          )
+          .map((i) => `${String(i.studentId ?? '')}__${String(i.updatedAt ?? '')}`)
+      );
+      store.pendingWaliNotes = (store.pendingWaliNotes ?? []).filter(
+        (p) => !ackKeys.has(`${p.studentId}__${p.updatedAt}`)
       );
       writeStore(store);
       res.json({ ok: true });

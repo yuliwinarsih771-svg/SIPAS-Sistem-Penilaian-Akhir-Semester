@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Award,
+  Check,
   CheckCircle2,
   ClipboardCheck,
   FileSpreadsheet,
@@ -9,6 +11,7 @@ import {
   LogOut,
   Menu,
   Printer,
+  Save,
   Sparkles,
   Users,
   X,
@@ -17,11 +20,15 @@ import { PrintOptions, SchoolConfig, Student, Subject, WaliKelasAccount } from '
 import {
   calculateStudentOverallWithKkm,
   calculateSubjectAverage,
+  computePerClassRankMap,
+  computeRankedClassList,
   formatScore,
   formatSumatifDetails,
   groupSubjects,
+  StudentClassRankInfo,
   suggestWaliKelasNote,
 } from '../utils/calculations';
+import { getAppName } from '../constants/defaultData';
 import { ClassLedgerView } from './ClassLedgerView';
 import { PrintPreviewView } from './PrintPreviewView';
 
@@ -66,6 +73,8 @@ export function WaliKelasPortalView({
   const [localPrintOptions, setLocalPrintOptions] = useState<PrintOptions>(initialPrintOptions);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [savingNow, setSavingNow] = useState(false);
 
   const saveTimerRef = useRef<Record<string, number>>({});
 
@@ -83,6 +92,20 @@ export function WaliKelasPortalView({
     }
   }, [students, selectedStudentId]);
 
+  const [rankingClass, setRankingClass] = useState<string>(() => managedClasses[0] ?? '');
+  const [selectedRankStudentId, setSelectedRankStudentId] = useState<string>('');
+
+  useEffect(() => {
+    if (managedClasses.length > 0 && !managedClasses.includes(rankingClass)) {
+      setRankingClass(managedClasses[0]);
+    }
+  }, [managedClasses, rankingClass]);
+
+  const perClassRankMap = useMemo(
+    () => computePerClassRankMap(students, subjects, school.kelas, school.kkmDefault),
+    [students, subjects, school.kelas, school.kkmDefault]
+  );
+
   const classCards = useMemo(() => {
     return managedClasses.map((cls) => {
       const classStudents = students.filter(
@@ -91,32 +114,56 @@ export function WaliKelasPortalView({
       const profile = waliProfiles.find(
         (w) => w.className.trim().toLowerCase() === cls.trim().toLowerCase()
       );
-      const validAvgs = classStudents
-        .map((st) => ({
-          name: st.name,
-          avg: calculateStudentOverallWithKkm(st, subjects, school.kkmDefault).average,
-        }))
-        .filter((x): x is { name: string; avg: number } => x.avg !== null);
+      const rankedEntries = computeRankedClassList(classStudents, subjects, school.kkmDefault);
+      const scoredEntries = rankedEntries.filter((e) => e.overall.average !== null);
 
       const classAvg =
-        validAvgs.length > 0
-          ? validAvgs.reduce((acc, x) => acc + x.avg, 0) / validAvgs.length
+        scoredEntries.length > 0
+          ? scoredEntries.reduce((acc, x) => acc + (x.overall.average ?? 0), 0) / scoredEntries.length
           : null;
 
-      const topStudent =
-        validAvgs.length > 0 ? [...validAvgs].sort((a, b) => b.avg - a.avg)[0] : null;
+      const topEntry = scoredEntries[0] ?? null;
 
       return {
         className: cls,
         fullName: profile?.fullName || displayName,
         nip: profile?.nip || nip || '',
         studentCount: classStudents.length,
-        scoredCount: validAvgs.length,
+        scoredCount: scoredEntries.length,
         classAvg,
-        topStudent,
+        topStudent: topEntry
+          ? {
+              name: topEntry.student.name,
+              avg: topEntry.overall.average ?? 0,
+              totalPoints: topEntry.overall.totalPoints,
+            }
+          : null,
       };
     });
   }, [managedClasses, students, waliProfiles, subjects, school.kelas, school.kkmDefault, displayName, nip]);
+
+  const activeRankingClass =
+    rankingClass && managedClasses.includes(rankingClass)
+      ? rankingClass
+      : (managedClasses[0] ?? '');
+
+  const rankedClassEntries = useMemo(() => {
+    if (!activeRankingClass) return [];
+    const list = students.filter(
+      (s) =>
+        (s.kelas || school.kelas || '').trim().toLowerCase() ===
+        activeRankingClass.trim().toLowerCase()
+    );
+    return computeRankedClassList(list, subjects, school.kkmDefault);
+  }, [activeRankingClass, students, subjects, school.kelas, school.kkmDefault]);
+
+  const focusedRankEntry = useMemo(() => {
+    if (rankedClassEntries.length === 0) return null;
+    return (
+      rankedClassEntries.find((e) => e.student.id === selectedRankStudentId) ??
+      rankedClassEntries[0]
+    );
+  }, [rankedClassEntries, selectedRankStudentId]);
 
   const activeClassStudents = useMemo(() => {
     if (selectedClass === 'ALL') return students;
@@ -146,15 +193,50 @@ export function WaliKelasPortalView({
     studentId: string,
     payload: { attendance: { sakit: number; izin: number; tanpaKeterangan: number }; catatan: string }
   ) {
+    setSaveError(null);
     setSaveNotice('Menyimpan...');
     if (saveTimerRef.current[studentId]) {
       window.clearTimeout(saveTimerRef.current[studentId]);
     }
     saveTimerRef.current[studentId] = window.setTimeout(() => {
-      void onSaveStudentNotes(studentId, payload).then(() => {
-        setSaveNotice('Tersimpan ke database');
-      });
+      void onSaveStudentNotes(studentId, payload)
+        .then(() => {
+          setSaveNotice('Tersimpan ke database');
+        })
+        .catch((err) => {
+          setSaveNotice(null);
+          setSaveError(
+            err instanceof Error
+              ? err.message
+              : 'Gagal menyimpan catatan wali kelas ke database.'
+          );
+        });
     }, 350);
+  }
+
+  async function saveStudentNow(
+    studentId: string,
+    payload: { attendance: { sakit: number; izin: number; tanpaKeterangan: number }; catatan: string }
+  ) {
+    if (saveTimerRef.current[studentId]) {
+      window.clearTimeout(saveTimerRef.current[studentId]);
+      delete saveTimerRef.current[studentId];
+    }
+    setSaveError(null);
+    setSaveNotice('Menyimpan...');
+    setSavingNow(true);
+    try {
+      await onSaveStudentNotes(studentId, payload);
+      setSaveNotice('Catatan Wali Kelas tersimpan');
+    } catch (err) {
+      setSaveNotice(null);
+      setSaveError(
+        err instanceof Error ? err.message : 'Gagal menyimpan catatan wali kelas ke database.'
+      );
+      throw err;
+    } finally {
+      setSavingNow(false);
+    }
   }
 
   function handleNavigateClass(className: string, tab: WaliPortalTab) {
@@ -189,8 +271,8 @@ export function WaliKelasPortalView({
               <FileSpreadsheet className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <span className="font-display font-bold text-base tracking-tight text-slate-900 block leading-tight">
-                RaporSAS
+              <span className="font-display font-bold text-base tracking-tight text-slate-900 block leading-tight truncate">
+                {getAppName(school.appName)}
               </span>
               <span className="text-[11px] text-slate-500 block">Portal Wali Kelas</span>
             </div>
@@ -318,6 +400,11 @@ export function WaliKelasPortalView({
         </header>
 
         <main className="flex-1 p-4 sm:p-6 print:p-0 max-w-[1400px] w-full mx-auto">
+          {saveError && (
+            <div className="no-print mb-4 p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-md">
+              {saveError}
+            </div>
+          )}
           {managedClasses.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-lg p-10 text-center space-y-2">
               <p className="text-sm font-semibold text-slate-900">
@@ -415,9 +502,19 @@ export function WaliKelasPortalView({
                                 {formatScore(card.classAvg)}
                               </td>
                               <td className="py-3.5 px-4 text-xs text-slate-600">
-                                {card.topStudent
-                                  ? `${card.topStudent.name} (${formatScore(card.topStudent.avg)})`
-                                  : '-'}
+                                {card.topStudent ? (
+                                  <div>
+                                    <span className="font-semibold text-slate-900 block">
+                                      {card.topStudent.name}
+                                    </span>
+                                    <span className="font-mono-num text-slate-500">
+                                      Akumulasi {card.topStudent.totalPoints.toFixed(2)} · Rata-rata{' '}
+                                      {formatScore(card.topStudent.avg)}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  '-'
+                                )}
                               </td>
                               <td className="py-3.5 px-4 text-right">
                                 <div className="inline-flex items-center gap-1.5">
@@ -450,6 +547,201 @@ export function WaliKelasPortalView({
                       </table>
                     </div>
                   </div>
+
+                  {/* Full Per-Class Ranking Table by Single-Student Accumulated Score */}
+                  {activeRankingClass && (
+                    <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                      <div className="px-5 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                        <div className="flex items-start gap-2.5">
+                          <Award className="w-4 h-4 text-blue-800 mt-0.5 shrink-0" />
+                          <div>
+                            <h3 className="text-sm font-semibold text-slate-900">
+                              Peringkat Kelas {activeRankingClass} (Akumulasi per 1 Nama Siswa)
+                            </h3>
+                            <p className="text-xs text-slate-500">
+                              Akumulasi dihitung khusus untuk masing-masing 1 nama siswa dari jumlah
+                              rerata mapelnya sendiri (bukan gabungan seluruh siswa sekelas).
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {managedClasses.length > 1 && (
+                            <select
+                              value={activeRankingClass}
+                              onChange={(e) => {
+                                setRankingClass(e.target.value);
+                                setSelectedRankStudentId('');
+                              }}
+                              aria-label="Pilih Kelas Peringkat"
+                              className="px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700 shrink-0"
+                            >
+                              {managedClasses.map((cls) => (
+                                <option key={cls} value={cls}>
+                                  Kelas {cls}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+
+                          {rankedClassEntries.length > 0 && (
+                            <select
+                              value={focusedRankEntry?.student.id ?? ''}
+                              onChange={(e) => setSelectedRankStudentId(e.target.value)}
+                              aria-label="Cek Akumulasi 1 Nama Siswa"
+                              className="px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700 min-w-[200px]"
+                            >
+                              {rankedClassEntries.map(({ student: s, overall, rank }) => (
+                                <option key={s.id} value={s.id}>
+                                  {overall.completedCount > 0 ? `#${rank} · ` : ''}
+                                  {s.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                      </div>
+
+                      {focusedRankEntry && (
+                        <div className="px-5 py-3.5 bg-blue-50/50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-medium text-blue-800">
+                              Akumulasi Nilai Khusus 1 Nama Siswa ({focusedRankEntry.student.kelas})
+                            </p>
+                            <p className="text-sm font-semibold text-slate-900 truncate">
+                              {focusedRankEntry.student.name}{' '}
+                              <span className="text-xs font-normal font-mono-num text-slate-500">
+                                · NIS {focusedRankEntry.student.nis}
+                              </span>
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-5 shrink-0">
+                            <div>
+                              <p className="text-[11px] text-slate-500">Peringkat di Kelas</p>
+                              <p className="text-sm font-semibold text-blue-900 font-mono-num">
+                                {focusedRankEntry.overall.completedCount > 0
+                                  ? `#${focusedRankEntry.rank} dari ${rankedClassEntries.length}`
+                                  : '-'}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-[11px] text-slate-500">Akumulasi (1 Siswa)</p>
+                              <p className="text-sm font-semibold text-blue-900 font-mono-num">
+                                {focusedRankEntry.overall.completedCount > 0
+                                  ? focusedRankEntry.overall.totalPoints.toFixed(2)
+                                  : '-'}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-[11px] text-slate-500">Rata-rata</p>
+                              <p className="text-sm font-semibold text-slate-900 font-mono-num">
+                                {formatScore(focusedRankEntry.overall.average)}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {rankedClassEntries.length === 0 ? (
+                        <div className="p-8 text-center text-xs text-slate-500">
+                          Belum ada siswa terdaftar di Kelas {activeRankingClass}.
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left border-collapse text-sm">
+                            <thead>
+                              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                                <th className="py-3 px-4 w-24 text-center">Peringkat</th>
+                                <th className="py-3 px-4">Nama Siswa</th>
+                                <th className="py-3 px-4">NIS / NISN</th>
+                                <th className="py-3 px-4 text-right">Mapel Dinilai</th>
+                                <th className="py-3 px-4 text-right">Akumulasi (1 Siswa)</th>
+                                <th className="py-3 px-4 text-right">Rata-rata</th>
+                                <th className="py-3 px-4 text-right">Aksi</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {rankedClassEntries.map(({ student: st, overall, rank }) => {
+                                const hasScore = overall.completedCount > 0;
+                                const isTopThree = hasScore && rank <= 3;
+                                const isFocused = focusedRankEntry?.student.id === st.id;
+                                return (
+                                  <tr
+                                    key={st.id}
+                                    className={`hover:bg-slate-50/70 ${
+                                      isFocused ? 'bg-blue-50/30' : ''
+                                    }`}
+                                  >
+                                    <td className="py-3 px-4 text-center font-mono-num">
+                                      <span
+                                        className={`text-xs font-semibold ${
+                                          isTopThree
+                                            ? 'text-blue-900'
+                                            : hasScore
+                                              ? 'text-slate-700'
+                                              : 'text-slate-400'
+                                        }`}
+                                      >
+                                        {hasScore ? `#${rank}` : '-'}
+                                      </span>
+                                    </td>
+                                    <td className="py-3 px-4">
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedRankStudentId(st.id)}
+                                        className="font-medium text-slate-900 hover:text-blue-800 text-left"
+                                      >
+                                        {st.name}
+                                      </button>
+                                    </td>
+                                    <td className="py-3 px-4 font-mono-num text-xs text-slate-600">
+                                      {st.nis}
+                                      {st.nisn ? ` / ${st.nisn}` : ''}
+                                    </td>
+                                    <td className="py-3 px-4 text-right font-mono-num text-xs text-slate-600">
+                                      {overall.completedCount} / {overall.totalSubjects}
+                                    </td>
+                                    <td className="py-3 px-4 text-right font-mono-num font-semibold text-blue-900">
+                                      {hasScore ? overall.totalPoints.toFixed(2) : '-'}
+                                    </td>
+                                    <td className="py-3 px-4 text-right font-mono-num text-slate-700">
+                                      {formatScore(overall.average)}
+                                    </td>
+                                    <td className="py-3 px-4 text-right">
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setSelectedClass(activeRankingClass);
+                                            setSelectedStudentId(st.id);
+                                            setActiveTab('catatan');
+                                          }}
+                                          className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 whitespace-nowrap shrink-0"
+                                        >
+                                          Catatan
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setSelectedClass(activeRankingClass);
+                                            setSelectedStudentId(st.id);
+                                            setActiveTab('cetak');
+                                          }}
+                                          className="px-2.5 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 whitespace-nowrap shrink-0"
+                                        >
+                                          Cetak
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -463,6 +755,7 @@ export function WaliKelasPortalView({
                   availableClasses={managedClasses}
                   allowManageStudents={false}
                   hideAllClassesOption={managedClasses.length <= 1}
+                  defaultSortByRank={true}
                   editButtonLabel="Detail & Catatan"
                   onSelectClass={setSelectedClass}
                   onSelectAndEdit={(id) => {
@@ -486,6 +779,7 @@ export function WaliKelasPortalView({
                   selectedClass={selectedClass}
                   subjects={subjects}
                   school={school}
+                  perClassRankMap={perClassRankMap}
                   onSelectClass={(cls) => {
                     setSelectedClass(cls);
                     const first =
@@ -504,6 +798,8 @@ export function WaliKelasPortalView({
                     setActiveTab('cetak');
                   }}
                   onSaveNotes={(payload) => scheduleStudentSave(activeStudent.id, payload)}
+                  onSaveNow={(payload) => saveStudentNow(activeStudent.id, payload)}
+                  isSavingNow={savingNow}
                 />
               )}
 
@@ -545,6 +841,7 @@ interface WaliStudentDetailEditorProps {
   selectedClass: string;
   subjects: Subject[];
   school: SchoolConfig;
+  perClassRankMap: Record<string, StudentClassRankInfo>;
   onSelectClass: (cls: string) => void;
   onSelectStudent: (id: string) => void;
   onPrintStudent: (id: string) => void;
@@ -552,6 +849,11 @@ interface WaliStudentDetailEditorProps {
     attendance: { sakit: number; izin: number; tanpaKeterangan: number };
     catatan: string;
   }) => void;
+  onSaveNow: (payload: {
+    attendance: { sakit: number; izin: number; tanpaKeterangan: number };
+    catatan: string;
+  }) => Promise<void>;
+  isSavingNow: boolean;
 }
 
 function WaliStudentDetailEditor({
@@ -561,13 +863,18 @@ function WaliStudentDetailEditor({
   selectedClass,
   subjects,
   school,
+  perClassRankMap,
   onSelectClass,
   onSelectStudent,
   onPrintStudent,
   onSaveNotes,
+  onSaveNow,
+  isSavingNow,
 }: WaliStudentDetailEditorProps) {
+  const rankInfo = perClassRankMap[student.id];
   const [attendance, setAttendance] = useState(student.attendance);
   const [catatan, setCatatan] = useState(student.catatan);
+  const [savedButton, setSavedButton] = useState(false);
   const lastStudentIdRef = useRef(student.id);
 
   useEffect(() => {
@@ -575,6 +882,7 @@ function WaliStudentDetailEditor({
       lastStudentIdRef.current = student.id;
       setAttendance(student.attendance);
       setCatatan(student.catatan);
+      setSavedButton(false);
     }
   }, [student.id, student.attendance, student.catatan]);
 
@@ -590,15 +898,26 @@ function WaliStudentDetailEditor({
   }
 
   function updateCatatanText(nextText: string) {
+    setSavedButton(false);
     setCatatan(nextText);
     onSaveNotes({ attendance, catatan: nextText });
   }
 
   function handleAutoNote() {
+    setSavedButton(false);
     const totalAbsence = attendance.sakit + attendance.izin + attendance.tanpaKeterangan;
     const suggestion = suggestWaliKelasNote(overall.average, totalAbsence);
     setCatatan(suggestion);
     onSaveNotes({ attendance, catatan: suggestion });
+  }
+
+  async function handleSaveNowClick() {
+    setSavedButton(false);
+    await onSaveNow({ attendance, catatan });
+    setSavedButton(true);
+    window.setTimeout(() => {
+      setSavedButton(false);
+    }, 2500);
   }
 
   return (
@@ -628,22 +947,40 @@ function WaliStudentDetailEditor({
             aria-label="Pilih Siswa"
             className="px-3 py-2 text-sm font-medium text-slate-900 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700 min-w-[240px]"
           >
-            {(classStudents.length > 0 ? classStudents : [student]).map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name} ({s.kelas} · {s.nis})
-              </option>
-            ))}
+            {(classStudents.length > 0 ? classStudents : [student]).map((s) => {
+              const sRank = perClassRankMap[s.id];
+              return (
+                <option key={s.id} value={s.id}>
+                  {sRank && sRank.completedCount > 0 ? `#${sRank.rank} · ` : ''}
+                  {s.name} ({s.kelas} · {s.nis})
+                </option>
+              );
+            })}
           </select>
         </div>
 
-        <div className="flex flex-wrap items-center gap-6">
+        <div className="flex flex-wrap items-center gap-5">
           <div>
-            <p className="text-xs text-slate-500">Rata-rata Akhir</p>
+            <p className="text-xs text-slate-500">Peringkat Kelas</p>
             <p className="text-xl font-semibold text-blue-900 font-mono-num">
-              {formatScore(overall.average)}
+              {rankInfo && rankInfo.completedCount > 0
+                ? `#${rankInfo.rank} / ${rankInfo.classSize}`
+                : '-'}
             </p>
           </div>
           <div className="h-8 w-px bg-slate-200 hidden sm:block" />
+          <div>
+            <p className="text-xs text-slate-500">Akumulasi Nilai</p>
+            <p className="text-sm font-semibold text-slate-800 font-mono-num">
+              {overall.completedCount > 0 ? overall.totalPoints.toFixed(2) : '-'}
+            </p>
+          </div>
+          <div>
+            <p className="text-xs text-slate-500">Rata-rata Akhir</p>
+            <p className="text-sm font-semibold text-slate-800 font-mono-num">
+              {formatScore(overall.average)}
+            </p>
+          </div>
           <div>
             <p className="text-xs text-slate-500">Mapel Dinilai</p>
             <p className="text-sm font-semibold text-slate-800 font-mono-num">
@@ -708,7 +1045,7 @@ function WaliStudentDetailEditor({
         </div>
 
         <div className="lg:col-span-2 bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">Catatan Wali Kelas</h3>
               <p className="text-xs text-slate-500">
@@ -718,7 +1055,7 @@ function WaliStudentDetailEditor({
             <button
               type="button"
               onClick={handleAutoNote}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
             >
               <Sparkles className="w-3.5 h-3.5 text-blue-700" />
               Buat Saran Catatan
@@ -726,11 +1063,40 @@ function WaliStudentDetailEditor({
           </div>
           <textarea
             rows={3}
+            maxLength={500}
             value={catatan}
             onChange={(e) => updateCatatanText(e.target.value)}
             placeholder="Tulis catatan motivasi atau evaluasi untuk siswa..."
             className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
           />
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+            <div className="flex items-center gap-3 text-[11px] text-slate-500">
+              <span className="font-mono-num">{catatan.length}/500 karakter</span>
+              {savedButton && (
+                <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Catatan Wali Kelas tersimpan
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleSaveNowClick()}
+              disabled={isSavingNow}
+              className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                savedButton
+                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                  : 'bg-blue-800 text-white hover:bg-blue-900'
+              }`}
+            >
+              {savedButton ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
+              {isSavingNow
+                ? 'Menyimpan...'
+                : savedButton
+                  ? 'Catatan Tersimpan'
+                  : 'Simpan Catatan Wali Kelas'}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -805,6 +1171,19 @@ function WaliStudentDetailEditor({
                 </Fragment>
               ))}
             </tbody>
+            <tfoot>
+              <tr className="border-t-2 border-slate-200 bg-slate-50 font-semibold">
+                <td colSpan={2} className="py-3 px-4 text-xs sm:text-sm text-slate-900">
+                  Akumulasi &amp; Rata-rata {student.name} ({overall.completedCount} Mapel)
+                </td>
+                <td className="py-3 px-4 text-right font-mono-num text-sm text-blue-900">
+                  {formatScore(overall.average)}
+                </td>
+                <td className="py-3 px-4 text-xs font-normal text-slate-600">
+                  Akumulasi nilai 1 siswa: <span className="font-mono-num font-semibold text-slate-900">{overall.totalPoints.toFixed(2)}</span>
+                </td>
+              </tr>
+            </tfoot>
           </table>
         </div>
       </div>

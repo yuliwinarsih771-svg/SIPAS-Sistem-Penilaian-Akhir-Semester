@@ -4,7 +4,8 @@ import { SchoolConfig, Student, Subject } from '../types/sas';
 import {
   calculateStudentOverallWithKkm,
   calculateSubjectAverage,
-  computeClassRanks,
+  computePerClassRankMap,
+  computeRankedClassList,
   formatScore,
 } from '../utils/calculations';
 
@@ -22,6 +23,7 @@ interface ClassLedgerViewProps {
   onDeleteStudent: (studentId: string) => void;
   allowManageStudents?: boolean;
   hideAllClassesOption?: boolean;
+  defaultSortByRank?: boolean;
   editButtonLabel?: string;
 }
 
@@ -39,10 +41,12 @@ export function ClassLedgerView({
   onDeleteStudent,
   allowManageStudents = true,
   hideAllClassesOption = false,
+  defaultSortByRank = false,
   editButtonLabel = 'Nilai',
 }: ClassLedgerViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'summary' | 'matrix'>('summary');
+  const [sortBy, setSortBy] = useState<'default' | 'rank'>(defaultSortByRank ? 'rank' : 'default');
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState('');
   const [newNis, setNewNis] = useState('');
@@ -57,18 +61,32 @@ export function ClassLedgerView({
     return students.filter((s) => (s.kelas || school.kelas || '').trim() === selectedClass);
   }, [students, selectedClass, school.kelas]);
 
-  const ranks = useMemo(
-    () => computeClassRanks(classFilteredStudents, subjects),
-    [classFilteredStudents, subjects]
+  const perClassRankMap = useMemo(
+    () => computePerClassRankMap(students, subjects, school.kelas, school.kkmDefault),
+    [students, subjects, school.kelas, school.kkmDefault]
   );
 
+  const rankedEntries = useMemo(() => {
+    const entries = computeRankedClassList(classFilteredStudents, subjects, school.kkmDefault);
+    if (selectedClass === 'ALL') {
+      return entries.map((entry) => ({
+        ...entry,
+        rank: perClassRankMap[entry.student.id]?.rank ?? entry.rank,
+      }));
+    }
+    return entries;
+  }, [classFilteredStudents, subjects, school.kkmDefault, selectedClass, perClassRankMap]);
+
   const studentStats = useMemo(() => {
+    if (sortBy === 'rank') {
+      return rankedEntries;
+    }
     return classFilteredStudents.map((s) => ({
       student: s,
       overall: calculateStudentOverallWithKkm(s, subjects, school.kkmDefault),
-      rank: ranks[s.id] ?? 0,
+      rank: perClassRankMap[s.id]?.rank ?? 0,
     }));
-  }, [classFilteredStudents, subjects, school.kkmDefault, ranks]);
+  }, [sortBy, rankedEntries, classFilteredStudents, subjects, school.kkmDefault, perClassRankMap]);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -82,21 +100,22 @@ export function ClassLedgerView({
   }, [studentStats, searchQuery]);
 
   const classSummary = useMemo(() => {
-    const validAvgs = studentStats
-      .map((item) => ({ name: item.student.name, avg: item.overall.average }))
-      .filter((x): x is { name: string; avg: number } => x.avg !== null);
-
-    if (validAvgs.length === 0) {
+    const scored = rankedEntries.filter((e) => e.overall.average !== null);
+    if (scored.length === 0) {
       return { classAvg: null, topStudent: null };
     }
 
-    const total = validAvgs.reduce((acc, x) => acc + x.avg, 0);
-    const sorted = [...validAvgs].sort((a, b) => b.avg - a.avg);
+    const total = scored.reduce((acc, x) => acc + (x.overall.average ?? 0), 0);
+    const top = scored[0];
     return {
-      classAvg: total / validAvgs.length,
-      topStudent: sorted[0],
+      classAvg: total / scored.length,
+      topStudent: {
+        name: top.student.name,
+        avg: top.overall.average ?? 0,
+        totalPoints: top.overall.totalPoints,
+      },
     };
-  }, [studentStats]);
+  }, [rankedEntries]);
 
   function handleCreateStudent(e: React.FormEvent) {
     e.preventDefault();
@@ -127,6 +146,7 @@ export function ClassLedgerView({
       'NISN',
       'Nama Siswa',
       ...subjects.map((s) => `"${s.name.replace(/"/g, '""')}"`),
+      'Akumulasi Nilai',
       'Rata-rata Akhir',
       'Sakit',
       'Izin',
@@ -145,6 +165,7 @@ export function ClassLedgerView({
         `"${student.nisn}"`,
         `"${student.name.replace(/"/g, '""')}"`,
         ...subjValues,
+        overall.completedCount > 0 ? overall.totalPoints.toFixed(2) : '',
         overall.average !== null ? overall.average.toFixed(2) : '',
         student.attendance.sakit,
         student.attendance.izin,
@@ -185,12 +206,14 @@ export function ClassLedgerView({
           <p className="mt-1 text-xs text-slate-500">KKTP / KKM Acuan: {school.kkmDefault}</p>
         </div>
         <div className="p-4">
-          <p className="text-xs font-medium text-slate-500">Rata-rata Tertinggi</p>
+          <p className="text-xs font-medium text-slate-500">Peringkat 1 (Akumulasi 1 Siswa)</p>
           <p className="mt-1 text-2xl font-semibold text-emerald-700 font-mono-num">
-            {classSummary.topStudent ? formatScore(classSummary.topStudent.avg) : '-'}
+            {classSummary.topStudent ? classSummary.topStudent.totalPoints.toFixed(2) : '-'}
           </p>
           <p className="mt-1 text-xs text-slate-600 truncate">
-            {classSummary.topStudent ? classSummary.topStudent.name : 'Belum ada nilai'}
+            {classSummary.topStudent
+              ? `${classSummary.topStudent.name} (${formatScore(classSummary.topStudent.avg)})`
+              : 'Belum ada nilai'}
           </p>
         </div>
         <div className="p-4">
@@ -256,6 +279,31 @@ export function ClassLedgerView({
               }`}
             >
               Matriks Semua Mapel
+            </button>
+          </div>
+
+          <div className="inline-flex items-center p-1 bg-slate-100 rounded-md self-start">
+            <button
+              type="button"
+              onClick={() => setSortBy('rank')}
+              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                sortBy === 'rank'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Urut Peringkat
+            </button>
+            <button
+              type="button"
+              onClick={() => setSortBy('default')}
+              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                sortBy === 'default'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Urut Daftar
             </button>
           </div>
         </div>
@@ -396,6 +444,7 @@ export function ClassLedgerView({
                   <th className="py-3 px-4">Kelas</th>
                   <th className="py-3 px-4">NIS / NISN</th>
                   <th className="py-3 px-4 text-right">Mapel Dinilai</th>
+                  <th className="py-3 px-4 text-right">Akumulasi (1 Siswa)</th>
                   <th className="py-3 px-4 text-right">Rata-rata Akhir</th>
                   <th className="py-3 px-4">Status Capaian</th>
                   <th className="py-3 px-4 text-right">Absensi (S/I/A)</th>
@@ -427,7 +476,7 @@ export function ClassLedgerView({
                       }`}
                     >
                       <td className="py-3 px-4 text-center font-mono-num text-xs font-semibold text-slate-700">
-                        #{rank}
+                        {overall.completedCount > 0 ? `#${rank}` : '-'}
                       </td>
                       <td className="py-3 px-4">
                         <button
@@ -444,6 +493,9 @@ export function ClassLedgerView({
                       </td>
                       <td className="py-3 px-4 text-right font-mono-num text-xs text-slate-600">
                         {overall.completedCount}/{overall.totalSubjects}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono-num font-semibold text-blue-900">
+                        {overall.completedCount > 0 ? overall.totalPoints.toFixed(2) : '-'}
                       </td>
                       <td className="py-3 px-4 text-right font-mono-num font-semibold text-slate-900">
                         {formatScore(overall.average)}
@@ -518,6 +570,9 @@ export function ClassLedgerView({
                       {idx + 1}. {subj.name.length > 14 ? `${subj.name.slice(0, 12)}..` : subj.name}
                     </th>
                   ))}
+                  <th className="py-2.5 px-3 text-right bg-slate-50 text-slate-700 border-l border-slate-200 min-w-[110px]">
+                    Akumulasi (1 Siswa)
+                  </th>
                   <th className="py-2.5 px-3 text-right bg-blue-50/70 text-blue-900 border-l border-slate-200 min-w-[96px]">
                     Rerata Akhir
                   </th>
@@ -549,6 +604,9 @@ export function ClassLedgerView({
                         </td>
                       );
                     })}
+                    <td className="py-2.5 px-3 text-right font-mono-num font-semibold text-slate-800 border-l border-slate-200">
+                      {overall.completedCount > 0 ? overall.totalPoints.toFixed(2) : '-'}
+                    </td>
                     <td className="py-2.5 px-3 text-right font-mono-num font-semibold text-blue-900 bg-blue-50/40 border-l border-slate-200">
                       {formatScore(overall.average)}
                     </td>

@@ -5,6 +5,7 @@
       "description": "Global school configuration, class list, signatories, and print preferences.",
       "type": "object",
       "properties": {
+        "appName": { "type": "string", "minLength": 1, "maxLength": 60 },
         "namaSekolah": { "type": "string", "minLength": 1, "maxLength": 120 },
         "alamatSekolah": { "type": "string", "minLength": 1, "maxLength": 200 },
         "kelas": { "type": "string", "minLength": 1, "maxLength": 30 },

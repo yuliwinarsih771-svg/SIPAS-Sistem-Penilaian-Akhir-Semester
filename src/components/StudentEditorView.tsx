@@ -1,11 +1,12 @@
-import { Fragment } from 'react';
-import { Plus, Printer, ShieldCheck, X } from 'lucide-react';
+import { Fragment, useEffect, useState } from 'react';
+import { Check, CheckCircle2, Plus, Printer, Save, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { SchoolConfig, Student, Subject } from '../types/sas';
 import {
   calculateStudentOverallWithKkm,
   calculateSubjectAverage,
   formatScore,
   groupSubjects,
+  suggestWaliKelasNote,
 } from '../utils/calculations';
 
 interface StudentEditorViewProps {
@@ -18,6 +19,7 @@ interface StudentEditorViewProps {
   onSelectClass: (className: string) => void;
   onSelectStudent: (studentId: string) => void;
   onUpdateStudent: (updated: Student) => void;
+  onSaveStudentNow?: (updated: Student) => Promise<void>;
   onPrintStudent: (studentId: string) => void;
   onOpenWaliKelasTab?: () => void;
 }
@@ -32,6 +34,7 @@ export function StudentEditorView({
   onSelectClass,
   onSelectStudent,
   onUpdateStudent,
+  onSaveStudentNow,
   onPrintStudent,
   onOpenWaliKelasTab,
 }: StudentEditorViewProps) {
@@ -42,6 +45,16 @@ export function StudentEditorView({
 
   const activeStudent =
     classStudents.find((s) => s.id === selectedStudent?.id) ?? classStudents[0] ?? selectedStudent;
+
+  const [savingNote, setSavingNote] = useState(false);
+  const [noteSaved, setNoteSaved] = useState(false);
+  const [noteError, setNoteError] = useState<string | null>(null);
+
+  const studentId = activeStudent?.id ?? '';
+  useEffect(() => {
+    setNoteSaved(false);
+    setNoteError(null);
+  }, [studentId]);
 
   if (!activeStudent) {
     return (
@@ -58,8 +71,31 @@ export function StudentEditorView({
 
   const student = activeStudent;
   const overall = calculateStudentOverallWithKkm(student, subjects, school.kkmDefault);
+  const totalAbsence =
+    student.attendance.sakit + student.attendance.izin + student.attendance.tanpaKeterangan;
   const grouped = groupSubjects(subjects);
   let rowIndex = 0;
+
+  async function handleSaveCatatanClick() {
+    setSavingNote(true);
+    setNoteError(null);
+    setNoteSaved(false);
+    try {
+      if (onSaveStudentNow) {
+        await onSaveStudentNow(student);
+      } else {
+        onUpdateStudent(student);
+      }
+      setNoteSaved(true);
+      window.setTimeout(() => {
+        setNoteSaved(false);
+      }, 2500);
+    } catch (err) {
+      setNoteError(err instanceof Error ? err.message : 'Gagal menyimpan Catatan Wali Kelas.');
+    } finally {
+      setSavingNote(false);
+    }
+  }
 
   function updateScore(subjectId: string, scoreIdx: number, raw: string) {
     const normalized = raw.replace(',', '.');
@@ -420,29 +456,86 @@ export function StudentEditorView({
         </div>
       </div>
 
-      {/* Catatan Wali Kelas (Read-Only Info — Managed in Akun Wali Kelas) */}
-      <div className="bg-slate-50/80 border border-slate-200 rounded-lg p-5 space-y-2.5">
+      {/* Catatan Wali Kelas (Editable directly here & synced with Akun/Portal Wali Kelas) */}
+      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">Catatan Wali Kelas</h3>
             <p className="text-xs text-slate-500">
-              Pengisian Catatan Wali Kelas telah dipindahkan ke menu{' '}
-              <strong>Akun Wali Kelas</strong> / Portal Wali Kelas.
+              Isi langsung catatan motivasi atau evaluasi siswa di sini (otomatis tersimpan dan
+              tampil di lembar rapor cetak serta Portal Wali Kelas).
             </p>
           </div>
-          {onOpenWaliKelasTab && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={onOpenWaliKelasTab}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-800 bg-white border border-blue-200 rounded-md hover:bg-blue-50 transition-colors whitespace-nowrap shrink-0"
+              onClick={() =>
+                onUpdateStudent({
+                  ...student,
+                  catatan: suggestWaliKelasNote(overall.average, totalAbsence),
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Kelola di Akun Wali Kelas
+              <Sparkles className="w-3.5 h-3.5 text-blue-700" />
+              Buat Saran Catatan
             </button>
-          )}
+            {onOpenWaliKelasTab && (
+              <button
+                type="button"
+                onClick={onOpenWaliKelasTab}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Kelola per Kelas
+              </button>
+            )}
+          </div>
         </div>
-        <div className="px-3 py-2 text-xs text-slate-700 bg-white border border-slate-200 rounded-md min-h-[42px]">
-          {student.catatan?.trim() ? student.catatan : 'Belum ada catatan dari Wali Kelas.'}
+        <textarea
+          rows={3}
+          maxLength={500}
+          value={student.catatan}
+          onChange={(e) => {
+            setNoteSaved(false);
+            setNoteError(null);
+            onUpdateStudent({ ...student, catatan: e.target.value });
+          }}
+          placeholder="Tulis catatan motivasi atau evaluasi dari Wali Kelas..."
+          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-blue-700 bg-white"
+        />
+        {noteError && (
+          <div className="p-2.5 text-xs text-red-700 bg-red-50 border border-red-200 rounded-md">
+            {noteError}
+          </div>
+        )}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+          <div className="flex items-center gap-3 text-[11px] text-slate-500">
+            <span className="font-mono-num">{(student.catatan ?? '').length}/500 karakter</span>
+            {noteSaved && (
+              <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Catatan Wali Kelas tersimpan
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleSaveCatatanClick()}
+            disabled={savingNote}
+            className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+              noteSaved
+                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                : 'bg-blue-800 text-white hover:bg-blue-900'
+            }`}
+          >
+            {noteSaved ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
+            {savingNote
+              ? 'Menyimpan...'
+              : noteSaved
+                ? 'Catatan Tersimpan'
+                : 'Simpan Catatan Wali Kelas'}
+          </button>
         </div>
       </div>
     </div>

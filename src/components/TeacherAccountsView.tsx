@@ -24,6 +24,7 @@ export interface SaveSubjectAccountInput {
 }
 
 interface TeacherAccountsViewProps {
+  appName?: string;
   subjects: Subject[];
   students: Student[];
   isCloudMode?: boolean;
@@ -57,6 +58,7 @@ function sanitizeCsvCell(value: string): string {
 }
 
 export function TeacherAccountsView({
+  appName = 'RaporSAS',
   subjects,
   students,
   isCloudMode = false,
@@ -300,7 +302,7 @@ export function TeacherAccountsView({
 
   function handleCopyLoginLink() {
     if (!portalUrl) return;
-    const msg = `Portal Input Nilai Guru Mapel RaporSAS:\n${portalUrl}\n\nCara masuk:\n1. Buka tautan di atas.\n2. Masukkan Username & Password Guru Mapel yang diberikan Admin, atau pilih "Masuk via Google" jika email Google Anda telah didaftarkan.`;
+    const msg = `Portal Input Nilai Guru Mapel ${appName}:\n${portalUrl}\n\nCara masuk:\n1. Buka tautan di atas.\n2. Masukkan Username & Password Guru Mapel yang diberikan Admin, atau pilih "Masuk via Google" jika email Google Anda telah didaftarkan.`;
     navigator.clipboard?.writeText(msg);
     setCopiedLoginLink(true);
     setTimeout(() => setCopiedLoginLink(false), 2500);

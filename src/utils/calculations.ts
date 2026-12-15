@@ -86,25 +86,114 @@ export function calculateStudentOverallWithKkm(
   };
 }
 
+export interface RankedStudentEntry {
+  student: Student;
+  overall: {
+    average: number | null;
+    completedCount: number;
+    totalSubjects: number;
+    totalPoints: number;
+    belowKkmCount: number;
+  };
+  rank: number;
+}
+
 /**
- * Computes class ranking (1-indexed) for all students based on overall average descending.
+ * Computes sorted class entries and 1-indexed ranks based on accumulated score (totalPoints) descending.
+ */
+export function computeRankedClassList(
+  students: Student[],
+  subjects: Subject[],
+  kkm = 75
+): RankedStudentEntry[] {
+  const withOverall = students.map((student) => ({
+    student,
+    overall: calculateStudentOverallWithKkm(student, subjects, kkm),
+  }));
+
+  withOverall.sort((a, b) => {
+    const aHas = a.overall.completedCount > 0 ? 1 : 0;
+    const bHas = b.overall.completedCount > 0 ? 1 : 0;
+    if (aHas !== bHas) return bHas - aHas;
+
+    const pointsDiff = Number(b.overall.totalPoints.toFixed(2)) - Number(a.overall.totalPoints.toFixed(2));
+    if (Math.abs(pointsDiff) > 0.001) return pointsDiff;
+
+    const avgDiff = (b.overall.average ?? -1) - (a.overall.average ?? -1);
+    if (Math.abs(avgDiff) > 0.001) return avgDiff;
+
+    return a.student.name.localeCompare(b.student.name);
+  });
+
+  let lastRank = 0;
+  let lastPointsKey = '';
+
+  return withOverall.map((item, idx) => {
+    if (item.overall.completedCount === 0) {
+      return { ...item, rank: idx + 1 };
+    }
+    const key = `${item.overall.totalPoints.toFixed(2)}__${(item.overall.average ?? 0).toFixed(2)}`;
+    const rank = key === lastPointsKey ? lastRank : idx + 1;
+    lastRank = rank;
+    lastPointsKey = key;
+    return { ...item, rank };
+  });
+}
+
+/**
+ * Computes class ranking (1-indexed) for all students based on accumulated score descending.
  */
 export function computeClassRanks(
   students: Student[],
   subjects: Subject[]
 ): Record<string, number> {
-  const ranked = students
-    .map((s) => ({
-      id: s.id,
-      avg: calculateStudentOverallAverage(s, subjects).average ?? -1,
-    }))
-    .sort((a, b) => b.avg - a.avg);
-
+  const ranked = computeRankedClassList(students, subjects);
   const rankMap: Record<string, number> = {};
-  ranked.forEach((item, index) => {
-    rankMap[item.id] = index + 1;
-  });
+  for (const item of ranked) {
+    rankMap[item.student.id] = item.rank;
+  }
   return rankMap;
+}
+
+export interface StudentClassRankInfo {
+  rank: number;
+  classSize: number;
+  totalPoints: number;
+  average: number | null;
+  completedCount: number;
+}
+
+/**
+ * Computes each student's ranking strictly within their own class.
+ */
+export function computePerClassRankMap(
+  students: Student[],
+  subjects: Subject[],
+  defaultClass: string,
+  kkm = 75
+): Record<string, StudentClassRankInfo> {
+  const byClass = new Map<string, Student[]>();
+  for (const st of students) {
+    const clsKey = (st.kelas || defaultClass || '').trim().toLowerCase();
+    const list = byClass.get(clsKey) ?? [];
+    list.push(st);
+    byClass.set(clsKey, list);
+  }
+
+  const result: Record<string, StudentClassRankInfo> = {};
+  for (const list of byClass.values()) {
+    const ranked = computeRankedClassList(list, subjects, kkm);
+    for (const entry of ranked) {
+      result[entry.student.id] = {
+        rank: entry.rank,
+        classSize: list.length,
+        totalPoints: entry.overall.totalPoints,
+        average: entry.overall.average,
+        completedCount: entry.overall.completedCount,
+      };
+    }
+  }
+  return result;
 }
 
 /**

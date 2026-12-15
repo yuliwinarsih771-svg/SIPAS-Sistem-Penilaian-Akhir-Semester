@@ -10,6 +10,8 @@ import {
   loginWithPassword,
 } from '../services/apiClient';
 import { AuthUser } from '../types/sas';
+import { getAppName } from '../constants/defaultData';
+import { cacheAppName, getCachedAppName } from '../utils/appBrand';
 
 interface LoginScreenProps {
   onAuthenticated: (user: AuthUser) => void;
@@ -24,13 +26,22 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
   const [displayName, setDisplayName] = useState('Wali Kelas / Admin');
   const [showPassword, setShowPassword] = useState(false);
 
+  const [appName, setAppName] = useState<string>(() => getCachedAppName());
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    document.title = `${appName} — Penilaian Sumatif & Cetak Laporan Siswa`;
+  }, [appName]);
 
   useEffect(() => {
     fetchAuthStatus()
       .then((res) => {
         setStatus(res);
+        if (res.appName) {
+          const resolved = cacheAppName(getAppName(res.appName));
+          setAppName(resolved);
+        }
         if (!res.googleLoginAvailable && !res.adminClaimed && !res.envPasscodeActive) {
           setMode('setup');
           setUsername('admin');
@@ -128,7 +139,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
           </div>
           <div>
             <h1 className="font-display text-xl font-bold text-slate-900 tracking-tight">
-              RaporSAS
+              {appName}
             </h1>
             <p className="text-xs text-slate-500">
               Sistem Penilaian Sumatif &amp; Cetak Laporan Siswa
