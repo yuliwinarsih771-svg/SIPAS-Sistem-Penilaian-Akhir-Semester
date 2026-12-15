@@ -59,6 +59,7 @@ const WaliKelasPortalView = lazy(() =>
 );
 const loadFirebaseAuth = () => import('./firebaseAuth');
 import {
+  ackPendingTeacherScoresApi,
   addStudentApi,
   batchSaveTeacherSubjectScoresApi,
   bulkProvisionTeacherAccountsApi,
@@ -67,6 +68,7 @@ import {
   deleteStudentApi,
   fetchAdminBootstrap,
   fetchGoogleSheetConfigApi,
+  fetchPendingTeacherScoresApi,
   fetchTeacherWorkspace,
   fetchWaliKelasWorkspace,
   getAuthToken,
@@ -125,7 +127,7 @@ const TAB_DESCRIPTIONS: Record<ActiveTab, string> = {
   import: 'Impor data identitas siswa massal menggunakan templat Nama, NIS, NISN, Sekolah, Alamat, Kelas, Fase, Semester & Tahun.',
   siswa: 'Kelola identitas, nilai sumatif tiap mata pelajaran, dan ketidakhadiran siswa.',
   gabung: 'Gabungkan nilai per mata pelajaran untuk seluruh kelas atau tempel langsung dari Excel.',
-  guru: 'Atur akun login & Email Google guru untuk setiap mata pelajaran agar bisa diakses lintas perangkat.',
+  guru: 'Atur username, password, dan Email Google guru mata pelajaran agar dapat login mandiri untuk input nilai.',
   walikelas: 'Atur akun, Email Google Wali Kelas, serta kelola Catatan Wali Kelas untuk setiap kelas.',
   cetak: 'Pratinjau dokumen Laporan Hasil Penilaian Sumatif Siswa siap cetak.',
   pengaturan: 'Atur profil sekolah, wali kelas, kepala sekolah, daftar mapel, database Google Sheets, dan cadangan data.',
@@ -147,7 +149,10 @@ export default function App() {
   const [googleSheetConfig, setGoogleSheetConfig] = useState<GoogleSheetLinkConfig | null>(null);
   const [adminEmailInvites, setAdminEmailInvites] = useState<AdminEmailAccess[]>([]);
   const [previewTeacherSubjectId, setPreviewTeacherSubjectId] = useState<string | null>(null);
+  const [pendingScoresFlushed, setPendingScoresFlushed] = useState(false);
   const hasCheckedSheetMigrationRef = useRef(false);
+  const hasFlushedPendingScoresRef = useRef(false);
+  const lastServerSyncSigRef = useRef('');
 
   const isCloudMode = authUser?.authProvider === 'firebase';
   const isPrimaryAdmin =
@@ -227,6 +232,9 @@ export default function App() {
       setDataReady(false);
       setWaliManagedClasses([]);
       setWaliProfiles([]);
+      setPendingScoresFlushed(false);
+      hasFlushedPendingScoresRef.current = false;
+      lastServerSyncSigRef.current = '';
       return;
     }
 
@@ -458,6 +466,103 @@ export default function App() {
     };
   }, [authUser]);
 
+  // Flush any teacher scores submitted via username/password portal into Cloud Firestore,
+  // then keep Express store snapshot aligned so password-logged-in teachers see live Cloud students/subjects.
+  useEffect(() => {
+    if (!isCloudMode || authUser?.role !== 'admin' || !dataReady) return;
+    if (hasFlushedPendingScoresRef.current) return;
+
+    let cancelled = false;
+    async function flushPendingTeacherScores() {
+      const hasToken = await ensureServerAdminToken(false).catch(() => false);
+      if (!hasToken || cancelled) return;
+
+      try {
+        const { pending } = await fetchPendingTeacherScoresApi();
+        if (cancelled) return;
+
+        if (pending.length > 0) {
+          const currentDb = databaseRef.current;
+          const validStudents = new Set(currentDb.students.map((s) => s.id));
+          const validSubjects = new Set(currentDb.subjects.map((s) => s.id));
+          const groupedBySubject = new Map<string, Array<{ studentId: string; scores: number[] }>>();
+          const processedAck: Array<{ studentId: string; subjectId: string; updatedAt: string }> = [];
+
+          for (const item of pending) {
+            if (!validStudents.has(item.studentId) || !validSubjects.has(item.subjectId)) {
+              processedAck.push({
+                studentId: item.studentId,
+                subjectId: item.subjectId,
+                updatedAt: item.updatedAt,
+              });
+              continue;
+            }
+            const list = groupedBySubject.get(item.subjectId) ?? [];
+            list.push({ studentId: item.studentId, scores: item.scores });
+            groupedBySubject.set(item.subjectId, list);
+            processedAck.push({
+              studentId: item.studentId,
+              subjectId: item.subjectId,
+              updatedAt: item.updatedAt,
+            });
+          }
+
+          if (groupedBySubject.size > 0) {
+            const { batchSaveTeacherScoresFirestore } = await loadFirestoreDb();
+            for (const [subjectId, updates] of groupedBySubject.entries()) {
+              if (cancelled) return;
+              await batchSaveTeacherScoresFirestore(subjectId, updates, currentDb);
+            }
+          }
+
+          if (processedAck.length > 0 && !cancelled) {
+            await ackPendingTeacherScoresApi(processedAck).catch(() => null);
+          }
+        }
+
+        if (!cancelled) {
+          hasFlushedPendingScoresRef.current = true;
+          setPendingScoresFlushed(true);
+        }
+      } catch {
+        // Retry cleanly on next admin session if transient network/auth error occurred
+      }
+    }
+
+    void flushPendingTeacherScores();
+    return () => {
+      cancelled = true;
+    };
+  }, [isCloudMode, authUser?.role, dataReady]);
+
+  useEffect(() => {
+    if (!isCloudMode || authUser?.role !== 'admin' || !dataReady || !pendingScoresFlushed) {
+      return;
+    }
+
+    const sig = JSON.stringify({
+      school: database.school,
+      printOptions: database.printOptions,
+      subjects: database.subjects,
+      students: database.students,
+      waliKelasAccounts: database.waliKelasAccounts ?? [],
+    });
+    if (sig === lastServerSyncSigRef.current) return;
+
+    const timer = window.setTimeout(async () => {
+      const hasToken = await ensureServerAdminToken(false).catch(() => false);
+      if (!hasToken) return;
+      try {
+        await restoreDatabaseApi(databaseRef.current);
+        lastServerSyncSigRef.current = sig;
+      } catch {
+        // Non-blocking best-effort mirror to local Express server
+      }
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, [isCloudMode, authUser?.role, dataReady, pendingScoresFlushed, database]);
+
   const selectedStudent =
     database.students.find((s) => s.id === selectedStudentId) ?? database.students[0];
 
@@ -610,11 +715,42 @@ export default function App() {
     }
   ) {
     if (isCloudMode) {
-      const { saveSubjectAccountFirestore } = await loadFirestoreDb();
-      await saveSubjectAccountFirestore(subjectId, payload, databaseRef.current);
+      const [
+        { saveSubjectAccountFirestore },
+        { hashPasswordClient, isValidCredentialUsername },
+      ] = await Promise.all([loadFirestoreDb(), loadPasswordHash()]);
+
+      const cleanUsername = payload.teacherUsername.trim().toLowerCase();
+      if (!isValidCredentialUsername(cleanUsername)) {
+        throw new Error(
+          'Username minimal 3 karakter (huruf kecil, angka, titik, garis bawah, atau strip).'
+        );
+      }
+      if (payload.newPassword && payload.newPassword.length < 6) {
+        throw new Error('Password baru minimal 6 karakter.');
+      }
+
+      const passwordHash = payload.newPassword
+        ? await hashPasswordClient(payload.newPassword)
+        : undefined;
+
+      await saveSubjectAccountFirestore(
+        subjectId,
+        {
+          ...payload,
+          teacherUsername: cleanUsername,
+          passwordHash,
+          hasPassword: passwordHash ? true : undefined,
+        },
+        databaseRef.current
+      );
+
       const hasToken = await ensureServerAdminToken(false).catch(() => false);
       if (hasToken) {
-        await saveTeacherAccountApi(subjectId, payload).catch(() => null);
+        await saveTeacherAccountApi(subjectId, {
+          ...payload,
+          teacherUsername: cleanUsername,
+        }).catch(() => null);
       }
       return;
     }
@@ -635,12 +771,44 @@ export default function App() {
     if (items.length === 0) return;
 
     if (isCloudMode) {
-      const { saveAllSubjectAccountsFirestore } = await loadFirestoreDb();
-      await saveAllSubjectAccountsFirestore(items, databaseRef.current);
+      const [
+        { saveAllSubjectAccountsFirestore },
+        { hashPasswordClient, isValidCredentialUsername },
+      ] = await Promise.all([loadFirestoreDb(), loadPasswordHash()]);
+
+      const prepared = await Promise.all(
+        items.map(async (item) => {
+          const cleanUsername = item.teacherUsername.trim().toLowerCase();
+          if (!isValidCredentialUsername(cleanUsername)) {
+            throw new Error(
+              `Username untuk mapel ${item.subjectId} minimal 3 karakter (huruf kecil, angka, titik, garis bawah, atau strip).`
+            );
+          }
+          if (item.newPassword && item.newPassword.length < 6) {
+            throw new Error(`Password baru untuk mapel ${item.subjectId} minimal 6 karakter.`);
+          }
+          const passwordHash = item.newPassword
+            ? await hashPasswordClient(item.newPassword)
+            : undefined;
+          return {
+            subjectId: item.subjectId,
+            teacherUsername: cleanUsername,
+            teacherEmail: item.teacherEmail?.trim().toLowerCase() ?? '',
+            teacherName: item.teacherName.trim(),
+            teacherNip: item.teacherNip.trim(),
+            passwordHash,
+          };
+        })
+      );
+
+      await saveAllSubjectAccountsFirestore(prepared, databaseRef.current);
       const hasToken = await ensureServerAdminToken(false).catch(() => false);
       if (hasToken) {
         for (const item of items) {
-          await saveTeacherAccountApi(item.subjectId, item).catch(() => null);
+          await saveTeacherAccountApi(item.subjectId, {
+            ...item,
+            teacherUsername: item.teacherUsername.trim().toLowerCase(),
+          }).catch(() => null);
         }
       }
       return;
@@ -659,6 +827,91 @@ export default function App() {
     password?: string;
     overwriteExisting: boolean;
   }): Promise<ProvisionedCredential[]> {
+    if (isCloudMode) {
+      if (payload.mode === 'uniform' && (payload.password ?? '').length < 6) {
+        throw new Error('Password seragam minimal 6 karakter.');
+      }
+
+      const [
+        { syncBulkTeacherAccountsFirestore },
+        { generateReadablePasswordClient, hashPasswordClient, isValidCredentialUsername },
+      ] = await Promise.all([loadFirestoreDb(), loadPasswordHash()]);
+
+      const dbSnap = databaseRef.current;
+      const waliUsernames = new Set(
+        (dbSnap.waliKelasAccounts ?? []).map((w) => w.username.trim().toLowerCase()).filter(Boolean)
+      );
+
+      const nextSubjects: Subject[] = [];
+      const credentials: ProvisionedCredential[] = [];
+      const credentialHashesByUsername: Record<string, string> = {};
+      const generatedByUsername = new Map<string, { plain: string; hash: string }>();
+
+      for (const subj of dbSnap.subjects) {
+        const fallbackSlug = subj.id.toLowerCase().replace(/[^a-z0-9]/g, '') || 'mapel';
+        let uname = (subj.teacherUsername || `guru_${fallbackSlug}`).trim().toLowerCase();
+        if (!isValidCredentialUsername(uname) || uname === 'admin' || waliUsernames.has(uname)) {
+          uname = `mapel_${fallbackSlug}`;
+        }
+
+        const alreadyHasPassword = Boolean(subj.hasPassword);
+        if (!payload.overwriteExisting && alreadyHasPassword) {
+          nextSubjects.push({
+            ...subj,
+            teacherUsername: uname,
+            hasPassword: true,
+          });
+          continue;
+        }
+
+        let pair = generatedByUsername.get(uname);
+        if (!pair) {
+          const plain =
+            payload.mode === 'uniform'
+              ? (payload.password as string)
+              : generateReadablePasswordClient(8);
+          const hash = await hashPasswordClient(plain);
+          pair = { plain, hash };
+          generatedByUsername.set(uname, pair);
+        }
+
+        credentialHashesByUsername[uname] = pair.hash;
+        nextSubjects.push({
+          ...subj,
+          teacherUsername: uname,
+          hasPassword: true,
+        });
+        credentials.push({
+          subjectId: subj.id,
+          subjectName: subj.name,
+          teacherName: subj.teacherName,
+          username: uname,
+          password: pair.plain,
+        });
+      }
+
+      await syncBulkTeacherAccountsFirestore(nextSubjects, dbSnap, credentialHashesByUsername);
+
+      const hasToken = await ensureServerAdminToken(false).catch(() => false);
+      if (hasToken) {
+        await bulkProvisionTeacherAccountsApi({
+          ...payload,
+          subjects: nextSubjects.map((s) => ({
+            id: s.id,
+            name: s.name,
+            group: s.group,
+            order: s.order,
+            teacherUsername: s.teacherUsername,
+            teacherName: s.teacherName,
+            teacherNip: s.teacherNip,
+            teacherEmail: s.teacherEmail ?? '',
+          })),
+        }).catch(() => null);
+      }
+
+      return credentials;
+    }
+
     const res = await bulkProvisionTeacherAccountsApi(payload);
     setDatabase((prev) => ({ ...prev, subjects: res.subjects }));
     return res.credentials;
@@ -1131,6 +1384,9 @@ export default function App() {
     adminEmailsUnsubRef.current?.();
     adminEmailsUnsubRef.current = null;
     hasCheckedSheetMigrationRef.current = false;
+    hasFlushedPendingScoresRef.current = false;
+    lastServerSyncSigRef.current = '';
+    setPendingScoresFlushed(false);
     setAdminEmailInvites([]);
     setGoogleSheetConfig(null);
     setPreviewTeacherSubjectId(null);

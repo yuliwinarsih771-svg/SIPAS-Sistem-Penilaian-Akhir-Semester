@@ -205,12 +205,12 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
           <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
             {mode === 'setup'
               ? 'Pengaturan Akun Admin Lokal'
-              : 'Masuk Server Lokal Perangkat Ini (Opsional)'}
+              : 'Masuk Akun Guru Mapel / Wali Kelas (Username & Password)'}
           </h2>
           <p className="text-xs leading-relaxed text-slate-500">
             {mode === 'setup'
               ? 'Buat username dan password Admin untuk akses server lokal.'
-              : 'Khusus data lokal pada perangkat ini (tidak tersinkron ke perangkat lain). Untuk akses database bersama di semua perangkat, gunakan tombol Masuk via Google di atas.'}
+              : 'Guru Mata Pelajaran & Wali Kelas dapat masuk langsung menggunakan Username dan Password dari Admin untuk input nilai atau catatan siswa. Admin & akun Google terdaftar juga dapat masuk via Google di atas.'}
           </p>
         </div>
 
@@ -244,7 +244,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
               autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder={mode === 'setup' ? 'admin' : 'Contoh: wali_x7, guru_mtk, atau admin'}
+              placeholder={mode === 'setup' ? 'admin' : 'Contoh: guru_mtk, wali_x7, atau admin'}
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
             />
           </div>
@@ -276,7 +276,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
           <button
             type="submit"
             disabled={loading}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 border border-slate-200 rounded-md hover:bg-slate-200 disabled:opacity-60 transition-colors"
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 disabled:opacity-60 transition-colors"
           >
             {mode === 'setup' ? (
               <>
@@ -286,7 +286,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
             ) : (
               <>
                 <LogIn className="w-4 h-4" />
-                {loading ? 'Memeriksa...' : 'Masuk dengan Username'}
+                {loading ? 'Memeriksa...' : 'Masuk dengan Username & Password'}
               </>
             )}
           </button>

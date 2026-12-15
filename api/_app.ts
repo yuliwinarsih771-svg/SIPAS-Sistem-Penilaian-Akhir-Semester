@@ -180,6 +180,13 @@ interface GoogleSheetConfigRecord {
   linkedByEmail?: string;
 }
 
+interface PendingTeacherScoreSync {
+  studentId: string;
+  subjectId: string;
+  scores: number[];
+  updatedAt: string;
+}
+
 interface StoreData {
   adminAccount: AdminCredential | null;
   school: SchoolConfig;
@@ -188,6 +195,7 @@ interface StoreData {
   students: StudentRecord[];
   waliKelasAccounts?: WaliKelasAccountRecord[];
   googleSheetConfig?: GoogleSheetConfigRecord | null;
+  pendingTeacherScores?: PendingTeacherScoreSync[];
 }
 
 interface AuthSessionPayload {
@@ -280,6 +288,46 @@ async function fetchWaliCredentialFromFirestore(username: string): Promise<{
       classNames,
       displayName:
         fields?.displayName?.stringValue?.trim() || `Wali Kelas ${classNames.join(', ')}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchTeacherCredentialFromFirestore(username: string): Promise<{
+  username: string;
+  passwordHash: string;
+  subjectIds: string[];
+  displayName: string;
+} | null> {
+  if (!firebaseProjectId || !/^[a-z0-9._-]{3,40}$/.test(username)) {
+    return null;
+  }
+  const dbId = firestoreDatabaseId || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodeURIComponent(dbId)}/documents/teacherCredentials/${encodeURIComponent(username)}`;
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    const docJson = (await resp.json()) as {
+      fields?: {
+        username?: { stringValue?: string };
+        passwordHash?: { stringValue?: string };
+        displayName?: { stringValue?: string };
+        subjectIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+      };
+    };
+    const fields = docJson?.fields;
+    const passwordHash = fields?.passwordHash?.stringValue?.trim() ?? '';
+    if (!passwordHash) return null;
+    const subjectIds = (fields?.subjectIds?.arrayValue?.values ?? [])
+      .map((v) => v.stringValue?.trim() ?? '')
+      .filter(Boolean);
+    if (subjectIds.length === 0) return null;
+    return {
+      username: fields?.username?.stringValue?.trim().toLowerCase() || username,
+      passwordHash,
+      subjectIds,
+      displayName: fields?.displayName?.stringValue?.trim() || username,
     };
   } catch {
     return null;
@@ -741,7 +789,9 @@ async function requireAuth(
       const matchedSubjects = store.subjects
         .filter((s) => s.teacherUsername.toLowerCase() === payload.username.toLowerCase())
         .map((s) => s.id);
-      payload.subjectIds = matchedSubjects;
+      if (matchedSubjects.length > 0) {
+        payload.subjectIds = matchedSubjects;
+      }
     } else if (payload.role === 'walikelas') {
       const store = readStore();
       const matchedWali = (store.waliKelasAccounts ?? []).filter(
@@ -928,7 +978,32 @@ export function createApiApp(): Express {
         }
       }
 
-      // Cross-device fallback: verify against hashed credential stored in Cloud Firestore
+      // Cross-device fallback: verify Guru Mapel or Wali Kelas against hashed credential in Cloud Firestore
+      const cloudTeacherCred = await fetchTeacherCredentialFromFirestore(rawUsername);
+      if (cloudTeacherCred && verifyPassword(password, cloudTeacherCred.passwordHash)) {
+        const subjectIdSet = new Set(cloudTeacherCred.subjectIds);
+        let updatedLocal = false;
+        for (const subj of store.subjects) {
+          if (subjectIdSet.has(subj.id)) {
+            subj.teacherUsername = cloudTeacherCred.username;
+            subj.teacherPasswordHash = cloudTeacherCred.passwordHash;
+            updatedLocal = true;
+          }
+        }
+        if (updatedLocal) {
+          writeStore(store);
+        }
+        const matchedLocalSubjs = store.subjects.filter((s) => subjectIdSet.has(s.id));
+        const userSession = {
+          role: 'teacher' as const,
+          username: cloudTeacherCred.username,
+          displayName: matchedLocalSubjs[0]?.teacherName || cloudTeacherCred.displayName,
+          subjectIds: cloudTeacherCred.subjectIds,
+        };
+        res.json({ token: signToken(userSession), user: userSession });
+        return;
+      }
+
       const cloudCred = await fetchWaliCredentialFromFirestore(rawUsername);
       if (cloudCred && verifyPassword(password, cloudCred.passwordHash)) {
         const localProfile = (store.waliKelasAccounts ?? []).find(
@@ -1059,6 +1134,15 @@ export function createApiApp(): Express {
 
       const cleanScores = sanitizeScores(req.body?.scores);
       student.scores[subjectId] = cleanScores;
+
+      const nowIso = new Date().toISOString();
+      const pending = Array.isArray(store.pendingTeacherScores) ? store.pendingTeacherScores : [];
+      const filtered = pending.filter(
+        (p) => !(p.studentId === studentId && p.subjectId === subjectId)
+      );
+      filtered.push({ studentId, subjectId, scores: cleanScores, updatedAt: nowIso });
+      store.pendingTeacherScores = filtered;
+
       writeStore(store);
 
       res.json({ studentId, subjectId, scores: cleanScores });
@@ -1079,15 +1163,28 @@ export function createApiApp(): Express {
 
       const updates = Array.isArray(req.body?.updates) ? req.body.updates : [];
       const store = readStore();
+      const nowIso = new Date().toISOString();
+      let pending = Array.isArray(store.pendingTeacherScores) ? store.pendingTeacherScores : [];
 
       for (const item of updates) {
         if (!item || typeof item.studentId !== 'string') continue;
         const student = store.students.find((s) => s.id === item.studentId);
         if (student) {
-          student.scores[subjectId] = sanitizeScores(item.scores);
+          const cleanScores = sanitizeScores(item.scores);
+          student.scores[subjectId] = cleanScores;
+          pending = pending.filter(
+            (p) => !(p.studentId === item.studentId && p.subjectId === subjectId)
+          );
+          pending.push({
+            studentId: item.studentId,
+            subjectId,
+            scores: cleanScores,
+            updatedAt: nowIso,
+          });
         }
       }
 
+      store.pendingTeacherScores = pending;
       writeStore(store);
       res.json({ ok: true });
     }
@@ -1538,6 +1635,7 @@ export function createApiApp(): Express {
           group: sanitizeStr(item.group, 120, prev?.group ?? DEFAULT_GROUP),
           order: idx + 1,
           teacherUsername: suggestedUsername,
+          teacherEmail: sanitizeStr(item.teacherEmail, 120, prev?.teacherEmail ?? '').toLowerCase(),
           teacherPasswordHash: prev?.teacherPasswordHash ?? '',
           teacherName: sanitizeStr(item.teacherName, 100, prev?.teacherName ?? ''),
           teacherNip: sanitizeStr(item.teacherNip, 40, prev?.teacherNip ?? ''),
@@ -1637,6 +1735,57 @@ export function createApiApp(): Express {
       }
 
       const store = readStore();
+      const incomingSubjects = Array.isArray(req.body?.subjects) ? req.body.subjects : [];
+      if (incomingSubjects.length > 0) {
+        const existingMap = new Map(store.subjects.map((s) => [s.id, s]));
+        for (const raw of incomingSubjects) {
+          if (!raw || typeof raw !== 'object') continue;
+          const sid = sanitizeStr((raw as Record<string, unknown>).id, 120, '');
+          if (!sid) continue;
+          const prev = existingMap.get(sid);
+          const nextUname =
+            sanitizeUsername((raw as Record<string, unknown>).teacherUsername) ??
+            prev?.teacherUsername ??
+            `guru_${sid.replace(/[^a-z0-9]/gi, '').toLowerCase()}`;
+          if (prev) {
+            prev.teacherUsername = nextUname;
+            if ((raw as Record<string, unknown>).teacherName !== undefined) {
+              prev.teacherName = sanitizeStr(
+                (raw as Record<string, unknown>).teacherName,
+                100,
+                prev.teacherName
+              );
+            }
+            if ((raw as Record<string, unknown>).teacherNip !== undefined) {
+              prev.teacherNip = sanitizeStr((raw as Record<string, unknown>).teacherNip, 40, '');
+            }
+            if ((raw as Record<string, unknown>).teacherEmail !== undefined) {
+              prev.teacherEmail = sanitizeStr(
+                (raw as Record<string, unknown>).teacherEmail,
+                120,
+                ''
+              ).toLowerCase();
+            }
+          } else {
+            store.subjects.push({
+              id: sid,
+              name: sanitizeStr((raw as Record<string, unknown>).name, 120, 'Mata Pelajaran'),
+              group: sanitizeStr((raw as Record<string, unknown>).group, 120, DEFAULT_GROUP),
+              order: Number((raw as Record<string, unknown>).order) || store.subjects.length + 1,
+              teacherUsername: nextUname,
+              teacherEmail: sanitizeStr(
+                (raw as Record<string, unknown>).teacherEmail,
+                120,
+                ''
+              ).toLowerCase(),
+              teacherPasswordHash: '',
+              teacherName: sanitizeStr((raw as Record<string, unknown>).teacherName, 100, ''),
+              teacherNip: sanitizeStr((raw as Record<string, unknown>).teacherNip, 40, ''),
+            });
+          }
+        }
+      }
+
       const provisionedCredentials: Array<{
         subjectId: string;
         subjectName: string;
@@ -1954,6 +2103,7 @@ export function createApiApp(): Express {
             sanitizeUsername(s.teacherUsername) ??
             prev?.teacherUsername ??
             `guru_${id.replace(/[^a-z0-9]/gi, '').toLowerCase()}`,
+          teacherEmail: sanitizeStr(s.teacherEmail, 120, prev?.teacherEmail ?? '').toLowerCase(),
           teacherPasswordHash: prev?.teacherPasswordHash ?? '',
           teacherName: sanitizeStr(s.teacherName, 100, prev?.teacherName ?? ''),
           teacherNip: sanitizeStr(s.teacherNip, 40, prev?.teacherNip ?? ''),
@@ -1975,6 +2125,11 @@ export function createApiApp(): Express {
           nis: sanitizeStr(st.nis, 30, '-'),
           nisn: sanitizeStr(st.nisn, 30, ''),
           kelas: sanitizeStr(st.kelas, 30, store.school.kelas),
+          ...(st.namaSekolah ? { namaSekolah: sanitizeStr(st.namaSekolah, 120, '') } : {}),
+          ...(st.alamatSekolah ? { alamatSekolah: sanitizeStr(st.alamatSekolah, 200, '') } : {}),
+          ...(st.fase ? { fase: sanitizeStr(st.fase, 10, '') } : {}),
+          ...(st.semester ? { semester: sanitizeStr(st.semester, 10, '') } : {}),
+          ...(st.tahunPelajaran ? { tahunPelajaran: sanitizeStr(st.tahunPelajaran, 20, '') } : {}),
           enrolledSubjectIds: Array.isArray(st.enrolledSubjectIds)
             ? st.enrolledSubjectIds.map(String)
             : [...subjIds],
@@ -2023,6 +2178,38 @@ export function createApiApp(): Express {
         students: store.students,
         waliKelasAccounts: getClientWaliKelasList(store),
       });
+    }
+  );
+
+  app.get(
+    '/api/admin/pending-teacher-scores',
+    requireAuth,
+    requireAdmin,
+    (_req: AuthenticatedRequest, res: Response) => {
+      const store = readStore();
+      res.json({ pending: store.pendingTeacherScores ?? [] });
+    }
+  );
+
+  app.post(
+    '/api/admin/pending-teacher-scores/ack',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const items: unknown[] = Array.isArray(req.body?.items) ? req.body.items : [];
+      const store = readStore();
+      const ackKeys = new Set(
+        items
+          .filter((i): i is { studentId: string; subjectId: string; updatedAt: string } =>
+            Boolean(i && typeof i === 'object')
+          )
+          .map((i) => `${String(i.studentId ?? '')}__${String(i.subjectId ?? '')}__${String(i.updatedAt ?? '')}`)
+      );
+      store.pendingTeacherScores = (store.pendingTeacherScores ?? []).filter(
+        (p) => !ackKeys.has(`${p.studentId}__${p.subjectId}__${p.updatedAt}`)
+      );
+      writeStore(store);
+      res.json({ ok: true });
     }
   );
 

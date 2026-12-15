@@ -363,6 +363,7 @@ export async function writeEntireDatabaseToFirestore(sourceDb: SasDatabase): Pro
         teacherEmail: cleanEmail(subj.teacherEmail),
         teacherName: clampStr(subj.teacherName, 100, ''),
         teacherNip: clampStr(subj.teacherNip, 40, ''),
+        hasPassword: Boolean(subj.hasPassword),
         allowedViewerEmails,
         updatedAt: serverTimestamp(),
       });
@@ -464,7 +465,7 @@ function parseSubjectDoc(id: string, data: Record<string, unknown>): Subject {
     teacherEmail: cleanEmail(data.teacherEmail),
     teacherName: clampStr(data.teacherName, 100, ''),
     teacherNip: clampStr(data.teacherNip, 40, ''),
-    hasPassword: false,
+    hasPassword: Boolean(data.hasPassword),
   };
 }
 
@@ -1145,6 +1146,7 @@ export async function saveSubjectsListFirestore(
         teacherEmail: cleanEmail(subj.teacherEmail),
         teacherName: clampStr(subj.teacherName, 100, ''),
         teacherNip: clampStr(subj.teacherNip, 40, ''),
+        hasPassword: Boolean(subj.hasPassword),
         allowedViewerEmails,
         updatedAt: serverTimestamp(),
       })
@@ -1162,6 +1164,31 @@ export async function saveSubjectsListFirestore(
   await commitInChunks(ops, 'subjects');
 }
 
+async function readTeacherCredentialDoc(username: string): Promise<{
+  passwordHash: string;
+  subjectIds: string[];
+  displayName: string;
+} | null> {
+  if (!isValidCredentialUsername(username)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'teacherCredentials', username));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const passwordHash = clampStr(data.passwordHash, 200, '');
+    if (!passwordHash) return null;
+    const subjectIds = Array.isArray(data.subjectIds)
+      ? data.subjectIds.map((s) => clampStr(s, 120, '')).filter(Boolean)
+      : [];
+    return {
+      passwordHash,
+      subjectIds,
+      displayName: clampStr(data.displayName, 100, ''),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `teacherCredentials/${username}`);
+  }
+}
+
 export async function saveSubjectAccountFirestore(
   subjectId: string,
   payload: {
@@ -1169,6 +1196,8 @@ export async function saveSubjectAccountFirestore(
     teacherEmail?: string;
     teacherName: string;
     teacherNip: string;
+    hasPassword?: boolean;
+    passwordHash?: string;
   },
   currentDb: SasDatabase
 ): Promise<void> {
@@ -1179,16 +1208,61 @@ export async function saveSubjectAccountFirestore(
   const waliMap = collectWaliEmailsByClass(waliAccounts);
   const uid = auth.currentUser?.uid || 'system';
 
+  const existingSubject = currentDb.subjects.find((s) => s.id === subjectId);
+  if (!existingSubject) return;
+
+  const oldUsername = clampStr(existingSubject.teacherUsername, 40, '').toLowerCase();
+  const nextUsername = clampStr(
+    payload.teacherUsername,
+    40,
+    oldUsername || `guru_${safeSubjectId}`
+  ).toLowerCase();
+
+  if (!isValidCredentialUsername(nextUsername)) {
+    throw new Error(
+      'Username minimal 3 karakter (huruf kecil, angka, titik, garis bawah, atau strip).'
+    );
+  }
+  if (
+    nextUsername === 'admin' ||
+    waliAccounts.some((w) => w.username.trim().toLowerCase() === nextUsername)
+  ) {
+    throw new Error('Username tidak boleh sama dengan username Admin atau akun Wali Kelas.');
+  }
+
+  let resolvedPasswordHash = clampStr(payload.passwordHash, 200, '');
+  let existingOldCred: Awaited<ReturnType<typeof readTeacherCredentialDoc>> = null;
+  if (oldUsername && oldUsername !== nextUsername) {
+    existingOldCred = await readTeacherCredentialDoc(oldUsername);
+  }
+  if (!resolvedPasswordHash) {
+    const existingNewCred = await readTeacherCredentialDoc(nextUsername);
+    if (existingNewCred?.passwordHash) {
+      resolvedPasswordHash = existingNewCred.passwordHash;
+    } else if (existingOldCred?.passwordHash) {
+      resolvedPasswordHash = existingOldCred.passwordHash;
+    }
+  }
+
+  const nextHasPassword =
+    Boolean(resolvedPasswordHash) ||
+    (typeof payload.hasPassword === 'boolean'
+      ? payload.hasPassword
+      : Boolean(existingSubject.hasPassword));
+
   const updatedSubjects = currentDb.subjects.map((s) =>
     s.id === subjectId
       ? {
           ...s,
-          teacherUsername: clampStr(payload.teacherUsername, 40, s.teacherUsername).toLowerCase(),
+          teacherUsername: nextUsername,
           teacherEmail: nextEmail,
           teacherName: clampStr(payload.teacherName, 100, s.teacherName),
           teacherNip: clampStr(payload.teacherNip, 40, ''),
+          hasPassword: nextHasPassword,
         }
-      : s
+      : resolvedPasswordHash && s.teacherUsername.trim().toLowerCase() === nextUsername
+        ? { ...s, hasPassword: true }
+        : s
   );
 
   const targetSubj = updatedSubjects.find((s) => s.id === subjectId);
@@ -1204,10 +1278,84 @@ export async function saveSubjectAccountFirestore(
         teacherEmail: nextEmail,
         teacherName: targetSubj.teacherName,
         teacherNip: targetSubj.teacherNip,
+        hasPassword: nextHasPassword,
         allowedViewerEmails,
         updatedAt: serverTimestamp(),
       }),
   ];
+
+  // Keep shared-username subjects in sync if a password was set
+  for (const other of updatedSubjects) {
+    if (
+      other.id !== subjectId &&
+      resolvedPasswordHash &&
+      other.teacherUsername.trim().toLowerCase() === nextUsername
+    ) {
+      ops.push((batch) =>
+        batch.set(doc(db, 'subjects', toFirestoreDocId(other.id, 'sub')), {
+          name: clampStr(other.name, 120, 'Mata Pelajaran'),
+          group: clampStr(other.group, 120, 'A. Kelompok Mata Pelajaran Umum'),
+          order: other.order,
+          teacherUsername: nextUsername,
+          teacherEmail: cleanEmail(other.teacherEmail),
+          teacherName: clampStr(other.teacherName, 100, ''),
+          teacherNip: clampStr(other.teacherNip, 40, ''),
+          hasPassword: true,
+          allowedViewerEmails,
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+  }
+
+  // Sync hashed credential record for username/password login
+  const subjectsForNextUsername = Array.from(
+    new Set(
+      updatedSubjects
+        .filter((s) => s.teacherUsername.trim().toLowerCase() === nextUsername)
+        .map((s) => toFirestoreDocId(s.id, 'sub'))
+        .filter(Boolean)
+    )
+  ).slice(0, 40);
+
+  if (resolvedPasswordHash && subjectsForNextUsername.length > 0) {
+    ops.push((batch) =>
+      batch.set(doc(db, 'teacherCredentials', nextUsername), {
+        username: nextUsername,
+        passwordHash: resolvedPasswordHash,
+        subjectIds: subjectsForNextUsername,
+        displayName: clampStr(targetSubj.teacherName, 100, nextUsername),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  }
+
+  if (oldUsername && oldUsername !== nextUsername && isValidCredentialUsername(oldUsername)) {
+    const remainingOldSubjects = updatedSubjects.filter(
+      (s) => s.teacherUsername.trim().toLowerCase() === oldUsername
+    );
+    const remainingOldSubjectIds = Array.from(
+      new Set(remainingOldSubjects.map((s) => toFirestoreDocId(s.id, 'sub')).filter(Boolean))
+    ).slice(0, 40);
+
+    if (remainingOldSubjectIds.length === 0) {
+      ops.push((batch) => batch.delete(doc(db, 'teacherCredentials', oldUsername)));
+    } else if (existingOldCred?.passwordHash) {
+      ops.push((batch) =>
+        batch.set(doc(db, 'teacherCredentials', oldUsername), {
+          username: oldUsername,
+          passwordHash: existingOldCred.passwordHash,
+          subjectIds: remainingOldSubjectIds,
+          displayName: clampStr(
+            remainingOldSubjects[0]?.teacherName,
+            100,
+            existingOldCred.displayName || oldUsername
+          ),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+  }
 
   // Propagate allowedTeacherEmails on students and teacherEmail on subjectScores
   for (const st of currentDb.students) {
@@ -1241,6 +1389,7 @@ export async function saveAllSubjectAccountsFirestore(
     teacherEmail?: string;
     teacherName: string;
     teacherNip: string;
+    passwordHash?: string;
   }>,
   currentDb: SasDatabase
 ): Promise<void> {
@@ -1250,46 +1399,149 @@ export async function saveAllSubjectAccountsFirestore(
   const waliAccounts = currentDb.waliKelasAccounts ?? [];
   const allowedViewerEmails = collectAllViewerEmails(waliAccounts);
   const waliMap = collectWaliEmailsByClass(waliAccounts);
+  const waliUsernames = new Set(
+    waliAccounts.map((w) => w.username.trim().toLowerCase()).filter(Boolean)
+  );
   const itemById = new Map(items.map((item) => [item.subjectId, item]));
+
+  const usernamesToInspect = new Set<string>();
+  for (const s of currentDb.subjects) {
+    const u = clampStr(s.teacherUsername, 40, '').toLowerCase();
+    if (isValidCredentialUsername(u)) usernamesToInspect.add(u);
+  }
+  for (const item of items) {
+    const u = clampStr(item.teacherUsername, 40, '').toLowerCase();
+    if (!isValidCredentialUsername(u)) {
+      throw new Error(
+        `Username untuk mata pelajaran ${item.subjectId} minimal 3 karakter (huruf kecil, angka, titik, garis bawah, atau strip).`
+      );
+    }
+    if (u === 'admin' || waliUsernames.has(u)) {
+      throw new Error(
+        `Username "${u}" tidak boleh sama dengan username Admin atau Wali Kelas.`
+      );
+    }
+    usernamesToInspect.add(u);
+  }
+
+  const existingCredsMap = new Map<
+    string,
+    NonNullable<Awaited<ReturnType<typeof readTeacherCredentialDoc>>>
+  >();
+  await Promise.all(
+    Array.from(usernamesToInspect).map(async (uname) => {
+      const cred = await readTeacherCredentialDoc(uname);
+      if (cred) existingCredsMap.set(uname, cred);
+    })
+  );
+
+  const newHashesByUsername = new Map<string, string>();
+  const oldUsernamesRemoved = new Set<string>();
 
   const updatedSubjects = currentDb.subjects.map((s) => {
     const patch = itemById.get(s.id);
     if (!patch) return s;
+    const oldUsername = clampStr(s.teacherUsername, 40, '').toLowerCase();
+    const nextUsername = clampStr(patch.teacherUsername, 40, oldUsername || `guru_${s.id}`).toLowerCase();
+    if (oldUsername && oldUsername !== nextUsername) {
+      oldUsernamesRemoved.add(oldUsername);
+    }
+
+    let resolvedHash = clampStr(patch.passwordHash, 200, '');
+    if (!resolvedHash) {
+      resolvedHash =
+        newHashesByUsername.get(nextUsername) ||
+        existingCredsMap.get(nextUsername)?.passwordHash ||
+        (oldUsername ? existingCredsMap.get(oldUsername)?.passwordHash : '') ||
+        '';
+    }
+    if (resolvedHash) {
+      newHashesByUsername.set(nextUsername, resolvedHash);
+    }
+
     return {
       ...s,
-      teacherUsername: clampStr(patch.teacherUsername, 40, s.teacherUsername).toLowerCase(),
+      teacherUsername: nextUsername,
       teacherEmail: cleanEmail(patch.teacherEmail),
       teacherName: clampStr(patch.teacherName, 100, s.teacherName),
       teacherNip: clampStr(patch.teacherNip, 40, ''),
+      hasPassword: Boolean(resolvedHash) || Boolean(s.hasPassword),
     };
   });
 
-  const updatedById = new Map(updatedSubjects.map((s) => [s.id, s]));
+  const finalSubjects = updatedSubjects.map((s) => {
+    const uname = s.teacherUsername.trim().toLowerCase();
+    if (newHashesByUsername.has(uname)) {
+      return { ...s, hasPassword: true };
+    }
+    return s;
+  });
+
+  const updatedById = new Map(finalSubjects.map((s) => [s.id, s]));
   const ops: BatchOp[] = [];
 
-  for (const item of items) {
-    const subj = updatedById.get(item.subjectId);
-    if (!subj) continue;
+  for (const subj of finalSubjects) {
+    const isDirectlyEdited = itemById.has(subj.id);
+    const uname = subj.teacherUsername.trim().toLowerCase();
+    if (!isDirectlyEdited && !newHashesByUsername.has(uname)) continue;
     const safeSubjectId = toFirestoreDocId(subj.id, 'sub');
     ops.push((batch) =>
       batch.set(doc(db, 'subjects', safeSubjectId), {
         name: clampStr(subj.name, 120, 'Mata Pelajaran'),
         group: clampStr(subj.group, 120, 'A. Kelompok Mata Pelajaran Umum'),
         order: subj.order,
-        teacherUsername: subj.teacherUsername,
+        teacherUsername: uname,
         teacherEmail: cleanEmail(subj.teacherEmail),
         teacherName: subj.teacherName,
         teacherNip: subj.teacherNip,
+        hasPassword: Boolean(subj.hasPassword),
         allowedViewerEmails,
         updatedAt: serverTimestamp(),
       })
     );
   }
 
+  const groupedByUsername = new Map<string, { subjectIds: string[]; displayName: string }>();
+  for (const subj of finalSubjects) {
+    const uname = subj.teacherUsername.trim().toLowerCase();
+    if (!isValidCredentialUsername(uname)) continue;
+    const safeId = toFirestoreDocId(subj.id, 'sub');
+    const entry = groupedByUsername.get(uname) ?? {
+      subjectIds: [],
+      displayName: subj.teacherName,
+    };
+    if (!entry.subjectIds.includes(safeId)) {
+      entry.subjectIds.push(safeId);
+    }
+    if (!entry.displayName && subj.teacherName) {
+      entry.displayName = subj.teacherName;
+    }
+    groupedByUsername.set(uname, entry);
+  }
+
+  for (const [uname, entry] of groupedByUsername.entries()) {
+    const hash = newHashesByUsername.get(uname) || existingCredsMap.get(uname)?.passwordHash || '';
+    if (!hash) continue;
+    ops.push((batch) =>
+      batch.set(doc(db, 'teacherCredentials', uname), {
+        username: uname,
+        passwordHash: hash,
+        subjectIds: entry.subjectIds.slice(0, 40),
+        displayName: clampStr(entry.displayName, 100, uname),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  }
+
+  for (const oldUname of oldUsernamesRemoved) {
+    if (!isValidCredentialUsername(oldUname) || groupedByUsername.has(oldUname)) continue;
+    ops.push((batch) => batch.delete(doc(db, 'teacherCredentials', oldUname)));
+  }
+
   // Re-sync allowedTeacherEmails on students once and update existing subjectScores for changed subjects
   for (const st of currentDb.students) {
     const safeStudentId = toFirestoreDocId(st.id, 'stu');
-    const stPayload = buildStudentPayload(st, updatedSubjects, waliMap, currentDb.school.kelas);
+    const stPayload = buildStudentPayload(st, finalSubjects, waliMap, currentDb.school.kelas);
     ops.push((batch) => batch.set(doc(db, 'students', safeStudentId), stPayload));
 
     for (const item of items) {
@@ -1313,6 +1565,72 @@ export async function saveAllSubjectAccountsFirestore(
   }
 
   await commitInChunks(ops, 'subjects');
+}
+
+export async function syncBulkTeacherAccountsFirestore(
+  subjects: Subject[],
+  currentDb: SasDatabase,
+  credentialHashesByUsername: Record<string, string> = {}
+): Promise<void> {
+  const waliAccounts = currentDb.waliKelasAccounts ?? [];
+  const allowedViewerEmails = collectAllViewerEmails(waliAccounts);
+  const ops: BatchOp[] = [];
+
+  for (const subj of subjects) {
+    const safeSubjectId = toFirestoreDocId(subj.id, 'sub');
+    const uname = clampStr(subj.teacherUsername, 40, `guru_${safeSubjectId}`).toLowerCase();
+    const hasNewHash = Boolean(credentialHashesByUsername[uname]);
+    ops.push((batch) =>
+      batch.set(doc(db, 'subjects', safeSubjectId), {
+        name: clampStr(subj.name, 120, 'Mata Pelajaran'),
+        group: clampStr(subj.group, 120, 'A. Kelompok Mata Pelajaran Umum'),
+        order: subj.order,
+        teacherUsername: uname,
+        teacherEmail: cleanEmail(subj.teacherEmail),
+        teacherName: clampStr(subj.teacherName, 100, ''),
+        teacherNip: clampStr(subj.teacherNip, 40, ''),
+        hasPassword: hasNewHash || Boolean(subj.hasPassword),
+        allowedViewerEmails,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  }
+
+  const groupedByUsername = new Map<string, { subjectIds: string[]; displayName: string }>();
+  for (const subj of subjects) {
+    const uname = clampStr(subj.teacherUsername, 40, '').toLowerCase();
+    if (!isValidCredentialUsername(uname)) continue;
+    const safeSubjectId = toFirestoreDocId(subj.id, 'sub');
+    const entry = groupedByUsername.get(uname) ?? {
+      subjectIds: [],
+      displayName: subj.teacherName,
+    };
+    if (!entry.subjectIds.includes(safeSubjectId)) {
+      entry.subjectIds.push(safeSubjectId);
+    }
+    if (!entry.displayName && subj.teacherName) {
+      entry.displayName = subj.teacherName;
+    }
+    groupedByUsername.set(uname, entry);
+  }
+
+  for (const [uname, entry] of groupedByUsername.entries()) {
+    const passwordHash = clampStr(credentialHashesByUsername[uname], 200, '');
+    if (!passwordHash) continue;
+    ops.push((batch) =>
+      batch.set(doc(db, 'teacherCredentials', uname), {
+        username: uname,
+        passwordHash,
+        subjectIds: entry.subjectIds.slice(0, 40),
+        displayName: clampStr(entry.displayName, 100, uname),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  }
+
+  if (ops.length > 0) {
+    await commitInChunks(ops, 'teacherCredentials');
+  }
 }
 
 async function readWaliCredentialDoc(username: string): Promise<{
@@ -1525,6 +1843,7 @@ export async function saveWaliAccountFirestore(
         teacherEmail: cleanEmail(subj.teacherEmail),
         teacherName: clampStr(subj.teacherName, 100, ''),
         teacherNip: clampStr(subj.teacherNip, 40, ''),
+        hasPassword: Boolean(subj.hasPassword),
         allowedViewerEmails,
         updatedAt: serverTimestamp(),
       })
@@ -1768,6 +2087,7 @@ export async function saveAllWaliAccountsFirestore(
         teacherEmail: cleanEmail(subj.teacherEmail),
         teacherName: clampStr(subj.teacherName, 100, ''),
         teacherNip: clampStr(subj.teacherNip, 40, ''),
+        hasPassword: Boolean(subj.hasPassword),
         allowedViewerEmails,
         updatedAt: serverTimestamp(),
       })
@@ -1900,6 +2220,7 @@ export async function syncBulkWaliAccountsFirestore(
         teacherEmail: cleanEmail(subj.teacherEmail),
         teacherName: clampStr(subj.teacherName, 100, ''),
         teacherNip: clampStr(subj.teacherNip, 40, ''),
+        hasPassword: Boolean(subj.hasPassword),
         allowedViewerEmails,
         updatedAt: serverTimestamp(),
       })

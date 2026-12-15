@@ -10,6 +10,7 @@
 7. **Temporal Integrity**: `updatedAt` MUST equal `request.time` on writes.
 8. **Google Sheets Integration Isolation**: Only verified Admins (`isAdmin()`) can read (`get`), create, update, or delete `/integrations/googleSheet`. Listing `/integrations` is forbidden (`allow list: if false`). `spreadsheetUrl` must start with `https://docs.google.com/spreadsheets/`, `linkedByEmail` must match `authEmail()`, and `updatedByUid` must match `request.auth.uid`.
 9. **Delegated Admin Email Isolation**: Only the bootstrapped primary admin (`isBootstrappedAdmin()`) can list, create, update, or delete `/adminEmails/{adminEmail}`. A signed-in user can only `get` their own `/adminEmails/{authEmail()}` record to confirm admin status, preventing email enumeration.
+10. **Teacher Credential Isolation**: `/teacherCredentials/{username}` stores only salted PBKDF2 password hashes and `subjectIds` (no PII), blocks `list` (`allow list: if false`), allows `get` only on valid usernames (`3..40` lowercase chars), and restricts `create`, `update`, and `delete` strictly to `isAdmin()`.
 
 ## 2. Dirty Dozen Payloads (Must Return PERMISSION_DENIED)
 1. Unauthenticated read/write to `/students/stu-florean`.

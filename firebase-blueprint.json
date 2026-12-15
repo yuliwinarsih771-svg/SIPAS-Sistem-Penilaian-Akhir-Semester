@@ -50,6 +50,7 @@
         "teacherEmail": { "type": "string", "maxLength": 120 },
         "teacherName": { "type": "string", "maxLength": 100 },
         "teacherNip": { "type": "string", "maxLength": 40 },
+        "hasPassword": { "type": "boolean" },
         "allowedViewerEmails": { "type": "array" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -151,6 +152,19 @@
       },
       "required": ["username", "passwordHash", "classNames", "displayName", "updatedAt"]
     },
+    "TeacherCredential": {
+      "title": "TeacherCredential",
+      "description": "Salted PBKDF2 password hash and subject mapping for subject teacher (Guru Mapel) username/password login.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9._-]+$" },
+        "passwordHash": { "type": "string", "minLength": 20, "maxLength": 200 },
+        "subjectIds": { "type": "array" },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "passwordHash", "subjectIds", "displayName", "updatedAt"]
+    },
     "AdminMarker": {
       "title": "AdminMarker",
       "description": "Optional admin elevation record keyed by Firebase Auth UID.",
@@ -228,6 +242,10 @@
     "/waliKelasCredentials/{username}": {
       "schema": { "$ref": "#/entities/WaliKelasCredential" },
       "description": "Hashed username and password credentials for Wali Kelas login."
+    },
+    "/teacherCredentials/{username}": {
+      "schema": { "$ref": "#/entities/TeacherCredential" },
+      "description": "Hashed username and password credentials for Guru Mapel login."
     },
     "/students/{studentId}": {
       "schema": { "$ref": "#/entities/Student" },

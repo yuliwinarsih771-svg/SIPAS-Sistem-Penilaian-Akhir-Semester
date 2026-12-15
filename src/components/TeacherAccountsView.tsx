@@ -13,6 +13,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { ProvisionedCredential, Student, Subject } from '../types/sas';
+import { isValidCredentialUsername } from '../utils/passwordHash';
 
 export interface SaveSubjectAccountInput {
   teacherUsername: string;
@@ -76,7 +77,7 @@ export function TeacherAccountsView({
   // Quick email fill helper (Cloud mode)
   const [quickEmail, setQuickEmail] = useState('');
 
-  // Bulk provision state (local mode)
+  // Bulk provision state
   const [bulkMode, setBulkMode] = useState<'random' | 'uniform'>('random');
   const [uniformPassword, setUniformPassword] = useState('');
   const [overwriteExisting, setOverwriteExisting] = useState(false);
@@ -139,13 +140,20 @@ export function TeacherAccountsView({
   async function handleSaveRow(subject: Subject) {
     const d = drafts[subject.id];
     if (!d) return;
+    const cleanUsername = (d.teacherUsername.trim().toLowerCase() || subject.teacherUsername).trim();
+    if (!isValidCredentialUsername(cleanUsername)) {
+      setRowError(
+        `Username untuk ${subject.name} minimal 3 karakter (huruf kecil, angka, titik, garis bawah, atau strip).`
+      );
+      return;
+    }
     if (d.newPassword && d.newPassword.length < 6) {
       setRowError(`Password baru untuk ${subject.name} minimal 6 karakter.`);
       return;
     }
 
     const cleanPayload: SaveSubjectAccountInput = {
-      teacherUsername: d.teacherUsername.trim().toLowerCase() || subject.teacherUsername,
+      teacherUsername: cleanUsername,
       teacherEmail: d.teacherEmail.trim().toLowerCase(),
       teacherName: d.teacherName.trim(),
       teacherNip: d.teacherNip.trim(),
@@ -170,8 +178,8 @@ export function TeacherAccountsView({
       setSavedId(subject.id);
       setSavedNotice(
         isCloudMode
-          ? `Akun Guru Mapel ${subject.name} tersimpan permanen di database Cloud.`
-          : `Akun Guru Mapel ${subject.name} tersimpan.`
+          ? `Akun Guru Mapel ${subject.name} (@${cleanPayload.teacherUsername}) tersimpan permanen di database Cloud.`
+          : `Akun Guru Mapel ${subject.name} (@${cleanPayload.teacherUsername}) tersimpan.`
       );
       setTimeout(() => {
         setSavedId((curr) => (curr === subject.id ? null : curr));
@@ -196,13 +204,22 @@ export function TeacherAccountsView({
         teacherNip: subj.teacherNip,
         newPassword: '',
       };
+      const cleanUsername = (
+        d.teacherUsername.trim().toLowerCase() || subj.teacherUsername
+      ).trim();
+      if (!isValidCredentialUsername(cleanUsername)) {
+        setRowError(
+          `Username untuk ${subj.name} minimal 3 karakter (huruf kecil, angka, titik, garis bawah, atau strip).`
+        );
+        return;
+      }
       if (d.newPassword && d.newPassword.length < 6) {
         setRowError(`Password baru untuk ${subj.name} minimal 6 karakter.`);
         return;
       }
       prepared.push({
         subjectId: subj.id,
-        teacherUsername: d.teacherUsername.trim().toLowerCase() || subj.teacherUsername,
+        teacherUsername: cleanUsername,
         teacherEmail: d.teacherEmail.trim().toLowerCase(),
         teacherName: d.teacherName.trim(),
         teacherNip: d.teacherNip.trim(),
@@ -236,7 +253,7 @@ export function TeacherAccountsView({
       });
       setSavedNotice(
         isCloudMode
-          ? `${prepared.length} akun Guru Mapel tersimpan permanen di database Cloud dan langsung dapat diakses.`
+          ? `${prepared.length} akun Guru Mapel tersimpan permanen di database Cloud dan siap digunakan login.`
           : `${prepared.length} akun Guru Mapel berhasil disimpan.`
       );
     } catch (err) {
@@ -283,7 +300,7 @@ export function TeacherAccountsView({
 
   function handleCopyLoginLink() {
     if (!portalUrl) return;
-    const msg = `Portal Input Nilai Guru Mapel RaporSAS:\n${portalUrl}\n\nCara masuk: Buka tautan di atas lalu pilih "Masuk via Google" menggunakan Email Google yang telah didaftarkan Admin.`;
+    const msg = `Portal Input Nilai Guru Mapel RaporSAS:\n${portalUrl}\n\nCara masuk:\n1. Buka tautan di atas.\n2. Masukkan Username & Password Guru Mapel yang diberikan Admin, atau pilih "Masuk via Google" jika email Google Anda telah didaftarkan.`;
     navigator.clipboard?.writeText(msg);
     setCopiedLoginLink(true);
     setTimeout(() => setCopiedLoginLink(false), 2500);
@@ -302,7 +319,11 @@ export function TeacherAccountsView({
       });
       setGeneratedList(creds);
       if (bulkMode === 'uniform') setUniformPassword('');
-      setSavedNotice('Username & password Guru Mapel telah dibuat dan siap dibagikan.');
+      setSavedNotice(
+        isCloudMode
+          ? 'Username & password Guru Mapel telah dibuat dan disimpan permanen di database Cloud.'
+          : 'Username & password Guru Mapel telah dibuat dan siap dibagikan.'
+      );
     } catch (err) {
       setRowError(err instanceof Error ? err.message : 'Gagal membuat akun massal.');
     } finally {
@@ -339,8 +360,8 @@ export function TeacherAccountsView({
     URL.revokeObjectURL(url);
   }
 
-  const activeCount = subjects.filter((s) =>
-    isCloudMode ? Boolean(s.teacherEmail) : Boolean(s.hasPassword)
+  const activeCount = subjects.filter(
+    (s) => Boolean(s.hasPassword) || Boolean(s.teacherEmail)
   ).length;
 
   return (
@@ -357,7 +378,7 @@ export function TeacherAccountsView({
             </h2>
             <p className="text-xs text-slate-600 max-w-2xl">
               {isCloudMode
-                ? 'Isikan Email Google masing-masing guru mapel lalu klik Simpan Permanen agar guru dapat masuk langsung dari perangkat lain dan menginput nilai siswa ke database Cloud Firestore.'
+                ? 'Atur Username & Password (dan/atau Email Google) untuk masing-masing Guru Mapel, lalu klik Simpan Permanen atau Buat Password Semua Mapel agar setiap guru dapat login mandiri untuk menginput nilai.'
                 : 'Setiap mata pelajaran memiliki username dan password login tersendiri. Buat password otomatis untuk semua mapel sekaligus atau atur satu per satu pada tabel di bawah.'}
             </p>
           </div>
@@ -392,23 +413,68 @@ export function TeacherAccountsView({
               </button>
             )}
 
-            {!isCloudMode && (
-              <button
-                type="submit"
-                disabled={
-                  bulkLoading || savingAll || (bulkMode === 'uniform' && uniformPassword.length < 6)
-                }
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Wand2 className="w-3.5 h-3.5" />
-                {bulkLoading ? 'Memproses...' : 'Buat Password Semua Mapel'}
-              </button>
-            )}
+            <button
+              type="submit"
+              disabled={
+                bulkLoading || savingAll || (bulkMode === 'uniform' && uniformPassword.length < 6)
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Wand2 className="w-3.5 h-3.5" />
+              {bulkLoading ? 'Memproses...' : 'Buat Password Semua Mapel'}
+            </button>
           </div>
         </div>
 
+        {/* Bulk Password Controls */}
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-6 gap-y-3 text-xs text-slate-700">
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="radio"
+              name="bulkMode"
+              checked={bulkMode === 'random'}
+              onChange={() => setBulkMode('random')}
+              className="accent-blue-800"
+            />
+            Password Acak Aman (Otomatis per mapel)
+          </label>
+
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="radio"
+              name="bulkMode"
+              checked={bulkMode === 'uniform'}
+              onChange={() => setBulkMode('uniform')}
+              className="accent-blue-800"
+            />
+            Password Awal Seragam
+          </label>
+
+          {bulkMode === 'uniform' && (
+            <input
+              type="text"
+              minLength={6}
+              required
+              value={uniformPassword}
+              onChange={(e) => setUniformPassword(e.target.value)}
+              placeholder="Password awal (min. 6 karakter)"
+              className="px-2.5 py-1.5 text-xs border border-slate-200 rounded focus:outline-none focus:border-blue-700 w-56"
+            />
+          )}
+
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={overwriteExisting}
+              onChange={(e) => setOverwriteExisting(e.target.checked)}
+              className="accent-blue-800"
+            />
+            Timpa akun yang sudah memiliki password
+          </label>
+        </div>
+
         {/* Cloud Access Link & Quick Email Helper */}
-        {isCloudMode ? (
+        {isCloudMode && (
           <div className="pt-3 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
               <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
@@ -444,7 +510,7 @@ export function TeacherAccountsView({
                 type="email"
                 value={quickEmail}
                 onChange={(e) => setQuickEmail(e.target.value)}
-                placeholder="Isi email ke mapel yang masih kosong..."
+                placeholder="Isi email Google ke mapel kosong..."
                 className="px-2.5 py-1.5 text-xs border border-slate-200 rounded focus:outline-none focus:border-blue-700 w-64"
               />
               <button
@@ -455,52 +521,6 @@ export function TeacherAccountsView({
                 Terapkan ke Mapel Kosong
               </button>
             </div>
-          </div>
-        ) : (
-          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-6 gap-y-3 text-xs text-slate-700">
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="radio"
-                name="bulkMode"
-                checked={bulkMode === 'random'}
-                onChange={() => setBulkMode('random')}
-                className="accent-blue-800"
-              />
-              Password Acak Aman (Otomatis per mapel)
-            </label>
-
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="radio"
-                name="bulkMode"
-                checked={bulkMode === 'uniform'}
-                onChange={() => setBulkMode('uniform')}
-                className="accent-blue-800"
-              />
-              Password Awal Seragam
-            </label>
-
-            {bulkMode === 'uniform' && (
-              <input
-                type="text"
-                minLength={6}
-                required
-                value={uniformPassword}
-                onChange={(e) => setUniformPassword(e.target.value)}
-                placeholder="Password awal (min. 6 karakter)"
-                className="px-2.5 py-1.5 text-xs border border-slate-200 rounded focus:outline-none focus:border-blue-700 w-56"
-              />
-            )}
-
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={overwriteExisting}
-                onChange={(e) => setOverwriteExisting(e.target.checked)}
-                className="accent-blue-800"
-              />
-              Timpa akun yang sudah memiliki password
-            </label>
           </div>
         )}
       </form>
@@ -588,9 +608,9 @@ export function TeacherAccountsView({
                 <th className="py-3 px-4 min-w-[200px]">Mata Pelajaran</th>
                 <th className="py-3 px-4 w-20 text-right">Siswa</th>
                 <th className="py-3 px-4 min-w-[180px]">Nama Guru</th>
-                <th className="py-3 px-4 min-w-[220px]">Email Google (Login Guru)</th>
-                {!isCloudMode && <th className="py-3 px-4 min-w-[150px]">Username Login *</th>}
-                {!isCloudMode && <th className="py-3 px-4 min-w-[170px]">Atur / Reset Password</th>}
+                <th className="py-3 px-4 min-w-[200px]">Email Google (Opsional)</th>
+                <th className="py-3 px-4 min-w-[150px]">Username Login *</th>
+                <th className="py-3 px-4 min-w-[170px]">Atur / Reset Password</th>
                 <th className="py-3 px-4 min-w-[140px]">NIP</th>
                 <th className="py-3 px-4 w-52 text-right">Aksi &amp; Simpan</th>
               </tr>
@@ -620,16 +640,18 @@ export function TeacherAccountsView({
                     <td className="py-2.5 px-4">
                       <p className="font-medium text-slate-900">{subj.name}</p>
                       <p className="text-[11px]">
-                        {subj.teacherEmail ? (
-                          <span className="text-emerald-700">Aktif · Google: {subj.teacherEmail}</span>
-                        ) : subj.hasPassword ? (
-                          <span className="text-emerald-700">Password lokal aktif</span>
-                        ) : (
-                          <span className="text-amber-700">
-                            {isCloudMode
-                              ? 'Belum diisi Email Google'
-                              : 'Belum ada email / password'}
+                        {subj.teacherEmail && subj.hasPassword ? (
+                          <span className="text-emerald-700">
+                            Aktif · @{subj.teacherUsername} &amp; Google
                           </span>
+                        ) : subj.hasPassword ? (
+                          <span className="text-emerald-700">
+                            Aktif · Password (@{subj.teacherUsername})
+                          </span>
+                        ) : subj.teacherEmail ? (
+                          <span className="text-emerald-700">Aktif · Google: {subj.teacherEmail}</span>
+                        ) : (
+                          <span className="text-amber-700">Belum ada password / email</span>
                         )}
                       </p>
                     </td>
@@ -654,44 +676,40 @@ export function TeacherAccountsView({
                         className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded focus:outline-none focus:border-blue-700"
                       />
                     </td>
-                    {!isCloudMode && (
-                      <td className="py-2 px-3">
+                    <td className="py-2 px-3">
+                      <input
+                        type="text"
+                        value={draft.teacherUsername}
+                        onChange={(e) => updateDraft(subj.id, 'teacherUsername', e.target.value)}
+                        placeholder="guru_mapel"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono-num border border-slate-200 rounded focus:outline-none focus:border-blue-700"
+                      />
+                    </td>
+                    <td className="py-2 px-3">
+                      <div className="relative">
                         <input
-                          type="text"
-                          value={draft.teacherUsername}
-                          onChange={(e) => updateDraft(subj.id, 'teacherUsername', e.target.value)}
-                          placeholder="guru_mapel"
-                          className="w-full px-2.5 py-1.5 text-xs font-mono-num border border-slate-200 rounded focus:outline-none focus:border-blue-700"
+                          type={reveal ? 'text' : 'password'}
+                          value={draft.newPassword}
+                          onChange={(e) => updateDraft(subj.id, 'newPassword', e.target.value)}
+                          placeholder={subj.hasPassword ? 'Isi untuk ubah' : 'Min. 6 karakter'}
+                          className="w-full pl-2.5 pr-8 py-1.5 text-xs border border-slate-200 rounded focus:outline-none focus:border-blue-700"
                         />
-                      </td>
-                    )}
-                    {!isCloudMode && (
-                      <td className="py-2 px-3">
-                        <div className="relative">
-                          <input
-                            type={reveal ? 'text' : 'password'}
-                            value={draft.newPassword}
-                            onChange={(e) => updateDraft(subj.id, 'newPassword', e.target.value)}
-                            placeholder={subj.hasPassword ? 'Isi untuk ubah' : 'Min. 6 karakter'}
-                            className="w-full pl-2.5 pr-8 py-1.5 text-xs border border-slate-200 rounded focus:outline-none focus:border-blue-700"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setShowPasswords((prev) => ({ ...prev, [subj.id]: !prev[subj.id] }))
-                            }
-                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                            aria-label="Lihat password"
-                          >
-                            {reveal ? (
-                              <EyeOff className="w-3.5 h-3.5" />
-                            ) : (
-                              <Eye className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      </td>
-                    )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShowPasswords((prev) => ({ ...prev, [subj.id]: !prev[subj.id] }))
+                          }
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                          aria-label="Lihat password"
+                        >
+                          {reveal ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </td>
                     <td className="py-2 px-3">
                       <input
                         type="text"

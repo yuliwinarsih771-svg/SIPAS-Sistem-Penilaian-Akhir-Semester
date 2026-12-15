@@ -96,7 +96,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'name', 'group', 'order', 'teacherUsername', 'teacherEmail',
-          'teacherName', 'teacherNip', 'allowedViewerEmails', 'updatedAt'
+          'teacherName', 'teacherNip', 'hasPassword', 'allowedViewerEmails', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.group is string && data.group.size() >= 1 && data.group.size() <= 120
@@ -105,6 +105,7 @@ service cloud.firestore {
         && data.teacherEmail is string && data.teacherEmail.size() <= 120
         && data.teacherName is string && data.teacherName.size() <= 100
         && (!data.keys().hasAny(['teacherNip']) || (data.teacherNip is string && data.teacherNip.size() <= 40))
+        && (!data.keys().hasAny(['hasPassword']) || data.hasPassword is bool)
         && data.allowedViewerEmails is list
         && data.allowedViewerEmails.size() <= 40
         && (data.allowedViewerEmails.size() == 0 || data.allowedViewerEmails[0] is string)
@@ -135,6 +136,22 @@ service cloud.firestore {
         && data.classNames is list
         && data.classNames.size() >= 1 && data.classNames.size() <= 20
         && data.classNames[0] is string
+        && data.displayName is string && data.displayName.size() <= 100
+        && data.updatedAt == request.time;
+    }
+
+    function isValidTeacherCredential(data, username) {
+      return data.keys().hasAll(['username', 'passwordHash', 'subjectIds', 'displayName', 'updatedAt'])
+        && data.keys().hasOnly(['username', 'passwordHash', 'subjectIds', 'displayName', 'updatedAt'])
+        && data.username is string
+        && data.username == username
+        && data.username.size() >= 3 && data.username.size() <= 40
+        && data.username.matches('^[a-z0-9._-]+$')
+        && data.passwordHash is string
+        && data.passwordHash.size() >= 20 && data.passwordHash.size() <= 200
+        && data.subjectIds is list
+        && data.subjectIds.size() >= 1 && data.subjectIds.size() <= 40
+        && data.subjectIds[0] is string
         && data.displayName is string && data.displayName.size() <= 100
         && data.updatedAt == request.time;
     }
@@ -292,6 +309,16 @@ service cloud.firestore {
       allow create, update: if isAdmin()
         && isValidCredentialUsername(username)
         && isValidWaliKelasCredential(incoming(), username);
+      allow delete: if isAdmin() && isValidCredentialUsername(username);
+    }
+
+    // Guru Mapel Credentials (Hashed username/password lookup only, no PII, no list)
+    match /teacherCredentials/{username} {
+      allow get: if isValidCredentialUsername(username);
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && isValidCredentialUsername(username)
+        && isValidTeacherCredential(incoming(), username);
       allow delete: if isAdmin() && isValidCredentialUsername(username);
     }
 

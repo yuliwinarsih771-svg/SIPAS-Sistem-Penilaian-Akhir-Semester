@@ -183,10 +183,42 @@ export async function bulkProvisionTeacherAccountsApi(payload: {
   mode: 'random' | 'uniform';
   password?: string;
   overwriteExisting: boolean;
+  subjects?: Array<{
+    id: string;
+    name?: string;
+    group?: string;
+    order?: number;
+    teacherUsername?: string;
+    teacherName?: string;
+    teacherNip?: string;
+    teacherEmail?: string;
+  }>;
 }): Promise<{ subjects: Subject[]; credentials: ProvisionedCredential[] }> {
   return apiFetch('/api/admin/teacher-accounts/bulk-provision', {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+}
+
+export interface PendingTeacherScoreSync {
+  studentId: string;
+  subjectId: string;
+  scores: number[];
+  updatedAt: string;
+}
+
+export async function fetchPendingTeacherScoresApi(): Promise<{
+  pending: PendingTeacherScoreSync[];
+}> {
+  return apiFetch('/api/admin/pending-teacher-scores');
+}
+
+export async function ackPendingTeacherScoresApi(
+  items: Array<{ studentId: string; subjectId: string; updatedAt: string }>
+): Promise<void> {
+  await apiFetch('/api/admin/pending-teacher-scores/ack', {
+    method: 'POST',
+    body: JSON.stringify({ items }),
   });
 }
 
