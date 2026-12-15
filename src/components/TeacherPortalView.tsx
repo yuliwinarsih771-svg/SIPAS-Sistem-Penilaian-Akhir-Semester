@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  ArrowLeft,
   ArrowRight,
   BookOpen,
   CheckCircle2,
@@ -28,11 +30,13 @@ interface TeacherPortalViewProps {
   subjects: Subject[];
   students: Student[];
   school: SchoolConfig;
+  initialSubjectId?: string;
   onSaveStudentSubjectScores: (studentId: string, subjectId: string, scores: number[]) => Promise<void>;
   onBatchSaveSubjectScores: (
     subjectId: string,
     updates: Array<{ studentId: string; scores: number[] }>
   ) => Promise<void>;
+  onBackToAdmin?: () => void;
   onSignOut: () => void;
 }
 
@@ -42,14 +46,21 @@ export function TeacherPortalView({
   subjects,
   students,
   school,
+  initialSubjectId,
   onSaveStudentSubjectScores,
   onBatchSaveSubjectScores,
+  onBackToAdmin,
   onSignOut,
 }: TeacherPortalViewProps) {
-  const [selectedSubjectId, setSelectedSubjectId] = useState<string>(subjects[0]?.id ?? '');
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string>(
+    initialSubjectId && subjects.some((s) => s.id === initialSubjectId)
+      ? initialSubjectId
+      : (subjects[0]?.id ?? '')
+  );
   // 'OVERVIEW' shows Menu Daftar Kelas; 'ALL' or '<className>' shows the score input sheet
   const [activeClassMenu, setActiveClassMenu] = useState<string>(() => {
-    const firstSubj = subjects[0];
+    const firstSubj =
+      (initialSubjectId && subjects.find((s) => s.id === initialSubjectId)) || subjects[0];
     if (!firstSubj) return 'OVERVIEW';
     const classes = Array.from(
       new Set(
@@ -64,17 +75,34 @@ export function TeacherPortalView({
   const [pasteText, setPasteText] = useState('');
   const [importMode, setImportMode] = useState<'replace' | 'append'>('append');
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [errorNote, setErrorNote] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Live optimistic score state so typing updates Rerata Nilai instantaneously
   const [draftScores, setDraftScores] = useState<Record<string, Array<number | ''>>>({});
   const saveTimersRef = useRef<Record<string, number>>({});
 
+  useEffect(() => {
+    if (initialSubjectId && subjects.some((s) => s.id === initialSubjectId)) {
+      setSelectedSubjectId(initialSubjectId);
+    }
+  }, [initialSubjectId, subjects]);
+
+  useEffect(() => {
+    const timers = saveTimersRef.current;
+    return () => {
+      for (const timerId of Object.values(timers)) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, []);
+
   const activeSubject = subjects.find((s) => s.id === selectedSubjectId) ?? subjects[0];
 
   // Clear local draft overrides when switching subject and keep activeClassMenu valid
   useEffect(() => {
     setDraftScores({});
+    setErrorNote(null);
     if (!activeSubject) return;
     if (activeClassMenu !== 'OVERVIEW' && activeClassMenu !== 'ALL') {
       const hasClass = students.some(
@@ -209,6 +237,7 @@ export function TeacherPortalView({
     }
 
     setDraftScores((prev) => ({ ...prev, [key]: current }));
+    setErrorNote(null);
     setStatusNote('Menyimpan...');
 
     const cleanNumeric = current.filter(
@@ -219,9 +248,18 @@ export function TeacherPortalView({
       window.clearTimeout(saveTimersRef.current[key]);
     }
     saveTimersRef.current[key] = window.setTimeout(() => {
-      void onSaveStudentSubjectScores(student.id, activeSubject.id, cleanNumeric).then(() => {
-        setStatusNote(`Nilai ${student.name} tersimpan`);
-      });
+      void onSaveStudentSubjectScores(student.id, activeSubject.id, cleanNumeric)
+        .then(() => {
+          setStatusNote(`Nilai ${student.name} tersimpan`);
+        })
+        .catch((err) => {
+          setStatusNote(null);
+          setErrorNote(
+            err instanceof Error
+              ? err.message
+              : `Gagal menyimpan nilai ${student.name}. Periksa koneksi atau izin akses.`
+          );
+        });
     }, 350);
   }
 
@@ -240,8 +278,15 @@ export function TeacherPortalView({
       nextDrafts[`${u.studentId}__${activeSubject.id}`] = u.scores;
     }
     setDraftScores(nextDrafts);
-    await onBatchSaveSubjectScores(activeSubject.id, updates);
-    setStatusNote(`Kolom Nilai ${targetLen} ditambahkan`);
+    setErrorNote(null);
+    setStatusNote('Menyimpan kolom...');
+    try {
+      await onBatchSaveSubjectScores(activeSubject.id, updates);
+      setStatusNote(`Kolom Nilai ${targetLen} ditambahkan`);
+    } catch (err) {
+      setStatusNote(null);
+      setErrorNote(err instanceof Error ? err.message : 'Gagal menambahkan kolom nilai.');
+    }
   }
 
   async function removeLastColumnFromAll() {
@@ -258,8 +303,15 @@ export function TeacherPortalView({
       nextDrafts[`${u.studentId}__${activeSubject.id}`] = u.scores;
     }
     setDraftScores(nextDrafts);
-    await onBatchSaveSubjectScores(activeSubject.id, updates);
-    setStatusNote(`Kolom Nilai ${maxSlots} dihapus`);
+    setErrorNote(null);
+    setStatusNote('Menghapus kolom...');
+    try {
+      await onBatchSaveSubjectScores(activeSubject.id, updates);
+      setStatusNote(`Kolom Nilai ${maxSlots} dihapus`);
+    } catch (err) {
+      setStatusNote(null);
+      setErrorNote(err instanceof Error ? err.message : 'Gagal menghapus kolom nilai.');
+    }
   }
 
   const parsedPastePreview = useMemo(() => {
@@ -317,10 +369,17 @@ export function TeacherPortalView({
       nextDrafts[`${u.studentId}__${activeSubject.id}`] = u.scores;
     }
     setDraftScores(nextDrafts);
-    await onBatchSaveSubjectScores(activeSubject.id, updates);
-    setStatusNote(`Berhasil menyimpan nilai untuk ${updates.length} siswa.`);
-    setPasteText('');
-    setMode('grid');
+    setErrorNote(null);
+    setStatusNote('Menyimpan nilai...');
+    try {
+      await onBatchSaveSubjectScores(activeSubject.id, updates);
+      setStatusNote(`Berhasil menyimpan nilai untuk ${updates.length} siswa.`);
+      setPasteText('');
+      setMode('grid');
+    } catch (err) {
+      setStatusNote(null);
+      setErrorNote(err instanceof Error ? err.message : 'Gagal menyimpan nilai dari Excel.');
+    }
   }
 
   return (
@@ -454,6 +513,16 @@ export function TeacherPortalView({
 
         {/* Bottom Teacher Profile & Sign Out */}
         <div className="hidden lg:block p-4 border-t border-slate-200 text-xs text-slate-500 space-y-3">
+          {onBackToAdmin && (
+            <button
+              type="button"
+              onClick={onBackToAdmin}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Kembali ke Akun Guru Mapel
+            </button>
+          )}
           <div className="space-y-0.5">
             <p className="font-medium text-slate-800 truncate">{school.namaSekolah}</p>
             <p>
@@ -496,12 +565,22 @@ export function TeacherPortalView({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {statusNote && (
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 mr-2">
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 {statusNote}
               </span>
+            )}
+            {onBackToAdmin && (
+              <button
+                type="button"
+                onClick={onBackToAdmin}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Kembali ke Admin
+              </button>
             )}
             <button
               type="button"
@@ -515,6 +594,13 @@ export function TeacherPortalView({
         </header>
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1360px] w-full mx-auto space-y-6">
+          {errorNote && (
+            <div className="p-3.5 text-xs text-red-800 bg-red-50 border border-red-200 rounded-md flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{errorNote}</span>
+            </div>
+          )}
+
           {!activeSubject ? (
             <div className="bg-white border border-slate-200 rounded-lg p-10 text-center space-y-2">
               <p className="text-sm font-semibold text-slate-900">

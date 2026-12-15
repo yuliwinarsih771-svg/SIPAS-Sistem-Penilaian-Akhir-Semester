@@ -1234,6 +1234,87 @@ export async function saveSubjectAccountFirestore(
   await commitInChunks(ops, `subjects/${safeSubjectId}`);
 }
 
+export async function saveAllSubjectAccountsFirestore(
+  items: Array<{
+    subjectId: string;
+    teacherUsername: string;
+    teacherEmail?: string;
+    teacherName: string;
+    teacherNip: string;
+  }>,
+  currentDb: SasDatabase
+): Promise<void> {
+  if (items.length === 0) return;
+
+  const uid = auth.currentUser?.uid || 'system';
+  const waliAccounts = currentDb.waliKelasAccounts ?? [];
+  const allowedViewerEmails = collectAllViewerEmails(waliAccounts);
+  const waliMap = collectWaliEmailsByClass(waliAccounts);
+  const itemById = new Map(items.map((item) => [item.subjectId, item]));
+
+  const updatedSubjects = currentDb.subjects.map((s) => {
+    const patch = itemById.get(s.id);
+    if (!patch) return s;
+    return {
+      ...s,
+      teacherUsername: clampStr(patch.teacherUsername, 40, s.teacherUsername).toLowerCase(),
+      teacherEmail: cleanEmail(patch.teacherEmail),
+      teacherName: clampStr(patch.teacherName, 100, s.teacherName),
+      teacherNip: clampStr(patch.teacherNip, 40, ''),
+    };
+  });
+
+  const updatedById = new Map(updatedSubjects.map((s) => [s.id, s]));
+  const ops: BatchOp[] = [];
+
+  for (const item of items) {
+    const subj = updatedById.get(item.subjectId);
+    if (!subj) continue;
+    const safeSubjectId = toFirestoreDocId(subj.id, 'sub');
+    ops.push((batch) =>
+      batch.set(doc(db, 'subjects', safeSubjectId), {
+        name: clampStr(subj.name, 120, 'Mata Pelajaran'),
+        group: clampStr(subj.group, 120, 'A. Kelompok Mata Pelajaran Umum'),
+        order: subj.order,
+        teacherUsername: subj.teacherUsername,
+        teacherEmail: cleanEmail(subj.teacherEmail),
+        teacherName: subj.teacherName,
+        teacherNip: subj.teacherNip,
+        allowedViewerEmails,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  }
+
+  // Re-sync allowedTeacherEmails on students once and update existing subjectScores for changed subjects
+  for (const st of currentDb.students) {
+    const safeStudentId = toFirestoreDocId(st.id, 'stu');
+    const stPayload = buildStudentPayload(st, updatedSubjects, waliMap, currentDb.school.kelas);
+    ops.push((batch) => batch.set(doc(db, 'students', safeStudentId), stPayload));
+
+    for (const item of items) {
+      if (!st.scores[item.subjectId]) continue;
+      const subj = updatedById.get(item.subjectId);
+      if (!subj) continue;
+      const safeSubjectId = toFirestoreDocId(subj.id, 'sub');
+      const scoreId = makeScoreDocId(safeStudentId, safeSubjectId);
+      ops.push((batch) =>
+        batch.set(doc(db, 'subjectScores', scoreId), {
+          studentId: safeStudentId,
+          subjectId: safeSubjectId,
+          teacherEmail: cleanEmail(subj.teacherEmail),
+          allowedWaliEmails: stPayload.allowedWaliEmails,
+          scores: clampScoreArray(st.scores[item.subjectId]),
+          updatedByUid: uid,
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+  }
+
+  await commitInChunks(ops, 'subjects');
+}
+
 async function readWaliCredentialDoc(username: string): Promise<{
   passwordHash: string;
   classNames: string[];
@@ -1852,6 +1933,8 @@ export async function syncBulkWaliAccountsFirestore(
   }
 }
 
+const createdScoreDocIds = new Set<string>();
+
 export async function saveStudentSubjectScoreFirestore(
   studentId: string,
   subjectId: string,
@@ -1864,42 +1947,59 @@ export async function saveStudentSubjectScoreFirestore(
   const safeStudentId = toFirestoreDocId(studentId, 'stu');
   const safeSubjectId = toFirestoreDocId(subjectId, 'sub');
   const scoreId = makeScoreDocId(safeStudentId, safeSubjectId);
+  const cleanScores = clampScoreArray(scores);
 
   const student = currentDb.students.find((s) => s.id === studentId);
   const subject = currentDb.subjects.find((s) => s.id === subjectId);
   const waliMap = collectWaliEmailsByClass(currentDb.waliKelasAccounts ?? []);
   const studentClass = (student?.kelas || currentDb.school.kelas || '').trim().toLowerCase();
-  const allowedWaliEmails = waliMap.get(studentClass) ?? [];
+  const fallbackWaliEmails = waliMap.get(studentClass) ?? [];
   const teacherEmail = cleanEmail(subject?.teacherEmail) || cleanEmail(auth.currentUser?.email);
 
   const scoreRef = doc(db, 'subjectScores', scoreId);
+  const hasExistingDoc =
+    createdScoreDocIds.has(scoreId) ||
+    Boolean(student && Object.prototype.hasOwnProperty.call(student.scores ?? {}, subjectId));
+
   try {
-    const existing = await getDoc(scoreRef);
-    if (existing.exists()) {
-      await updateDoc(scoreRef, {
-        scores: clampScoreArray(scores),
-        updatedByUid: uid,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      // Read student doc from Firestore if waliEmails weren't in scoped teacher state
-      let resolvedWaliEmails = allowedWaliEmails;
-      if (resolvedWaliEmails.length === 0) {
-        const stuSnap = await getDoc(doc(db, 'students', safeStudentId));
-        if (stuSnap.exists() && Array.isArray(stuSnap.data().allowedWaliEmails)) {
-          resolvedWaliEmails = stuSnap.data().allowedWaliEmails.map(String).slice(0, 10);
+    if (hasExistingDoc) {
+      try {
+        await updateDoc(scoreRef, {
+          scores: cleanScores,
+          updatedByUid: uid,
+          updatedAt: serverTimestamp(),
+        });
+        createdScoreDocIds.add(scoreId);
+        return;
+      } catch (updateErr) {
+        const code =
+          typeof updateErr === 'object' && updateErr !== null && 'code' in updateErr
+            ? String((updateErr as { code?: unknown }).code ?? '')
+            : '';
+        if (!code.includes('not-found')) {
+          throw updateErr;
         }
+        createdScoreDocIds.delete(scoreId);
       }
-      await setDoc(scoreRef, {
-        studentId: safeStudentId,
-        subjectId: safeSubjectId,
-        teacherEmail,
-        allowedWaliEmails: resolvedWaliEmails,
-        scores: clampScoreArray(scores),
-        updatedByUid: uid,
-        updatedAt: serverTimestamp(),
-      });
     }
+
+    // Read student doc from Firestore so allowedWaliEmails matches Firestore rules exactly
+    let resolvedWaliEmails = fallbackWaliEmails;
+    const stuSnap = await getDoc(doc(db, 'students', safeStudentId));
+    if (stuSnap.exists() && Array.isArray(stuSnap.data().allowedWaliEmails)) {
+      resolvedWaliEmails = stuSnap.data().allowedWaliEmails.map(String).slice(0, 10);
+    }
+
+    await setDoc(scoreRef, {
+      studentId: safeStudentId,
+      subjectId: safeSubjectId,
+      teacherEmail,
+      allowedWaliEmails: resolvedWaliEmails,
+      scores: cleanScores,
+      updatedByUid: uid,
+      updatedAt: serverTimestamp(),
+    });
+    createdScoreDocIds.add(scoreId);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `subjectScores/${scoreId}`);
   }
@@ -1910,8 +2010,14 @@ export async function batchSaveTeacherScoresFirestore(
   updates: Array<{ studentId: string; scores: number[] }>,
   currentDb: SasDatabase
 ): Promise<void> {
-  for (const item of updates) {
-    await saveStudentSubjectScoreFirestore(item.studentId, subjectId, item.scores, currentDb);
+  const CHUNK_SIZE = 10;
+  for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
+    const chunk = updates.slice(i, i + CHUNK_SIZE);
+    await Promise.all(
+      chunk.map((item) =>
+        saveStudentSubjectScoreFirestore(item.studentId, subjectId, item.scores, currentDb)
+      )
+    );
   }
 }
 

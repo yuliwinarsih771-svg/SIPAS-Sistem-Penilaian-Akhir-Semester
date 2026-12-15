@@ -123,10 +123,10 @@ const TAB_DESCRIPTIONS: Record<ActiveTab, string> = {
   kelas: 'Kelola daftar kelas, pantau statistik per kelas, dan buka rekap atau cetak per kelas.',
   rekap: 'Rekapitulasi nilai seluruh siswa, peringkat kelas, dan rata-rata akhir otomatis.',
   import: 'Impor data identitas siswa massal menggunakan templat Nama, NIS, NISN, Sekolah, Alamat, Kelas, Fase, Semester & Tahun.',
-  siswa: 'Kelola identitas, nilai sumatif tiap mata pelajaran, absensi, dan catatan wali kelas.',
+  siswa: 'Kelola identitas, nilai sumatif tiap mata pelajaran, dan ketidakhadiran siswa.',
   gabung: 'Gabungkan nilai per mata pelajaran untuk seluruh kelas atau tempel langsung dari Excel.',
   guru: 'Atur akun login & Email Google guru untuk setiap mata pelajaran agar bisa diakses lintas perangkat.',
-  walikelas: 'Atur akun & Email Google Wali Kelas agar dapat mengecek kelas asuhannya.',
+  walikelas: 'Atur akun, Email Google Wali Kelas, serta kelola Catatan Wali Kelas untuk setiap kelas.',
   cetak: 'Pratinjau dokumen Laporan Hasil Penilaian Sumatif Siswa siap cetak.',
   pengaturan: 'Atur profil sekolah, wali kelas, kepala sekolah, daftar mapel, database Google Sheets, dan cadangan data.',
 };
@@ -146,6 +146,7 @@ export default function App() {
   const [waliProfiles, setWaliProfiles] = useState<WaliKelasAccount[]>([]);
   const [googleSheetConfig, setGoogleSheetConfig] = useState<GoogleSheetLinkConfig | null>(null);
   const [adminEmailInvites, setAdminEmailInvites] = useState<AdminEmailAccess[]>([]);
+  const [previewTeacherSubjectId, setPreviewTeacherSubjectId] = useState<string | null>(null);
   const hasCheckedSheetMigrationRef = useRef(false);
 
   const isCloudMode = authUser?.authProvider === 'firebase';
@@ -611,10 +612,46 @@ export default function App() {
     if (isCloudMode) {
       const { saveSubjectAccountFirestore } = await loadFirestoreDb();
       await saveSubjectAccountFirestore(subjectId, payload, databaseRef.current);
+      const hasToken = await ensureServerAdminToken(false).catch(() => false);
+      if (hasToken) {
+        await saveTeacherAccountApi(subjectId, payload).catch(() => null);
+      }
       return;
     }
     const res = await saveTeacherAccountApi(subjectId, payload);
     setDatabase((prev) => ({ ...prev, subjects: res.subjects }));
+  }
+
+  async function handleSaveAllSubjectAccounts(
+    items: Array<{
+      subjectId: string;
+      teacherUsername: string;
+      teacherEmail?: string;
+      teacherName: string;
+      teacherNip: string;
+      newPassword?: string;
+    }>
+  ) {
+    if (items.length === 0) return;
+
+    if (isCloudMode) {
+      const { saveAllSubjectAccountsFirestore } = await loadFirestoreDb();
+      await saveAllSubjectAccountsFirestore(items, databaseRef.current);
+      const hasToken = await ensureServerAdminToken(false).catch(() => false);
+      if (hasToken) {
+        for (const item of items) {
+          await saveTeacherAccountApi(item.subjectId, item).catch(() => null);
+        }
+      }
+      return;
+    }
+
+    let latestSubjects = databaseRef.current.subjects;
+    for (const item of items) {
+      const res = await saveTeacherAccountApi(item.subjectId, item);
+      latestSubjects = res.subjects;
+    }
+    setDatabase((prev) => ({ ...prev, subjects: latestSubjects }));
   }
 
   async function handleBulkProvision(payload: {
@@ -1096,6 +1133,7 @@ export default function App() {
     hasCheckedSheetMigrationRef.current = false;
     setAdminEmailInvites([]);
     setGoogleSheetConfig(null);
+    setPreviewTeacherSubjectId(null);
     setAuthToken(null);
     setAuthUser(null);
     setActiveTab('rekap');
@@ -1122,11 +1160,13 @@ export default function App() {
         setSelectedStudentId(firstStudent.id);
       }
     }
+    setPreviewTeacherSubjectId(null);
     setActiveTab(targetTab);
     setMobileMenuOpen(false);
   }
 
   function navigateTab(tab: ActiveTab) {
+    setPreviewTeacherSubjectId(null);
     setActiveTab(tab);
     setMobileMenuOpen(false);
   }
@@ -1223,6 +1263,32 @@ export default function App() {
           school={database.school}
           onSaveStudentSubjectScores={handleSaveTeacherScore}
           onBatchSaveSubjectScores={handleBatchSaveTeacherScores}
+          onSignOut={handleSignOut}
+        />
+      </Suspense>
+    );
+  }
+
+  // --- Admin Direct Access to Guru Mapel Portal ---
+  if (previewTeacherSubjectId) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+            <p className="text-sm text-slate-600">Memuat portal guru mapel...</p>
+          </div>
+        }
+      >
+        <TeacherPortalView
+          teacherUsername={authUser.username}
+          teacherDisplayName={authUser.displayName}
+          subjects={database.subjects}
+          students={database.students}
+          school={database.school}
+          initialSubjectId={previewTeacherSubjectId}
+          onSaveStudentSubjectScores={handleSaveTeacherScore}
+          onBatchSaveSubjectScores={handleBatchSaveTeacherScores}
+          onBackToAdmin={() => setPreviewTeacherSubjectId(null)}
           onSignOut={handleSignOut}
         />
       </Suspense>
@@ -1414,6 +1480,7 @@ export default function App() {
                   setSelectedStudentId(id);
                   setActiveTab('cetak');
                 }}
+                onOpenWaliKelasTab={() => setActiveTab('walikelas')}
               />
             )}
 
@@ -1435,7 +1502,9 @@ export default function App() {
                 students={database.students}
                 isCloudMode={isCloudMode}
                 onSaveSubjectAccount={handleSaveSubjectAccount}
+                onSaveAllSubjectAccounts={handleSaveAllSubjectAccounts}
                 onBulkProvision={handleBulkProvision}
+                onOpenTeacherPortal={(subjectId) => setPreviewTeacherSubjectId(subjectId)}
               />
             )}
 
@@ -1444,11 +1513,13 @@ export default function App() {
                 accounts={database.waliKelasAccounts ?? []}
                 availableClasses={availableClasses}
                 students={database.students}
+                subjects={database.subjects}
                 school={database.school}
                 isCloudMode={isCloudMode}
                 onSaveWaliAccount={handleSaveWaliAccount}
                 onSaveAllWaliAccounts={handleSaveAllWaliAccounts}
                 onBulkProvision={handleBulkProvisionWali}
+                onUpdateStudent={handleUpdateStudent}
               />
             )}
 

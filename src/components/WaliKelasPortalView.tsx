@@ -170,7 +170,7 @@ export function WaliKelasPortalView({
   const navItems: Array<{ id: WaliPortalTab; label: string; icon: typeof GraduationCap }> = [
     { id: 'asuhan', label: 'Kelas Asuhan', icon: LayoutGrid },
     { id: 'rekap', label: 'Rekap Nilai Kelas', icon: Users },
-    { id: 'catatan', label: 'Kehadiran & Catatan', icon: ClipboardCheck },
+    { id: 'catatan', label: 'Catatan Wali Kelas', icon: ClipboardCheck },
     { id: 'cetak', label: 'Pratinjau & Cetak', icon: Printer },
   ];
 
@@ -361,7 +361,7 @@ export function WaliKelasPortalView({
                         className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap shrink-0"
                       >
                         <ClipboardCheck className="w-3.5 h-3.5" />
-                        Kehadiran &amp; Catatan
+                        Catatan Wali Kelas
                       </button>
                     </div>
                   </div>
@@ -568,10 +568,14 @@ function WaliStudentDetailEditor({
 }: WaliStudentDetailEditorProps) {
   const [attendance, setAttendance] = useState(student.attendance);
   const [catatan, setCatatan] = useState(student.catatan);
+  const lastStudentIdRef = useRef(student.id);
 
   useEffect(() => {
-    setAttendance(student.attendance);
-    setCatatan(student.catatan);
+    if (lastStudentIdRef.current !== student.id) {
+      lastStudentIdRef.current = student.id;
+      setAttendance(student.attendance);
+      setCatatan(student.catatan);
+    }
   }, [student.id, student.attendance, student.catatan]);
 
   const overall = calculateStudentOverallWithKkm(student, subjects, school.kkmDefault);

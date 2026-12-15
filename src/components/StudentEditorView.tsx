@@ -1,12 +1,11 @@
 import { Fragment } from 'react';
-import { Plus, Printer, Sparkles, X } from 'lucide-react';
+import { Plus, Printer, ShieldCheck, X } from 'lucide-react';
 import { SchoolConfig, Student, Subject } from '../types/sas';
 import {
   calculateStudentOverallWithKkm,
   calculateSubjectAverage,
   formatScore,
   groupSubjects,
-  suggestWaliKelasNote,
 } from '../utils/calculations';
 
 interface StudentEditorViewProps {
@@ -20,6 +19,7 @@ interface StudentEditorViewProps {
   onSelectStudent: (studentId: string) => void;
   onUpdateStudent: (updated: Student) => void;
   onPrintStudent: (studentId: string) => void;
+  onOpenWaliKelasTab?: () => void;
 }
 
 export function StudentEditorView({
@@ -33,6 +33,7 @@ export function StudentEditorView({
   onSelectStudent,
   onUpdateStudent,
   onPrintStudent,
+  onOpenWaliKelasTab,
 }: StudentEditorViewProps) {
   const classStudents =
     selectedClass === 'ALL'
@@ -101,15 +102,6 @@ export function StudentEditorView({
         ...student.scores,
         [subjectId]: current,
       },
-    });
-  }
-
-  function handleAutoNote() {
-    const totalAbsence =
-      student.attendance.sakit + student.attendance.izin + student.attendance.tanpaKeterangan;
-    onUpdateStudent({
-      ...student,
-      catatan: suggestWaliKelasNote(overall.average, totalAbsence),
     });
   }
 
@@ -428,31 +420,30 @@ export function StudentEditorView({
         </div>
       </div>
 
-      {/* Catatan Wali Kelas */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-        <div className="flex items-center justify-between gap-4">
+      {/* Catatan Wali Kelas (Read-Only Info — Managed in Akun Wali Kelas) */}
+      <div className="bg-slate-50/80 border border-slate-200 rounded-lg p-5 space-y-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">Catatan Wali Kelas</h3>
             <p className="text-xs text-slate-500">
-              Ditampilkan pada kotak Catatan Wali Kelas di lembar laporan cetak.
+              Pengisian Catatan Wali Kelas telah dipindahkan ke menu{' '}
+              <strong>Akun Wali Kelas</strong> / Portal Wali Kelas.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleAutoNote}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-blue-700" />
-            Buat Saran Catatan
-          </button>
+          {onOpenWaliKelasTab && (
+            <button
+              type="button"
+              onClick={onOpenWaliKelasTab}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-800 bg-white border border-blue-200 rounded-md hover:bg-blue-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Kelola di Akun Wali Kelas
+            </button>
+          )}
         </div>
-        <textarea
-          rows={2}
-          value={student.catatan}
-          onChange={(e) => onUpdateStudent({ ...student, catatan: e.target.value })}
-          placeholder="Tulis catatan motivasi atau evaluasi untuk siswa..."
-          className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
-        />
+        <div className="px-3 py-2 text-xs text-slate-700 bg-white border border-slate-200 rounded-md min-h-[42px]">
+          {student.catatan?.trim() ? student.catatan : 'Belum ada catatan dari Wali Kelas.'}
+        </div>
       </div>
     </div>
   );
