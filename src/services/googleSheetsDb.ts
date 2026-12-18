@@ -8,6 +8,10 @@ import {
   Subject,
   WaliKelasAccount,
 } from '../types/sas';
+import {
+  DEFAULT_REPORT_FONT_SIZE,
+  normalizeReportFontSize,
+} from '../constants/defaultData';
 
 export type { GoogleSheetLinkConfig };
 
@@ -293,6 +297,7 @@ function buildRowsFromDatabase(database: SasDatabase) {
     ['showQrSignatures', printOptions.showQrSignatures ? 'YA' : 'TIDAK'],
     ['showParentSignLine', printOptions.showParentSignLine ? 'YA' : 'TIDAK'],
     ['paperSize', printOptions.paperSize === 'F4' ? 'F4' : 'A4'],
+    ['fontSize', normalizeReportFontSize(printOptions.fontSize)],
     ['terakhirDisinkronkan', new Date().toISOString()],
   ];
 
@@ -643,6 +648,9 @@ export async function loadDatabaseFromGoogleSheet(
       fallbackDb.printOptions.showParentSignLine
     ),
     paperSize: schoolKv.get('paperSize') === 'F4' ? 'F4' : 'A4',
+    fontSize: schoolKv.get('fontSize')
+      ? normalizeReportFontSize(schoolKv.get('fontSize'))
+      : (fallbackDb.printOptions.fontSize ?? DEFAULT_REPORT_FONT_SIZE),
   };
 
   // 2. Parse Subjects

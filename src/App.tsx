@@ -5,9 +5,13 @@
 
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ClipboardCheck,
+  FilePlus2,
   FileSpreadsheet,
   FileUp,
   GraduationCap,
+  IdCard,
+  KeyRound,
   Layers,
   LogOut,
   Menu,
@@ -22,17 +26,40 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { DEFAULT_APP_NAME, DEFAULT_DATABASE, getAppName } from './constants/defaultData';
-import { cacheAppName } from './utils/appBrand';
+import {
+  DEFAULT_APP_NAME,
+  DEFAULT_DATABASE,
+  getAppName,
+  sanitizeAppLogoColor,
+  sanitizeAppLogoPreset,
+  sanitizeAppLogoUrl,
+} from './constants/defaultData';
+import { cacheAppBrand } from './utils/appBrand';
+import { AppBrandLogo } from './components/AppBrandLogo';
 
+const AppProfileView = lazy(() =>
+  import('./components/AppProfileView').then((m) => ({ default: m.AppProfileView }))
+);
 const ClassLedgerView = lazy(() =>
   import('./components/ClassLedgerView').then((m) => ({ default: m.ClassLedgerView }))
 );
 const ClassMenuView = lazy(() =>
   import('./components/ClassMenuView').then((m) => ({ default: m.ClassMenuView }))
 );
+const FinalReportEditorView = lazy(() =>
+  import('./components/FinalReportEditorView').then((m) => ({ default: m.FinalReportEditorView }))
+);
+const FinalReportInputView = lazy(() =>
+  import('./components/FinalReportInputView').then((m) => ({ default: m.FinalReportInputView }))
+);
 const ImportStudentsView = lazy(() =>
   import('./components/ImportStudentsView').then((m) => ({ default: m.ImportStudentsView }))
+);
+const InputRaporAccountsView = lazy(() =>
+  import('./components/InputRaporAccountsView').then((m) => ({ default: m.InputRaporAccountsView }))
+);
+const InputRaporPortalView = lazy(() =>
+  import('./components/InputRaporPortalView').then((m) => ({ default: m.InputRaporPortalView }))
 );
 const LoginScreen = lazy(() =>
   import('./components/LoginScreen').then((m) => ({ default: m.LoginScreen }))
@@ -63,6 +90,7 @@ const WaliKelasPortalView = lazy(() =>
 );
 const loadFirebaseAuth = () => import('./firebaseAuth');
 import {
+  ackPendingInputRaporStudentsApi,
   ackPendingTeacherScoresApi,
   ackPendingWaliNotesApi,
   addStudentApi,
@@ -70,9 +98,15 @@ import {
   bulkProvisionTeacherAccountsApi,
   bulkProvisionWaliKelasAccountsApi,
   clearGoogleSheetConfigApi,
+  createInputRaporAccountApi,
+  createInputRaporStudentApi,
+  deleteBrandLogoApi,
+  deleteInputRaporAccountApi,
   deleteStudentApi,
   fetchAdminBootstrap,
   fetchGoogleSheetConfigApi,
+  fetchInputRaporWorkspace,
+  fetchPendingInputRaporStudentsApi,
   fetchPendingTeacherScoresApi,
   fetchPendingWaliNotesApi,
   fetchTeacherWorkspace,
@@ -90,8 +124,11 @@ import {
   saveTeacherSubjectScoreApi,
   saveWaliKelasAccountApi,
   setAuthToken,
+  updateInputRaporAccountApi,
+  updateInputRaporStudentApi,
   updateStudentApi,
   updateWaliKelasStudentNotesApi,
+  uploadBrandLogoApi,
 } from './services/apiClient';
 
 const loadFirestoreDb = () => import('./services/firestoreDb');
@@ -103,6 +140,7 @@ import {
   AdminEmailAccess,
   AuthUser,
   GoogleSheetLinkConfig,
+  InputRaporAccount,
   PrintOptions,
   ProvisionedCredential,
   ProvisionedWaliCredential,
@@ -120,10 +158,14 @@ const ADMIN_NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof Users 
   { id: 'rekap', label: 'Daftar & Rekap Siswa', icon: Users },
   { id: 'import', label: 'Import Siswa', icon: FileUp },
   { id: 'siswa', label: 'Input Nilai per Siswa', icon: UserCheck },
+  { id: 'input_rapor', label: 'Input Data Rapor Jadi', icon: FilePlus2 },
+  { id: 'rapor', label: 'Edit Rapor Jadi', icon: ClipboardCheck },
   { id: 'gabung', label: 'Gabung Nilai Mapel', icon: Layers },
   { id: 'guru', label: 'Akun Guru Mapel', icon: UserCog },
   { id: 'walikelas', label: 'Wali Kelas & Catatan', icon: ShieldCheck },
+  { id: 'akun_input_rapor', label: 'Akun Input Rapor', icon: KeyRound },
   { id: 'cetak', label: 'Pratinjau & Cetak', icon: Printer },
+  { id: 'profil', label: 'Profil Aplikasi', icon: IdCard },
   { id: 'pengaturan', label: 'Sekolah & Mapel', icon: Settings },
 ];
 
@@ -132,10 +174,14 @@ const TAB_DESCRIPTIONS: Record<ActiveTab, string> = {
   rekap: 'Rekapitulasi nilai seluruh siswa, peringkat kelas, dan rata-rata akhir otomatis.',
   import: 'Impor data identitas siswa massal menggunakan templat Nama, NIS, NISN, Sekolah, Alamat, Kelas, Fase, Semester & Tahun.',
   siswa: 'Kelola identitas, nilai sumatif tiap mata pelajaran, ketidakhadiran, dan Catatan Wali Kelas.',
+  input_rapor: 'Input langsung data rapor jadi per siswa (Halaman 1–3) atau impor massal Excel sesuai format Laporan Hasil Belajar.',
+  rapor: 'Edit langsung Nilai Akhir rapor, Capaian Kompetensi, Kokurikuler, Ekstrakurikuler, Ketidakhadiran, dan Tanggapan Orang Tua.',
   gabung: 'Gabungkan nilai per mata pelajaran untuk seluruh kelas atau tempel langsung dari Excel.',
   guru: 'Atur username, password, dan Email Google guru mata pelajaran agar dapat login mandiri untuk input nilai.',
   walikelas: 'Atur akun, Email Google Wali Kelas, serta kelola Catatan Wali Kelas untuk setiap kelas.',
+  akun_input_rapor: 'Buat dan kelola akun personal yang hanya memiliki akses ke menu Input Data Rapor Jadi.',
   cetak: 'Pratinjau dokumen Laporan Hasil Penilaian Sumatif Siswa siap cetak.',
+  profil: 'Ubah nama aplikasi, unggah atau atur logo aplikasi, dan pilih ikon serta warna identitas portal.',
   pengaturan: 'Atur nama aplikasi, profil sekolah, wali kelas, kepala sekolah, daftar mapel, database Google Sheets, dan cadangan data.',
 };
 
@@ -168,9 +214,21 @@ export default function App() {
 
   useEffect(() => {
     if (!authUser || !dataReady) return;
-    cacheAppName(appName);
+    cacheAppBrand({
+      appName,
+      appLogoUrl: database.school.appLogoUrl,
+      appLogoPreset: database.school.appLogoPreset,
+      appLogoColor: database.school.appLogoColor,
+    });
     document.title = `${appName} — Penilaian Sumatif & Cetak Laporan Siswa`;
-  }, [authUser, dataReady, appName]);
+  }, [
+    authUser,
+    dataReady,
+    appName,
+    database.school.appLogoUrl,
+    database.school.appLogoPreset,
+    database.school.appLogoColor,
+  ]);
 
   const isCloudMode = authUser?.authProvider === 'firebase';
   const isPrimaryAdmin =
@@ -232,6 +290,8 @@ export default function App() {
   }, [database.school.kelas, database.school.classes, database.students]);
 
   const debounceTimersRef = useRef<Record<string, number>>({});
+  const pendingSubjectListRef = useRef<Subject[] | null>(null);
+  const subjectsSavePromiseRef = useRef<Promise<void> | null>(null);
   const firestoreUnsubRef = useRef<(() => void) | null>(null);
   const sheetUnsubRef = useRef<(() => void) | null>(null);
   const adminEmailsUnsubRef = useRef<(() => void) | null>(null);
@@ -306,6 +366,7 @@ export default function App() {
               ensureFirestoreSeeded,
               subscribeAdminDatabase,
               subscribeAdminEmailsFirestore,
+              subscribeInputRaporDatabase,
               subscribeTeacherDatabase,
               subscribeWaliKelasDatabase,
             },
@@ -413,6 +474,26 @@ export default function App() {
             return;
           }
 
+          if (authUser.role === 'input_rapor') {
+            firestoreUnsubRef.current?.();
+            firestoreUnsubRef.current = subscribeInputRaporDatabase(
+              DEFAULT_DATABASE,
+              (nextDb) => {
+                if (cancelled) return;
+                setDatabase(nextDb);
+                setDataReady(true);
+              },
+              (err) => {
+                if (!cancelled) {
+                  setLoadError(
+                    err instanceof Error ? err.message : 'Gagal memuat data Input Data Rapor Jadi.'
+                  );
+                }
+              }
+            );
+            return;
+          }
+
           const email = authUser.email || authUser.username;
           firestoreUnsubRef.current?.();
           firestoreUnsubRef.current = subscribeTeacherDatabase(
@@ -454,6 +535,15 @@ export default function App() {
           setWaliManagedClasses(data.managedClasses);
           setWaliProfiles(data.waliProfiles);
           setSelectedStudentId(data.students[0]?.id ?? '');
+        } else if (authUser?.role === 'input_rapor') {
+          const data = await fetchInputRaporWorkspace();
+          if (cancelled) return;
+          setDatabase({
+            school: data.school,
+            subjects: data.subjects,
+            students: data.students,
+            printOptions: DEFAULT_DATABASE.printOptions,
+          });
         } else {
           const data = await fetchTeacherWorkspace();
           if (cancelled) return;
@@ -566,6 +656,28 @@ export default function App() {
           }
         }
 
+        const { pending: pendingInputRapor } = await fetchPendingInputRaporStudentsApi();
+        if (cancelled) return;
+
+        if (pendingInputRapor.length > 0) {
+          const currentDb = databaseRef.current;
+          const processedInputAck: Array<{ studentId: string; updatedAt: string }> = [];
+          const { updateStudentFirestore } = await loadFirestoreDb();
+
+          for (const item of pendingInputRapor) {
+            if (cancelled) return;
+            await updateStudentFirestore(item.student, currentDb);
+            processedInputAck.push({
+              studentId: item.student.id,
+              updatedAt: item.updatedAt,
+            });
+          }
+
+          if (processedInputAck.length > 0 && !cancelled) {
+            await ackPendingInputRaporStudentsApi(processedInputAck).catch(() => null);
+          }
+        }
+
         if (!cancelled) {
           hasFlushedPendingScoresRef.current = true;
           setPendingScoresFlushed(true);
@@ -592,6 +704,7 @@ export default function App() {
       subjects: database.subjects,
       students: database.students,
       waliKelasAccounts: database.waliKelasAccounts ?? [],
+      inputRaporAccounts: database.inputRaporAccounts ?? [],
     });
     if (sig === lastServerSyncSigRef.current) return;
 
@@ -636,12 +749,45 @@ export default function App() {
     });
   }
 
+  async function flushPendingSubjectsSave() {
+    if (debounceTimersRef.current.subjects_list) {
+      window.clearTimeout(debounceTimersRef.current.subjects_list);
+      delete debounceTimersRef.current.subjects_list;
+    }
+    const pendingSubjects = pendingSubjectListRef.current;
+    if (pendingSubjects) {
+      pendingSubjectListRef.current = null;
+      const runSave = (async () => {
+        if (isCloudMode) {
+          const { saveSubjectsListFirestore } = await loadFirestoreDb();
+          await saveSubjectsListFirestore(pendingSubjects, databaseRef.current);
+        } else {
+          const res = await saveSubjectsListApi(pendingSubjects);
+          setDatabase((prev) => ({ ...prev, subjects: res.subjects }));
+        }
+      })();
+      subjectsSavePromiseRef.current = runSave;
+      try {
+        await runSave;
+      } finally {
+        if (subjectsSavePromiseRef.current === runSave) {
+          subjectsSavePromiseRef.current = null;
+        }
+      }
+      return;
+    }
+    if (subjectsSavePromiseRef.current) {
+      await subjectsSavePromiseRef.current;
+    }
+  }
+
   async function handleSaveStudentNow(updated: Student) {
     const key = `student_${updated.id}`;
     if (debounceTimersRef.current[key]) {
       window.clearTimeout(debounceTimersRef.current[key]);
       delete debounceTimersRef.current[key];
     }
+    await flushPendingSubjectsSave();
     setDatabase((prev) => ({
       ...prev,
       students: prev.students.map((s) => (s.id === updated.id ? updated : s)),
@@ -655,6 +801,7 @@ export default function App() {
   }
 
   async function handleAddStudent(studentData: Omit<Student, 'id'>) {
+    await flushPendingSubjectsSave();
     if (isCloudMode) {
       const { addStudentFirestore } = await loadFirestoreDb();
       const created = await addStudentFirestore(studentData, databaseRef.current);
@@ -677,6 +824,31 @@ export default function App() {
     });
     setSelectedStudentId(res.student.id);
     setActiveTab('siswa');
+  }
+
+  async function handleCreateStudentReport(studentData: Omit<Student, 'id'>): Promise<Student> {
+    await flushPendingSubjectsSave();
+    if (isCloudMode) {
+      const { addStudentFirestore } = await loadFirestoreDb();
+      const created = await addStudentFirestore(studentData, databaseRef.current);
+      setSelectedStudentId(created.id);
+      return created;
+    }
+    const res = await addStudentApi(studentData);
+    setDatabase((prev) => {
+      const nextClasses = Array.from(
+        new Set(
+          [...(prev.school.classes ?? [prev.school.kelas]), res.student.kelas].filter(Boolean)
+        )
+      ).sort((a, b) => a.localeCompare(b));
+      return {
+        ...prev,
+        school: { ...prev.school, classes: nextClasses },
+        students: [...prev.students, res.student],
+      };
+    });
+    setSelectedStudentId(res.student.id);
+    return res.student;
   }
 
   async function handleDeleteStudent(studentId: string) {
@@ -749,15 +921,49 @@ export default function App() {
       delete debounceTimersRef.current.school_settings;
     }
     const normalizedName = getAppName(nextSchool.appName);
-    const cleanedSchool: SchoolConfig = { ...nextSchool, appName: normalizedName };
+    const cleanedSchool: SchoolConfig = {
+      ...nextSchool,
+      appName: normalizedName,
+      appLogoUrl: sanitizeAppLogoUrl(nextSchool.appLogoUrl),
+      appLogoPreset: sanitizeAppLogoPreset(nextSchool.appLogoPreset),
+      appLogoColor: sanitizeAppLogoColor(nextSchool.appLogoColor),
+    };
     setDatabase((prev) => ({ ...prev, school: cleanedSchool }));
-    cacheAppName(normalizedName);
+    cacheAppBrand({
+      appName: normalizedName,
+      appLogoUrl: cleanedSchool.appLogoUrl,
+      appLogoPreset: cleanedSchool.appLogoPreset,
+      appLogoColor: cleanedSchool.appLogoColor,
+    });
     if (isCloudMode) {
       const { saveSchoolConfigFirestore } = await loadFirestoreDb();
       await saveSchoolConfigFirestore(cleanedSchool, databaseRef.current.printOptions);
     } else {
       await saveSchoolConfigApi(cleanedSchool, databaseRef.current.printOptions);
     }
+  }
+
+  async function handleUploadBrandLogo(pngDataUrl: string): Promise<string> {
+    const res = isCloudMode
+      ? await runWithAdminServerAuth(() => uploadBrandLogoApi(pngDataUrl))
+      : await uploadBrandLogoApi(pngDataUrl);
+    await handleSaveSchoolNow({
+      ...databaseRef.current.school,
+      appLogoUrl: res.logoUrl,
+    });
+    return res.logoUrl;
+  }
+
+  async function handleClearUploadedLogo(): Promise<void> {
+    if (isCloudMode) {
+      await runWithAdminServerAuth(() => deleteBrandLogoApi()).catch(() => null);
+    } else {
+      await deleteBrandLogoApi().catch(() => null);
+    }
+    await handleSaveSchoolNow({
+      ...databaseRef.current.school,
+      appLogoUrl: '',
+    });
   }
 
   function openRenameAppModal() {
@@ -801,15 +1007,10 @@ export default function App() {
   }
 
   function handleUpdateSubjects(nextSubjects: Subject[]) {
+    pendingSubjectListRef.current = nextSubjects;
     setDatabase((prev) => ({ ...prev, subjects: nextSubjects }));
     scheduleDebouncedTask('subjects_list', async () => {
-      if (isCloudMode) {
-        const { saveSubjectsListFirestore } = await loadFirestoreDb();
-        await saveSubjectsListFirestore(nextSubjects, databaseRef.current);
-      } else {
-        const res = await saveSubjectsListApi(nextSubjects);
-        setDatabase((prev) => ({ ...prev, subjects: res.subjects }));
-      }
+      await flushPendingSubjectsSave();
     });
   }
 
@@ -1337,6 +1538,110 @@ export default function App() {
     }));
   }
 
+  async function handleSaveInputRaporAccount(payload: {
+    id?: string;
+    username: string;
+    email?: string;
+    fullName: string;
+    note?: string;
+    active: boolean;
+    newPassword?: string;
+  }): Promise<InputRaporAccount> {
+    if (isCloudMode) {
+      const [
+        { saveInputRaporAccountFirestore },
+        { hashPasswordClient, isValidCredentialUsername },
+      ] = await Promise.all([loadFirestoreDb(), loadPasswordHash()]);
+
+      const cleanUsername = payload.username.trim().toLowerCase();
+      if (!isValidCredentialUsername(cleanUsername)) {
+        throw new Error(
+          'Username minimal 3 karakter (huruf kecil, angka, titik, garis bawah, atau strip).'
+        );
+      }
+      if (payload.newPassword && payload.newPassword.length < 6) {
+        throw new Error('Password baru minimal 6 karakter.');
+      }
+
+      const passwordHash = payload.newPassword
+        ? await hashPasswordClient(payload.newPassword)
+        : undefined;
+
+      const saved = await saveInputRaporAccountFirestore(
+        {
+          ...payload,
+          username: cleanUsername,
+          passwordHash,
+        },
+        databaseRef.current
+      );
+
+      const hasToken = await ensureServerAdminToken(false).catch(() => false);
+      if (hasToken) {
+        await updateInputRaporAccountApi(saved.id, {
+          ...payload,
+          id: saved.id,
+          username: cleanUsername,
+        }).catch(() => null);
+      }
+      return saved;
+    }
+
+    const res = payload.id
+      ? await updateInputRaporAccountApi(payload.id, payload)
+      : await createInputRaporAccountApi(payload);
+    setDatabase((prev) => ({
+      ...prev,
+      inputRaporAccounts: res.inputRaporAccounts,
+    }));
+    return res.account;
+  }
+
+  async function handleDeleteInputRaporAccount(account: InputRaporAccount) {
+    if (isCloudMode) {
+      const { deleteInputRaporAccountFirestore } = await loadFirestoreDb();
+      await deleteInputRaporAccountFirestore(account);
+      const hasToken = await ensureServerAdminToken(false).catch(() => false);
+      if (hasToken) {
+        await deleteInputRaporAccountApi(account.id).catch(() => null);
+      }
+      return;
+    }
+    const res = await deleteInputRaporAccountApi(account.id);
+    setDatabase((prev) => ({
+      ...prev,
+      inputRaporAccounts: res.inputRaporAccounts,
+    }));
+  }
+
+  async function handleOperatorCreateStudentReport(
+    studentData: Omit<Student, 'id'>
+  ): Promise<Student> {
+    if (isCloudMode) {
+      const { addStudentFirestore } = await loadFirestoreDb();
+      return addStudentFirestore(studentData, databaseRef.current, { isLimitedOperator: true });
+    }
+    const res = await createInputRaporStudentApi(studentData);
+    setDatabase((prev) => ({
+      ...prev,
+      students: [...prev.students, res.student],
+    }));
+    return res.student;
+  }
+
+  async function handleOperatorSaveStudentNow(updated: Student): Promise<void> {
+    if (isCloudMode) {
+      const { updateStudentFirestore } = await loadFirestoreDb();
+      await updateStudentFirestore(updated, databaseRef.current, { isLimitedOperator: true });
+      return;
+    }
+    const res = await updateInputRaporStudentApi(updated);
+    setDatabase((prev) => ({
+      ...prev,
+      students: prev.students.map((s) => (s.id === updated.id ? res.student : s)),
+    }));
+  }
+
   async function handleSaveTeacherScore(studentId: string, subjectId: string, scores: number[]) {
     if (isCloudMode) {
       const { saveStudentSubjectScoreFirestore } = await loadFirestoreDb();
@@ -1610,6 +1915,31 @@ export default function App() {
     );
   }
 
+  // --- Limited Personal Portal View (Input Data Rapor Jadi Only) ---
+  if (authUser.role === 'input_rapor') {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+            <p className="text-sm text-slate-600">Memuat portal Input Data Rapor Jadi...</p>
+          </div>
+        }
+      >
+        <InputRaporPortalView
+          username={authUser.username}
+          email={authUser.email}
+          displayName={authUser.displayName}
+          school={database.school}
+          subjects={database.subjects}
+          students={database.students}
+          onCreateStudentReport={handleOperatorCreateStudentReport}
+          onSaveExistingStudent={handleOperatorSaveStudentNow}
+          onSignOut={handleSignOut}
+        />
+      </Suspense>
+    );
+  }
+
   // --- Teacher Portal View (Guru Mata Pelajaran) ---
   if (authUser.role !== 'admin') {
     return (
@@ -1662,21 +1992,25 @@ export default function App() {
 
   // --- Admin / Wali Kelas Full Workspace ---
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row print:block print:min-h-0 print:bg-white">
       <aside className="no-print lg:w-64 lg:shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-md bg-blue-800 text-white flex items-center justify-center shrink-0">
-              <FileSpreadsheet className="w-4 h-4" />
-            </div>
+            <AppBrandLogo
+              appName={appName}
+              logoUrl={database.school.appLogoUrl}
+              logoPreset={database.school.appLogoPreset}
+              logoColor={database.school.appLogoColor}
+              size="sm"
+            />
             <span className="font-display font-bold text-base tracking-tight text-slate-900 truncate">
               {appName}
             </span>
             <button
               type="button"
               onClick={openRenameAppModal}
-              title="Ubah Nama Aplikasi"
-              aria-label="Ubah Nama Aplikasi"
+              title="Ubah Nama & Logo Aplikasi"
+              aria-label="Ubah Nama & Logo Aplikasi"
               className="p-1 text-slate-400 hover:text-blue-800 hover:bg-blue-50 rounded transition-colors shrink-0"
             >
               <Pencil className="w-3.5 h-3.5" />
@@ -1744,7 +2078,7 @@ export default function App() {
         </div>
       </aside>
 
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col print:block">
         <header className="no-print bg-white border-b border-slate-200 px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="min-w-0">
             <h1 className="font-display text-lg font-semibold text-slate-900 truncate">
@@ -1859,6 +2193,53 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'input_rapor' && (
+              <FinalReportInputView
+                students={database.students}
+                subjects={database.subjects}
+                school={database.school}
+                selectedClass={selectedClass}
+                availableClasses={availableClasses}
+                waliKelasAccounts={database.waliKelasAccounts ?? []}
+                onSelectClass={setSelectedClass}
+                onCreateStudentReport={handleCreateStudentReport}
+                onSaveExistingStudent={handleSaveStudentNow}
+                onUpdateSubjects={handleUpdateSubjects}
+                onPrintFinalReport={(id) => {
+                  setSelectedStudentId(id);
+                  handleUpdatePrintOptions({
+                    ...database.printOptions,
+                    reportFormat: 'rapor_akhir',
+                  });
+                  setActiveTab('cetak');
+                }}
+              />
+            )}
+
+            {activeTab === 'rapor' && (
+              <FinalReportEditorView
+                students={database.students}
+                selectedStudent={selectedStudent}
+                subjects={database.subjects}
+                school={database.school}
+                selectedClass={selectedClass}
+                availableClasses={availableClasses}
+                waliKelasAccounts={database.waliKelasAccounts ?? []}
+                onSelectClass={setSelectedClass}
+                onSelectStudent={setSelectedStudentId}
+                onUpdateStudent={handleUpdateStudent}
+                onSaveStudentNow={handleSaveStudentNow}
+                onPrintFinalReport={(id) => {
+                  setSelectedStudentId(id);
+                  handleUpdatePrintOptions({
+                    ...database.printOptions,
+                    reportFormat: 'rapor_akhir',
+                  });
+                  setActiveTab('cetak');
+                }}
+              />
+            )}
+
             {activeTab === 'gabung' && (
               <SubjectMergeView
                 students={database.students}
@@ -1900,6 +2281,18 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'akun_input_rapor' && (
+              <InputRaporAccountsView
+                appName={appName}
+                accounts={database.inputRaporAccounts ?? []}
+                subjects={database.subjects}
+                waliAccounts={database.waliKelasAccounts ?? []}
+                isCloudMode={isCloudMode}
+                onSaveAccount={handleSaveInputRaporAccount}
+                onDeleteAccount={handleDeleteInputRaporAccount}
+              />
+            )}
+
             {activeTab === 'cetak' && (
               <PrintPreviewView
                 students={database.students}
@@ -1913,6 +2306,17 @@ export default function App() {
                 onSelectClass={setSelectedClass}
                 onSelectStudent={setSelectedStudentId}
                 onUpdatePrintOptions={handleUpdatePrintOptions}
+              />
+            )}
+
+            {activeTab === 'profil' && (
+              <AppProfileView
+                school={database.school}
+                authUser={authUser}
+                onSaveSchoolNow={handleSaveSchoolNow}
+                onUploadLogo={handleUploadBrandLogo}
+                onClearUploadedLogo={handleClearUploadedLogo}
+                onOpenSettings={() => setActiveTab('pengaturan')}
               />
             )}
 
@@ -1952,7 +2356,18 @@ export default function App() {
                   Ubah Nama Aplikasi
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Mengganti nama utama (bawaan {DEFAULT_APP_NAME}) di seluruh tampilan dan portal.
+                  Untuk mengubah logo atau ikon aplikasi, buka menu{' '}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenameModalOpen(false);
+                      setActiveTab('profil');
+                    }}
+                    className="font-medium text-blue-800 hover:underline"
+                  >
+                    Profil Aplikasi
+                  </button>
+                  .
                 </p>
               </div>
               <button

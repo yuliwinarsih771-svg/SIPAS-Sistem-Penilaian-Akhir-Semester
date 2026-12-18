@@ -1,5 +1,24 @@
+export type AppLogoPreset =
+  | 'spreadsheet'
+  | 'graduation'
+  | 'book'
+  | 'award'
+  | 'school'
+  | 'shield';
+
+export type AppLogoColor =
+  | 'blue'
+  | 'emerald'
+  | 'indigo'
+  | 'rose'
+  | 'slate'
+  | 'amber';
+
 export interface SchoolConfig {
   appName?: string;
+  appLogoUrl?: string;
+  appLogoPreset?: AppLogoPreset;
+  appLogoColor?: AppLogoColor;
   namaSekolah: string;
   alamatSekolah: string;
   kelas: string;
@@ -33,6 +52,11 @@ export interface Attendance {
   tanpaKeterangan: number;
 }
 
+export interface EkstrakurikulerItem {
+  name: string;
+  description: string;
+}
+
 export interface Student {
   id: string;
   name: string;
@@ -45,16 +69,25 @@ export interface Student {
   semester?: string;
   tahunPelajaran?: string;
   scores: Record<string, number[]>;
+  finalScores?: Record<string, number>;
+  competencyNotes?: Record<string, string>;
   enrolledSubjectIds: string[];
   attendance: Attendance;
   catatan: string;
+  kokurikuler?: string;
+  ekstrakurikuler?: EkstrakurikulerItem[];
+  tanggapanOrangTua?: string;
 }
+
+export type ReportFormat = 'sumatif' | 'rapor_akhir';
 
 export interface PrintOptions {
   showOverallAverageRow: boolean;
   showQrSignatures: boolean;
   showParentSignLine: boolean;
   paperSize: 'A4' | 'F4';
+  reportFormat?: ReportFormat;
+  fontSize?: number;
 }
 
 export interface SasDatabase {
@@ -63,6 +96,7 @@ export interface SasDatabase {
   students: Student[];
   printOptions: PrintOptions;
   waliKelasAccounts?: WaliKelasAccount[];
+  inputRaporAccounts?: InputRaporAccount[];
 }
 
 export type ActiveTab =
@@ -70,13 +104,17 @@ export type ActiveTab =
   | 'rekap'
   | 'import'
   | 'siswa'
+  | 'input_rapor'
+  | 'rapor'
   | 'gabung'
   | 'guru'
   | 'walikelas'
+  | 'akun_input_rapor'
   | 'cetak'
+  | 'profil'
   | 'pengaturan';
 
-export type UserRole = 'admin' | 'teacher' | 'walikelas';
+export type UserRole = 'admin' | 'teacher' | 'walikelas' | 'input_rapor';
 
 export interface AuthUser {
   role: UserRole;
@@ -96,6 +134,16 @@ export interface WaliKelasAccount {
   waliEmail?: string;
   fullName: string;
   nip: string;
+  hasPassword: boolean;
+}
+
+export interface InputRaporAccount {
+  id: string;
+  username: string;
+  email?: string;
+  fullName: string;
+  note?: string;
+  active: boolean;
   hasPassword: boolean;
 }
 

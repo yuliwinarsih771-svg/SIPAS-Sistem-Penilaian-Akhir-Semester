@@ -29,6 +29,7 @@ import {
   suggestWaliKelasNote,
 } from '../utils/calculations';
 import { getAppName } from '../constants/defaultData';
+import { AppBrandLogo } from './AppBrandLogo';
 import { ClassLedgerView } from './ClassLedgerView';
 import { PrintPreviewView } from './PrintPreviewView';
 
@@ -262,14 +263,18 @@ export function WaliKelasPortalView({
       : 'Belum ada kelas asuhan';
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row print:block print:min-h-0 print:bg-white">
       {/* Sidebar */}
       <aside className="no-print lg:w-64 lg:shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-md bg-blue-800 text-white flex items-center justify-center shrink-0">
-              <FileSpreadsheet className="w-4 h-4" />
-            </div>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AppBrandLogo
+              appName={getAppName(school.appName)}
+              logoUrl={school.appLogoUrl}
+              logoPreset={school.appLogoPreset}
+              logoColor={school.appLogoColor}
+              size="sm"
+            />
             <div className="min-w-0">
               <span className="font-display font-bold text-base tracking-tight text-slate-900 block leading-tight truncate">
                 {getAppName(school.appName)}
@@ -356,7 +361,7 @@ export function WaliKelasPortalView({
       </aside>
 
       {/* Main Content */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col print:block">
         <header className="no-print bg-white border-b border-slate-200 px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="min-w-0">
             <h1 className="font-display text-lg font-semibold text-slate-900 truncate">

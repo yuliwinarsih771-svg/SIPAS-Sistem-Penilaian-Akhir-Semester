@@ -28,6 +28,7 @@ function resolveStoreDir(): string {
 
 const STORE_DIR = resolveStoreDir();
 const STORE_PATH = path.join(STORE_DIR, 'sas-store.json');
+const LOGO_FILE_PATH = path.join(STORE_DIR, 'brand-logo.png');
 
 // Session signing key: process.env.SESSION_SECRET with in-memory randomBytes(32) fallback
 const SESSION_SECRET: Buffer = process.env.SESSION_SECRET
@@ -102,6 +103,9 @@ async function verifyFirebaseIdToken(idToken: string) {
 // --- Data Interfaces ---
 interface SchoolConfig {
   appName?: string;
+  appLogoUrl?: string;
+  appLogoPreset?: 'spreadsheet' | 'graduation' | 'book' | 'award' | 'school' | 'shield';
+  appLogoColor?: 'blue' | 'emerald' | 'indigo' | 'rose' | 'slate' | 'amber';
   namaSekolah: string;
   alamatSekolah: string;
   kelas: string;
@@ -122,6 +126,7 @@ interface PrintOptions {
   showQrSignatures: boolean;
   showParentSignLine: boolean;
   paperSize: 'A4' | 'F4';
+  reportFormat?: 'sumatif' | 'rapor_akhir';
 }
 
 interface SubjectRecord {
@@ -149,12 +154,17 @@ interface StudentRecord {
   tahunPelajaran?: string;
   enrolledSubjectIds: string[];
   scores: Record<string, number[]>;
+  finalScores?: Record<string, number>;
+  competencyNotes?: Record<string, string>;
   attendance: {
     sakit: number;
     izin: number;
     tanpaKeterangan: number;
   };
   catatan: string;
+  kokurikuler?: string;
+  ekstrakurikuler?: Array<{ name: string; description: string }>;
+  tanggapanOrangTua?: string;
 }
 
 interface AdminCredential {
@@ -171,6 +181,16 @@ interface WaliKelasAccountRecord {
   passwordHash: string;
   fullName: string;
   nip: string;
+}
+
+interface InputRaporAccountRecord {
+  id: string;
+  username: string;
+  email?: string;
+  passwordHash: string;
+  fullName: string;
+  note?: string;
+  active: boolean;
 }
 
 interface GoogleSheetConfigRecord {
@@ -199,6 +219,11 @@ interface PendingWaliNoteSync {
   updatedAt: string;
 }
 
+interface PendingInputRaporStudentSync {
+  student: StudentRecord;
+  updatedAt: string;
+}
+
 interface StoreData {
   adminAccount: AdminCredential | null;
   school: SchoolConfig;
@@ -206,13 +231,15 @@ interface StoreData {
   subjects: SubjectRecord[];
   students: StudentRecord[];
   waliKelasAccounts?: WaliKelasAccountRecord[];
+  inputRaporAccounts?: InputRaporAccountRecord[];
   googleSheetConfig?: GoogleSheetConfigRecord | null;
   pendingTeacherScores?: PendingTeacherScoreSync[];
   pendingWaliNotes?: PendingWaliNoteSync[];
+  pendingInputRaporStudents?: PendingInputRaporStudentSync[];
 }
 
 interface AuthSessionPayload {
-  role: 'admin' | 'teacher' | 'walikelas';
+  role: 'admin' | 'teacher' | 'walikelas' | 'input_rapor';
   username: string;
   displayName: string;
   subjectIds: string[];
@@ -347,6 +374,42 @@ async function fetchTeacherCredentialFromFirestore(username: string): Promise<{
   }
 }
 
+async function fetchInputRaporCredentialFromFirestore(username: string): Promise<{
+  username: string;
+  passwordHash: string;
+  displayName: string;
+  active: boolean;
+} | null> {
+  if (!firebaseProjectId || !/^[a-z0-9._-]{3,40}$/.test(username)) {
+    return null;
+  }
+  const dbId = firestoreDatabaseId || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodeURIComponent(dbId)}/documents/inputRaporCredentials/${encodeURIComponent(username)}`;
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    const docJson = (await resp.json()) as {
+      fields?: {
+        username?: { stringValue?: string };
+        passwordHash?: { stringValue?: string };
+        displayName?: { stringValue?: string };
+        active?: { booleanValue?: boolean };
+      };
+    };
+    const fields = docJson?.fields;
+    const passwordHash = fields?.passwordHash?.stringValue?.trim() ?? '';
+    if (!passwordHash) return null;
+    return {
+      username: fields?.username?.stringValue?.trim().toLowerCase() || username,
+      passwordHash,
+      displayName: fields?.displayName?.stringValue?.trim() || username,
+      active: fields?.active?.booleanValue !== false,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function constantTimeStringEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8');
   const bufB = Buffer.from(b, 'utf8');
@@ -392,7 +455,12 @@ function verifyToken(token: string): AuthSessionPayload | null {
     if (!parsed || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) {
       return null;
     }
-    if (parsed.role !== 'admin' && parsed.role !== 'teacher' && parsed.role !== 'walikelas') {
+    if (
+      parsed.role !== 'admin' &&
+      parsed.role !== 'teacher' &&
+      parsed.role !== 'walikelas' &&
+      parsed.role !== 'input_rapor'
+    ) {
       return null;
     }
     return parsed;
@@ -428,6 +496,9 @@ function createInitialStore(): StoreData {
     adminAccount: null,
     school: {
       appName: 'RaporSAS',
+      appLogoUrl: '',
+      appLogoPreset: 'spreadsheet',
+      appLogoColor: 'blue',
       namaSekolah: 'SMA NEGERI 2 PASURUAN',
       alamatSekolah: 'JL. PANGLIMA SUDIRMAN 163',
       kelas: 'X-7',
@@ -679,6 +750,41 @@ function sanitizeScores(scores: unknown): number[] {
     .slice(0, 20);
 }
 
+function sanitizeFinalScores(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== 'object') return {};
+  const result: Record<string, number> = {};
+  for (const [subId, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof val === 'number' && !Number.isNaN(val) && Number.isFinite(val)) {
+      result[subId] = Number(Math.max(0, Math.min(100, val)).toFixed(2));
+    }
+  }
+  return result;
+}
+
+function sanitizeCompetencyNotes(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object') return {};
+  const result: Record<string, string> = {};
+  for (const [subId, val] of Object.entries(raw as Record<string, unknown>)) {
+    const cleaned = sanitizeStr(val, 1000, '');
+    if (cleaned) {
+      result[subId] = cleaned;
+    }
+  }
+  return result;
+}
+
+function sanitizeEkstrakurikuler(raw: unknown): Array<{ name: string; description: string }> {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      name: sanitizeStr(item.name, 120, ''),
+      description: sanitizeStr(item.description, 300, ''),
+    }))
+    .filter((item) => Boolean(item.name || item.description))
+    .slice(0, 10);
+}
+
 function safeDecodeParam(raw: unknown): string {
   const s = String(raw || '');
   try {
@@ -757,6 +863,24 @@ function getClientWaliKelasList(store: StoreData) {
   });
 }
 
+function toClientInputRaporAccount(acc: InputRaporAccountRecord) {
+  return {
+    id: acc.id,
+    username: acc.username,
+    email: acc.email ?? '',
+    fullName: acc.fullName,
+    note: acc.note ?? '',
+    active: acc.active !== false,
+    hasPassword: Boolean(acc.passwordHash),
+  };
+}
+
+function getClientInputRaporList(store: StoreData) {
+  return (store.inputRaporAccounts ?? [])
+    .map(toClientInputRaporAccount)
+    .sort((a, b) => a.fullName.localeCompare(b.fullName));
+}
+
 // --- Auth Middlewares ---
 async function requireAuth(
   req: AuthenticatedRequest,
@@ -822,6 +946,18 @@ async function requireAuth(
           ? payload.managedClasses
           : [];
       }
+    } else if (payload.role === 'input_rapor') {
+      const store = readStore();
+      const matched = (store.inputRaporAccounts ?? []).find(
+        (acc) => acc.username.toLowerCase() === payload.username.toLowerCase()
+      );
+      if (matched) {
+        if (matched.active === false) {
+          res.status(401).json({ error: 'Akun Input Rapor ini telah dinonaktifkan oleh Admin.' });
+          return;
+        }
+        payload.displayName = matched.fullName || payload.displayName;
+      }
     }
 
     req.authUser = payload;
@@ -847,6 +983,59 @@ export function createApiApp(): Express {
     res.json({ ok: true, firebaseConfigured: Boolean(firebaseProjectId) });
   });
 
+  function sanitizeLogoPreset(val: unknown): SchoolConfig['appLogoPreset'] {
+    if (
+      val === 'spreadsheet' ||
+      val === 'graduation' ||
+      val === 'book' ||
+      val === 'award' ||
+      val === 'school' ||
+      val === 'shield'
+    ) {
+      return val;
+    }
+    return 'spreadsheet';
+  }
+
+  function sanitizeLogoColor(val: unknown): SchoolConfig['appLogoColor'] {
+    if (
+      val === 'blue' ||
+      val === 'emerald' ||
+      val === 'indigo' ||
+      val === 'rose' ||
+      val === 'slate' ||
+      val === 'amber'
+    ) {
+      return val;
+    }
+    return 'blue';
+  }
+
+  function sanitizeLogoUrl(val: unknown): string {
+    if (typeof val !== 'string') return '';
+    const t = val.trim().slice(0, 300);
+    if (!t) return '';
+    if (/^https:\/\/.+/i.test(t) || /^\/api\/brand\/logo(\?v=[0-9]+)?$/.test(t)) {
+      return t;
+    }
+    return '';
+  }
+
+  app.get('/api/brand/logo', (_req: Request, res: Response) => {
+    try {
+      if (!fs.existsSync(LOGO_FILE_PATH)) {
+        res.status(404).end();
+        return;
+      }
+      const buf = fs.readFileSync(LOGO_FILE_PATH);
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.send(buf);
+    } catch {
+      res.status(404).end();
+    }
+  });
+
   // --- Auth Endpoints ---
   app.get('/api/auth/status', (_req: Request, res: Response) => {
     const store = readStore();
@@ -856,6 +1045,9 @@ export function createApiApp(): Express {
       envPasscodeActive,
       googleLoginAvailable: Boolean(firebaseProjectId),
       appName: sanitizeStr(store.school.appName, 60, 'RaporSAS'),
+      appLogoUrl: sanitizeLogoUrl(store.school.appLogoUrl),
+      appLogoPreset: sanitizeLogoPreset(store.school.appLogoPreset),
+      appLogoColor: sanitizeLogoColor(store.school.appLogoColor),
     });
   });
 
@@ -884,9 +1076,10 @@ export function createApiApp(): Express {
 
     if (
       store.subjects.some((s) => s.teacherUsername.toLowerCase() === username) ||
-      (store.waliKelasAccounts ?? []).some((w) => w.username.toLowerCase() === username)
+      (store.waliKelasAccounts ?? []).some((w) => w.username.toLowerCase() === username) ||
+      (store.inputRaporAccounts ?? []).some((a) => a.username.toLowerCase() === username)
     ) {
-      res.status(409).json({ error: 'Username sudah dipakai oleh akun guru mapel atau wali kelas.' });
+      res.status(409).json({ error: 'Username sudah dipakai oleh akun lain.' });
       return;
     }
 
@@ -993,7 +1186,25 @@ export function createApiApp(): Express {
         }
       }
 
-      // Cross-device fallback: verify Guru Mapel or Wali Kelas against hashed credential in Cloud Firestore
+      const matchedInputAcc = (store.inputRaporAccounts ?? []).find(
+        (acc) => acc.username.toLowerCase() === rawUsername && Boolean(acc.passwordHash)
+      );
+      if (matchedInputAcc && verifyPassword(password, matchedInputAcc.passwordHash)) {
+        if (matchedInputAcc.active === false) {
+          res.status(403).json({ error: 'Akun Input Rapor ini sedang dinonaktifkan oleh Admin.' });
+          return;
+        }
+        const userSession = {
+          role: 'input_rapor' as const,
+          username: matchedInputAcc.username,
+          displayName: matchedInputAcc.fullName || matchedInputAcc.username,
+          subjectIds: [] as string[],
+        };
+        res.json({ token: signToken(userSession), user: userSession });
+        return;
+      }
+
+      // Cross-device fallback: verify Guru Mapel, Wali Kelas, or Input Rapor against hashed credential in Cloud Firestore
       const cloudTeacherCred = await fetchTeacherCredentialFromFirestore(rawUsername);
       if (cloudTeacherCred && verifyPassword(password, cloudTeacherCred.passwordHash)) {
         const subjectIdSet = new Set(cloudTeacherCred.subjectIds);
@@ -1036,8 +1247,24 @@ export function createApiApp(): Express {
         return;
       }
 
+      const cloudInputCred = await fetchInputRaporCredentialFromFirestore(rawUsername);
+      if (cloudInputCred && verifyPassword(password, cloudInputCred.passwordHash)) {
+        if (!cloudInputCred.active) {
+          res.status(403).json({ error: 'Akun Input Rapor ini sedang dinonaktifkan oleh Admin.' });
+          return;
+        }
+        const userSession = {
+          role: 'input_rapor' as const,
+          username: cloudInputCred.username,
+          displayName: cloudInputCred.displayName,
+          subjectIds: [] as string[],
+        };
+        res.json({ token: signToken(userSession), user: userSession });
+        return;
+      }
+
       res.status(401).json({
-        error: 'Username atau password salah, atau akun guru / wali kelas belum diaktifkan.',
+        error: 'Username atau password salah, atau akun belum diaktifkan.',
       });
     } catch (err) {
       next(err);
@@ -1302,6 +1529,230 @@ export function createApiApp(): Express {
     }
   );
 
+  // --- Personal Input Data Rapor Jadi Operator Endpoints ---
+  app.get(
+    '/api/input-rapor/workspace',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const authUser = req.authUser!;
+      if (authUser.role !== 'input_rapor' && authUser.role !== 'admin') {
+        res.status(403).json({ error: 'Akses ditolak. Khusus akun Input Data Rapor Jadi.' });
+        return;
+      }
+      const store = readStore();
+      res.json({
+        school: store.school,
+        subjects: store.subjects.map(toClientSubject),
+        students: store.students,
+      });
+    }
+  );
+
+  app.post(
+    '/api/input-rapor/students',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const authUser = req.authUser!;
+      if (authUser.role !== 'input_rapor' && authUser.role !== 'admin') {
+        res.status(403).json({ error: 'Akses ditolak. Khusus akun Input Data Rapor Jadi.' });
+        return;
+      }
+      const store = readStore();
+      const body = req.body ?? {};
+      const id = `stu_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const nextScores: Record<string, number[]> = {};
+      if (body.scores && typeof body.scores === 'object') {
+        for (const [subId, arr] of Object.entries(body.scores)) {
+          nextScores[subId] = sanitizeScores(arr);
+        }
+      }
+      const nextFinalScores = sanitizeFinalScores(body.finalScores);
+      const nextCompetencyNotes = sanitizeCompetencyNotes(body.competencyNotes);
+      const nextKokurikuler = sanitizeStr(body.kokurikuler, 1500, '');
+      const nextEkstrakurikuler = sanitizeEkstrakurikuler(body.ekstrakurikuler);
+      const nextTanggapan = sanitizeStr(body.tanggapanOrangTua, 500, '');
+
+      const newStudent: StudentRecord = {
+        id,
+        name: sanitizeStr(body.name, 120, 'SISWA').toUpperCase(),
+        nis: sanitizeStr(body.nis, 30, '-'),
+        nisn: sanitizeStr(body.nisn, 30, ''),
+        kelas: sanitizeStr(body.kelas, 30, store.school.kelas),
+        ...(sanitizeStr(body.namaSekolah, 120, '')
+          ? { namaSekolah: sanitizeStr(body.namaSekolah, 120, '').toUpperCase() }
+          : {}),
+        ...(sanitizeStr(body.alamatSekolah, 200, '')
+          ? { alamatSekolah: sanitizeStr(body.alamatSekolah, 200, '').toUpperCase() }
+          : {}),
+        ...(sanitizeStr(body.fase, 10, '') ? { fase: sanitizeStr(body.fase, 10, '') } : {}),
+        ...(sanitizeStr(body.semester, 10, '')
+          ? { semester: sanitizeStr(body.semester, 10, '') }
+          : {}),
+        ...(sanitizeStr(body.tahunPelajaran, 20, '')
+          ? { tahunPelajaran: sanitizeStr(body.tahunPelajaran, 20, '') }
+          : {}),
+        enrolledSubjectIds: Array.isArray(body.enrolledSubjectIds)
+          ? body.enrolledSubjectIds.map(String).slice(0, 40)
+          : store.subjects.map((s) => s.id),
+        scores: nextScores,
+        ...(nextFinalScores && Object.keys(nextFinalScores).length > 0
+          ? { finalScores: nextFinalScores }
+          : {}),
+        ...(nextCompetencyNotes && Object.keys(nextCompetencyNotes).length > 0
+          ? { competencyNotes: nextCompetencyNotes }
+          : {}),
+        attendance: {
+          sakit: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.sakit) || 0))),
+          izin: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.izin) || 0))),
+          tanpaKeterangan: Math.max(
+            0,
+            Math.min(365, Math.floor(Number(body.attendance?.tanpaKeterangan) || 0))
+          ),
+        },
+        catatan: sanitizeStr(
+          body.catatan,
+          500,
+          'Tetap semangat dalam belajar dan terus tingkatkan prestasimu!'
+        ),
+        ...(nextKokurikuler ? { kokurikuler: nextKokurikuler } : {}),
+        ...(nextEkstrakurikuler && nextEkstrakurikuler.length > 0
+          ? { ekstrakurikuler: nextEkstrakurikuler }
+          : {}),
+        ...(nextTanggapan ? { tanggapanOrangTua: nextTanggapan } : {}),
+      };
+
+      store.students.push(newStudent);
+      const clsSet = new Set<string>(store.school.classes ?? [store.school.kelas]);
+      if (newStudent.kelas) clsSet.add(newStudent.kelas);
+      store.school.classes = Array.from(clsSet).sort((a, b) => a.localeCompare(b));
+
+      const pending = Array.isArray(store.pendingInputRaporStudents)
+        ? store.pendingInputRaporStudents.filter((p) => p.student.id !== newStudent.id)
+        : [];
+      pending.push({ student: newStudent, updatedAt: new Date().toISOString() });
+      store.pendingInputRaporStudents = pending;
+
+      writeStore(store);
+      res.json({ student: newStudent });
+    }
+  );
+
+  app.put(
+    '/api/input-rapor/students/:studentId',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const authUser = req.authUser!;
+      if (authUser.role !== 'input_rapor' && authUser.role !== 'admin') {
+        res.status(403).json({ error: 'Akses ditolak. Khusus akun Input Data Rapor Jadi.' });
+        return;
+      }
+      const studentId = String(req.params.studentId);
+      const store = readStore();
+      const idx = store.students.findIndex((s) => s.id === studentId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Siswa tidak ditemukan.' });
+        return;
+      }
+
+      const body = req.body ?? {};
+      const existing = store.students[idx];
+      const nextScores: Record<string, number[]> = { ...existing.scores };
+      if (body.scores && typeof body.scores === 'object') {
+        for (const [subId, arr] of Object.entries(body.scores)) {
+          nextScores[subId] = sanitizeScores(arr);
+        }
+      }
+      const nextKelas = sanitizeStr(body.kelas, 30, existing.kelas);
+      const nextSchoolName =
+        body.namaSekolah !== undefined
+          ? sanitizeStr(body.namaSekolah, 120, '')
+          : existing.namaSekolah;
+      const nextAddress =
+        body.alamatSekolah !== undefined
+          ? sanitizeStr(body.alamatSekolah, 200, '')
+          : existing.alamatSekolah;
+      const nextFase =
+        body.fase !== undefined ? sanitizeStr(body.fase, 10, '') : existing.fase;
+      const nextSemester =
+        body.semester !== undefined ? sanitizeStr(body.semester, 10, '') : existing.semester;
+      const nextTahun =
+        body.tahunPelajaran !== undefined
+          ? sanitizeStr(body.tahunPelajaran, 20, '')
+          : existing.tahunPelajaran;
+      const nextFinalScores =
+        body.finalScores !== undefined ? sanitizeFinalScores(body.finalScores) : existing.finalScores;
+      const nextCompetencyNotes =
+        body.competencyNotes !== undefined
+          ? sanitizeCompetencyNotes(body.competencyNotes)
+          : existing.competencyNotes;
+      const nextKokurikuler =
+        body.kokurikuler !== undefined
+          ? sanitizeStr(body.kokurikuler, 1500, '')
+          : existing.kokurikuler;
+      const nextEkstrakurikuler =
+        body.ekstrakurikuler !== undefined
+          ? sanitizeEkstrakurikuler(body.ekstrakurikuler)
+          : existing.ekstrakurikuler;
+      const nextTanggapan =
+        body.tanggapanOrangTua !== undefined
+          ? sanitizeStr(body.tanggapanOrangTua, 500, '')
+          : existing.tanggapanOrangTua;
+
+      const updatedStudent: StudentRecord = {
+        ...existing,
+        name: sanitizeStr(body.name, 120, existing.name).toUpperCase(),
+        nis: sanitizeStr(body.nis, 30, existing.nis),
+        nisn: sanitizeStr(body.nisn, 30, ''),
+        kelas: nextKelas,
+        ...(nextSchoolName ? { namaSekolah: nextSchoolName.toUpperCase() } : {}),
+        ...(nextAddress ? { alamatSekolah: nextAddress.toUpperCase() } : {}),
+        ...(nextFase ? { fase: nextFase } : {}),
+        ...(nextSemester ? { semester: nextSemester } : {}),
+        ...(nextTahun ? { tahunPelajaran: nextTahun } : {}),
+        enrolledSubjectIds: Array.isArray(body.enrolledSubjectIds)
+          ? body.enrolledSubjectIds.map(String).slice(0, 40)
+          : existing.enrolledSubjectIds,
+        scores: nextScores,
+        ...(nextFinalScores && Object.keys(nextFinalScores).length > 0
+          ? { finalScores: nextFinalScores }
+          : { finalScores: undefined }),
+        ...(nextCompetencyNotes && Object.keys(nextCompetencyNotes).length > 0
+          ? { competencyNotes: nextCompetencyNotes }
+          : { competencyNotes: undefined }),
+        attendance: {
+          sakit: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.sakit) || 0))),
+          izin: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.izin) || 0))),
+          tanpaKeterangan: Math.max(
+            0,
+            Math.min(365, Math.floor(Number(body.attendance?.tanpaKeterangan) || 0))
+          ),
+        },
+        catatan: sanitizeStr(body.catatan, 500, ''),
+        ...(nextKokurikuler ? { kokurikuler: nextKokurikuler } : { kokurikuler: undefined }),
+        ...(nextEkstrakurikuler && nextEkstrakurikuler.length > 0
+          ? { ekstrakurikuler: nextEkstrakurikuler }
+          : { ekstrakurikuler: undefined }),
+        ...(nextTanggapan ? { tanggapanOrangTua: nextTanggapan } : { tanggapanOrangTua: undefined }),
+      };
+
+      store.students[idx] = updatedStudent;
+      if (nextKelas) {
+        const clsSet = new Set<string>(store.school.classes ?? [store.school.kelas]);
+        clsSet.add(nextKelas);
+        store.school.classes = Array.from(clsSet).sort((a, b) => a.localeCompare(b));
+      }
+
+      const pending = Array.isArray(store.pendingInputRaporStudents)
+        ? store.pendingInputRaporStudents.filter((p) => p.student.id !== updatedStudent.id)
+        : [];
+      pending.push({ student: updatedStudent, updatedAt: new Date().toISOString() });
+      store.pendingInputRaporStudents = pending;
+
+      writeStore(store);
+      res.json({ student: updatedStudent });
+    }
+  );
+
   // --- Admin Endpoints ---
   app.get(
     '/api/admin/bootstrap',
@@ -1315,7 +1766,60 @@ export function createApiApp(): Express {
         subjects: store.subjects.map(toClientSubject),
         students: store.students,
         waliKelasAccounts: getClientWaliKelasList(store),
+        inputRaporAccounts: getClientInputRaporList(store),
       });
+    }
+  );
+
+  app.post(
+    '/api/admin/logo',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const dataUrl = typeof req.body?.pngDataUrl === 'string' ? req.body.pngDataUrl.trim() : '';
+      const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+      if (!match) {
+        res.status(400).json({ error: 'Format gambar logo tidak valid (harus PNG).' });
+        return;
+      }
+      const buf = Buffer.from(match[1], 'base64');
+      // Verify PNG magic signature and cap size at 512 KB
+      const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      if (buf.length < 24 || buf.length > 512 * 1024 || !buf.subarray(0, 8).equals(pngMagic)) {
+        res.status(400).json({ error: 'File logo PNG tidak valid atau terlalu besar (maks 512 KB).' });
+        return;
+      }
+      fs.writeFileSync(LOGO_FILE_PATH, buf);
+      const logoUrl = `/api/brand/logo?v=${Date.now()}`;
+      const store = readStore();
+      store.school = {
+        ...store.school,
+        appLogoUrl: logoUrl,
+      };
+      writeStore(store);
+      res.json({ logoUrl });
+    }
+  );
+
+  app.delete(
+    '/api/admin/logo',
+    requireAuth,
+    requireAdmin,
+    (_req: AuthenticatedRequest, res: Response) => {
+      try {
+        if (fs.existsSync(LOGO_FILE_PATH)) {
+          fs.unlinkSync(LOGO_FILE_PATH);
+        }
+      } catch {
+        // Ignore cleanup failure
+      }
+      const store = readStore();
+      store.school = {
+        ...store.school,
+        appLogoUrl: '',
+      };
+      writeStore(store);
+      res.json({ ok: true });
     }
   );
 
@@ -1331,6 +1835,18 @@ export function createApiApp(): Express {
       if (s && typeof s === 'object') {
         store.school = {
           appName: sanitizeStr(s.appName, 60, store.school.appName || 'RaporSAS'),
+          appLogoUrl:
+            s.appLogoUrl !== undefined
+              ? sanitizeLogoUrl(s.appLogoUrl)
+              : sanitizeLogoUrl(store.school.appLogoUrl),
+          appLogoPreset:
+            s.appLogoPreset !== undefined
+              ? sanitizeLogoPreset(s.appLogoPreset)
+              : sanitizeLogoPreset(store.school.appLogoPreset),
+          appLogoColor:
+            s.appLogoColor !== undefined
+              ? sanitizeLogoColor(s.appLogoColor)
+              : sanitizeLogoColor(store.school.appLogoColor),
           namaSekolah: sanitizeStr(s.namaSekolah, 120, store.school.namaSekolah),
           alamatSekolah: sanitizeStr(s.alamatSekolah, 200, store.school.alamatSekolah),
           kelas: sanitizeStr(s.kelas, 30, store.school.kelas),
@@ -1361,6 +1877,7 @@ export function createApiApp(): Express {
           showQrSignatures: Boolean(p.showQrSignatures),
           showParentSignLine: Boolean(p.showParentSignLine),
           paperSize: p.paperSize === 'F4' ? 'F4' : 'A4',
+          reportFormat: p.reportFormat === 'rapor_akhir' ? 'rapor_akhir' : 'sumatif',
         };
       }
 
@@ -1376,7 +1893,19 @@ export function createApiApp(): Express {
     (req: AuthenticatedRequest, res: Response) => {
       const store = readStore();
       const body = req.body ?? {};
-      const id = `stu_${Date.now()}`;
+      const id = `stu_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const nextScores: Record<string, number[]> = {};
+      if (body.scores && typeof body.scores === 'object') {
+        for (const [subId, arr] of Object.entries(body.scores)) {
+          nextScores[subId] = sanitizeScores(arr);
+        }
+      }
+      const nextFinalScores = sanitizeFinalScores(body.finalScores);
+      const nextCompetencyNotes = sanitizeCompetencyNotes(body.competencyNotes);
+      const nextKokurikuler = sanitizeStr(body.kokurikuler, 1500, '');
+      const nextEkstrakurikuler = sanitizeEkstrakurikuler(body.ekstrakurikuler);
+      const nextTanggapan = sanitizeStr(body.tanggapanOrangTua, 500, '');
+
       const newStudent: StudentRecord = {
         id,
         name: sanitizeStr(body.name, 120, 'SISWA').toUpperCase(),
@@ -1384,10 +1913,10 @@ export function createApiApp(): Express {
         nisn: sanitizeStr(body.nisn, 30, ''),
         kelas: sanitizeStr(body.kelas, 30, store.school.kelas),
         ...(sanitizeStr(body.namaSekolah, 120, '')
-          ? { namaSekolah: sanitizeStr(body.namaSekolah, 120, '') }
+          ? { namaSekolah: sanitizeStr(body.namaSekolah, 120, '').toUpperCase() }
           : {}),
         ...(sanitizeStr(body.alamatSekolah, 200, '')
-          ? { alamatSekolah: sanitizeStr(body.alamatSekolah, 200, '') }
+          ? { alamatSekolah: sanitizeStr(body.alamatSekolah, 200, '').toUpperCase() }
           : {}),
         ...(sanitizeStr(body.fase, 10, '') ? { fase: sanitizeStr(body.fase, 10, '') } : {}),
         ...(sanitizeStr(body.semester, 10, '')
@@ -1399,13 +1928,31 @@ export function createApiApp(): Express {
         enrolledSubjectIds: Array.isArray(body.enrolledSubjectIds)
           ? body.enrolledSubjectIds.map(String).slice(0, 40)
           : store.subjects.map((s) => s.id),
-        scores: {},
+        scores: nextScores,
+        ...(nextFinalScores && Object.keys(nextFinalScores).length > 0
+          ? { finalScores: nextFinalScores }
+          : {}),
+        ...(nextCompetencyNotes && Object.keys(nextCompetencyNotes).length > 0
+          ? { competencyNotes: nextCompetencyNotes }
+          : {}),
         attendance: {
-          sakit: Math.max(0, Number(body.attendance?.sakit) || 0),
-          izin: Math.max(0, Number(body.attendance?.izin) || 0),
-          tanpaKeterangan: Math.max(0, Number(body.attendance?.tanpaKeterangan) || 0),
+          sakit: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.sakit) || 0))),
+          izin: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.izin) || 0))),
+          tanpaKeterangan: Math.max(
+            0,
+            Math.min(365, Math.floor(Number(body.attendance?.tanpaKeterangan) || 0))
+          ),
         },
-        catatan: sanitizeStr(body.catatan, 500, 'Tetap semangat dalam belajar dan terus tingkatkan prestasimu!'),
+        catatan: sanitizeStr(
+          body.catatan,
+          500,
+          'Tetap semangat dalam belajar dan terus tingkatkan prestasimu!'
+        ),
+        ...(nextKokurikuler ? { kokurikuler: nextKokurikuler } : {}),
+        ...(nextEkstrakurikuler && nextEkstrakurikuler.length > 0
+          ? { ekstrakurikuler: nextEkstrakurikuler }
+          : {}),
+        ...(nextTanggapan ? { tanggapanOrangTua: nextTanggapan } : {}),
       };
 
       store.students.push(newStudent);
@@ -1587,6 +2134,25 @@ export function createApiApp(): Express {
           ? sanitizeStr(body.tahunPelajaran, 20, '')
           : existing.tahunPelajaran;
 
+      const nextFinalScores =
+        body.finalScores !== undefined ? sanitizeFinalScores(body.finalScores) : existing.finalScores;
+      const nextCompetencyNotes =
+        body.competencyNotes !== undefined
+          ? sanitizeCompetencyNotes(body.competencyNotes)
+          : existing.competencyNotes;
+      const nextKokurikuler =
+        body.kokurikuler !== undefined
+          ? sanitizeStr(body.kokurikuler, 1500, '')
+          : existing.kokurikuler;
+      const nextEkstrakurikuler =
+        body.ekstrakurikuler !== undefined
+          ? sanitizeEkstrakurikuler(body.ekstrakurikuler)
+          : existing.ekstrakurikuler;
+      const nextTanggapan =
+        body.tanggapanOrangTua !== undefined
+          ? sanitizeStr(body.tanggapanOrangTua, 500, '')
+          : existing.tanggapanOrangTua;
+
       store.students[idx] = {
         ...existing,
         name: sanitizeStr(body.name, 120, existing.name).toUpperCase(),
@@ -1602,6 +2168,12 @@ export function createApiApp(): Express {
           ? body.enrolledSubjectIds.map(String).slice(0, 40)
           : existing.enrolledSubjectIds,
         scores: nextScores,
+        ...(nextFinalScores && Object.keys(nextFinalScores).length > 0
+          ? { finalScores: nextFinalScores }
+          : { finalScores: undefined }),
+        ...(nextCompetencyNotes && Object.keys(nextCompetencyNotes).length > 0
+          ? { competencyNotes: nextCompetencyNotes }
+          : { competencyNotes: undefined }),
         attendance: {
           sakit: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.sakit) || 0))),
           izin: Math.max(0, Math.min(365, Math.floor(Number(body.attendance?.izin) || 0))),
@@ -1611,6 +2183,11 @@ export function createApiApp(): Express {
           ),
         },
         catatan: sanitizeStr(body.catatan, 500, ''),
+        ...(nextKokurikuler ? { kokurikuler: nextKokurikuler } : { kokurikuler: undefined }),
+        ...(nextEkstrakurikuler && nextEkstrakurikuler.length > 0
+          ? { ekstrakurikuler: nextEkstrakurikuler }
+          : { ekstrakurikuler: undefined }),
+        ...(nextTanggapan ? { tanggapanOrangTua: nextTanggapan } : { tanggapanOrangTua: undefined }),
       };
 
       if (nextKelas) {
@@ -2070,6 +2647,178 @@ export function createApiApp(): Express {
     }
   );
 
+  // --- Personal Input Rapor Jadi Account Management (Admin-only) ---
+  app.post(
+    '/api/admin/input-rapor-accounts',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const username = sanitizeUsername(req.body?.username);
+      if (!username) {
+        res.status(400).json({
+          error: 'Username minimal 3 karakter (huruf kecil, angka, titik, garis bawah, atau strip).',
+        });
+        return;
+      }
+
+      const fullName = sanitizeStr(req.body?.fullName, 100, '');
+      if (!fullName) {
+        res.status(400).json({ error: 'Nama lengkap wajib diisi.' });
+        return;
+      }
+
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      if (!newPassword || newPassword.length < 6) {
+        res.status(400).json({ error: 'Password minimal 6 karakter.' });
+        return;
+      }
+
+      const store = readStore();
+      if (!Array.isArray(store.inputRaporAccounts)) {
+        store.inputRaporAccounts = [];
+      }
+
+      if (
+        username === 'admin' ||
+        (store.adminAccount && store.adminAccount.username === username) ||
+        store.subjects.some((s) => s.teacherUsername.toLowerCase() === username) ||
+        (store.waliKelasAccounts ?? []).some((w) => w.username.toLowerCase() === username) ||
+        store.inputRaporAccounts.some((a) => a.username.toLowerCase() === username)
+      ) {
+        res.status(409).json({
+          error: 'Username sudah dipakai oleh akun lain. Gunakan username berbeda.',
+        });
+        return;
+      }
+
+      const rawId = sanitizeStr(req.body?.id, 120, '').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const id =
+        rawId || `irap_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const email = sanitizeStr(req.body?.email, 120, '').toLowerCase();
+      const note = sanitizeStr(req.body?.note, 160, '');
+      const active = req.body?.active !== false;
+
+      const created: InputRaporAccountRecord = {
+        id,
+        username,
+        email,
+        passwordHash: hashPassword(newPassword),
+        fullName,
+        ...(note ? { note } : {}),
+        active,
+      };
+      store.inputRaporAccounts.push(created);
+      writeStore(store);
+
+      res.json({
+        account: toClientInputRaporAccount(created),
+        inputRaporAccounts: getClientInputRaporList(store),
+      });
+    }
+  );
+
+  app.put(
+    '/api/admin/input-rapor-accounts/:accountId',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const accountId = String(req.params.accountId);
+      const username = sanitizeUsername(req.body?.username);
+      if (!username) {
+        res.status(400).json({
+          error: 'Username minimal 3 karakter (huruf kecil, angka, titik, garis bawah, atau strip).',
+        });
+        return;
+      }
+
+      const fullName = sanitizeStr(req.body?.fullName, 100, '');
+      if (!fullName) {
+        res.status(400).json({ error: 'Nama lengkap wajib diisi.' });
+        return;
+      }
+
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      if (newPassword && newPassword.length < 6) {
+        res.status(400).json({ error: 'Password baru minimal 6 karakter.' });
+        return;
+      }
+
+      const store = readStore();
+      if (!Array.isArray(store.inputRaporAccounts)) {
+        store.inputRaporAccounts = [];
+      }
+
+      if (
+        username === 'admin' ||
+        (store.adminAccount && store.adminAccount.username === username) ||
+        store.subjects.some((s) => s.teacherUsername.toLowerCase() === username) ||
+        (store.waliKelasAccounts ?? []).some((w) => w.username.toLowerCase() === username) ||
+        store.inputRaporAccounts.some(
+          (a) => a.id !== accountId && a.username.toLowerCase() === username
+        )
+      ) {
+        res.status(409).json({
+          error: 'Username sudah dipakai oleh akun lain.',
+        });
+        return;
+      }
+
+      let target = store.inputRaporAccounts.find((a) => a.id === accountId);
+      if (!target) {
+        if (!newPassword) {
+          res.status(404).json({ error: 'Akun tidak ditemukan.' });
+          return;
+        }
+        target = {
+          id: accountId,
+          username,
+          email: '',
+          passwordHash: '',
+          fullName,
+          active: true,
+        };
+        store.inputRaporAccounts.push(target);
+      }
+
+      target.username = username;
+      target.fullName = fullName;
+      if (req.body?.email !== undefined) {
+        target.email = sanitizeStr(req.body.email, 120, '').toLowerCase();
+      }
+      if (req.body?.note !== undefined) {
+        target.note = sanitizeStr(req.body.note, 160, '');
+      }
+      if (typeof req.body?.active === 'boolean') {
+        target.active = req.body.active;
+      }
+      if (newPassword) {
+        target.passwordHash = hashPassword(newPassword);
+      }
+
+      writeStore(store);
+      res.json({
+        account: toClientInputRaporAccount(target),
+        inputRaporAccounts: getClientInputRaporList(store),
+      });
+    }
+  );
+
+  app.delete(
+    '/api/admin/input-rapor-accounts/:accountId',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const accountId = String(req.params.accountId);
+      const store = readStore();
+      store.inputRaporAccounts = (store.inputRaporAccounts ?? []).filter((a) => a.id !== accountId);
+      writeStore(store);
+      res.json({
+        ok: true,
+        inputRaporAccounts: getClientInputRaporList(store),
+      });
+    }
+  );
+
   app.post(
     '/api/admin/restore',
     requireAuth,
@@ -2086,6 +2835,18 @@ export function createApiApp(): Express {
 
       store.school = {
         appName: sanitizeStr(payload.school.appName, 60, store.school.appName || 'RaporSAS'),
+        appLogoUrl:
+          payload.school.appLogoUrl !== undefined
+            ? sanitizeLogoUrl(payload.school.appLogoUrl)
+            : sanitizeLogoUrl(store.school.appLogoUrl),
+        appLogoPreset:
+          payload.school.appLogoPreset !== undefined
+            ? sanitizeLogoPreset(payload.school.appLogoPreset)
+            : sanitizeLogoPreset(store.school.appLogoPreset),
+        appLogoColor:
+          payload.school.appLogoColor !== undefined
+            ? sanitizeLogoColor(payload.school.appLogoColor)
+            : sanitizeLogoColor(store.school.appLogoColor),
         namaSekolah: sanitizeStr(payload.school.namaSekolah, 120, store.school.namaSekolah),
         alamatSekolah: sanitizeStr(payload.school.alamatSekolah, 200, store.school.alamatSekolah),
         kelas: sanitizeStr(payload.school.kelas, 30, store.school.kelas),
@@ -2119,6 +2880,7 @@ export function createApiApp(): Express {
           showQrSignatures: Boolean(payload.printOptions.showQrSignatures),
           showParentSignLine: Boolean(payload.printOptions.showParentSignLine),
           paperSize: payload.printOptions.paperSize === 'F4' ? 'F4' : 'A4',
+          reportFormat: payload.printOptions.reportFormat === 'rapor_akhir' ? 'rapor_akhir' : 'sumatif',
         };
       }
 
@@ -2150,6 +2912,11 @@ export function createApiApp(): Express {
           }
         }
         const att = (st.attendance ?? {}) as Record<string, unknown>;
+        const cleanFinalScores = sanitizeFinalScores(st.finalScores);
+        const cleanCompetencyNotes = sanitizeCompetencyNotes(st.competencyNotes);
+        const cleanEkskul = sanitizeEkstrakurikuler(st.ekstrakurikuler);
+        const cleanKokurikuler = sanitizeStr(st.kokurikuler, 1500, '');
+        const cleanTanggapan = sanitizeStr(st.tanggapanOrangTua, 500, '');
         return {
           id: sanitizeStr(st.id, 120, `stu_${idx + 1}`),
           name: sanitizeStr(st.name, 120, 'SISWA').toUpperCase(),
@@ -2165,12 +2932,19 @@ export function createApiApp(): Express {
             ? st.enrolledSubjectIds.map(String)
             : [...subjIds],
           scores: cleanScores,
+          ...(Object.keys(cleanFinalScores).length > 0 ? { finalScores: cleanFinalScores } : {}),
+          ...(Object.keys(cleanCompetencyNotes).length > 0
+            ? { competencyNotes: cleanCompetencyNotes }
+            : {}),
           attendance: {
             sakit: Math.max(0, Number(att.sakit) || 0),
             izin: Math.max(0, Number(att.izin) || 0),
             tanpaKeterangan: Math.max(0, Number(att.tanpaKeterangan) || 0),
           },
           catatan: sanitizeStr(st.catatan, 500, ''),
+          ...(cleanKokurikuler ? { kokurikuler: cleanKokurikuler } : {}),
+          ...(cleanEkskul.length > 0 ? { ekstrakurikuler: cleanEkskul } : {}),
+          ...(cleanTanggapan ? { tanggapanOrangTua: cleanTanggapan } : {}),
         };
       });
 
@@ -2201,6 +2975,35 @@ export function createApiApp(): Express {
         store.waliKelasAccounts = restoredList;
       }
 
+      if (Array.isArray(payload.inputRaporAccounts)) {
+        const prevInputMap = new Map(
+          (store.inputRaporAccounts ?? []).map((a) => [a.id, a])
+        );
+        const restoredInput: InputRaporAccountRecord[] = [];
+        for (const raw of payload.inputRaporAccounts as Array<Record<string, unknown>>) {
+          if (!raw || typeof raw !== 'object') continue;
+          const id = sanitizeStr(raw.id, 120, '');
+          const username = sanitizeUsername(raw.username);
+          const fullName = sanitizeStr(raw.fullName, 100, '');
+          if (!id || !username || !fullName) continue;
+          const prev = prevInputMap.get(id);
+          restoredInput.push({
+            id,
+            username,
+            email: sanitizeStr(raw.email, 120, prev?.email ?? '').toLowerCase(),
+            passwordHash: prev?.passwordHash ?? '',
+            fullName,
+            note: sanitizeStr(raw.note, 160, prev?.note ?? ''),
+            active: raw.active !== false,
+          });
+          prevInputMap.delete(id);
+        }
+        for (const remaining of prevInputMap.values()) {
+          restoredInput.push(remaining);
+        }
+        store.inputRaporAccounts = restoredInput;
+      }
+
       writeStore(store);
       res.json({
         school: store.school,
@@ -2208,6 +3011,7 @@ export function createApiApp(): Express {
         subjects: store.subjects.map(toClientSubject),
         students: store.students,
         waliKelasAccounts: getClientWaliKelasList(store),
+        inputRaporAccounts: getClientInputRaporList(store),
       });
     }
   );
@@ -2276,6 +3080,38 @@ export function createApiApp(): Express {
     }
   );
 
+  app.get(
+    '/api/admin/pending-input-rapor-students',
+    requireAuth,
+    requireAdmin,
+    (_req: AuthenticatedRequest, res: Response) => {
+      const store = readStore();
+      res.json({ pending: store.pendingInputRaporStudents ?? [] });
+    }
+  );
+
+  app.post(
+    '/api/admin/pending-input-rapor-students/ack',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const items: unknown[] = Array.isArray(req.body?.items) ? req.body.items : [];
+      const store = readStore();
+      const ackKeys = new Set(
+        items
+          .filter((i: unknown): i is { studentId: string; updatedAt: string } =>
+            Boolean(i && typeof i === 'object')
+          )
+          .map((i) => `${String(i.studentId ?? '')}__${String(i.updatedAt ?? '')}`)
+      );
+      store.pendingInputRaporStudents = (store.pendingInputRaporStudents ?? []).filter(
+        (p) => !ackKeys.has(`${p.student.id}__${p.updatedAt}`)
+      );
+      writeStore(store);
+      res.json({ ok: true });
+    }
+  );
+
   app.post(
     '/api/admin/reset',
     requireAuth,
@@ -2309,6 +3145,7 @@ export function createApiApp(): Express {
         }
       }
 
+      fresh.inputRaporAccounts = prevStore.inputRaporAccounts ?? [];
       fresh.googleSheetConfig = prevStore.googleSheetConfig ?? null;
 
       writeStore(fresh);
@@ -2318,6 +3155,7 @@ export function createApiApp(): Express {
         subjects: fresh.subjects.map(toClientSubject),
         students: fresh.students,
         waliKelasAccounts: getClientWaliKelasList(fresh),
+        inputRaporAccounts: getClientInputRaporList(fresh),
       });
     }
   );

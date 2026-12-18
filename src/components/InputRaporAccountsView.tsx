@@ -1,0 +1,660 @@
+import { useMemo, useState } from 'react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  Edit3,
+  Eye,
+  EyeOff,
+  FilePlus2,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  Save,
+  Trash2,
+  UserCheck,
+  UserX,
+  X,
+} from 'lucide-react';
+import { InputRaporAccount, Subject, WaliKelasAccount } from '../types/sas';
+import {
+  generateReadablePasswordClient,
+  isValidCredentialUsername,
+} from '../utils/passwordHash';
+
+export interface SaveInputRaporAccountInput {
+  id?: string;
+  username: string;
+  email?: string;
+  fullName: string;
+  note?: string;
+  active: boolean;
+  newPassword?: string;
+}
+
+interface InputRaporAccountsViewProps {
+  appName: string;
+  accounts: InputRaporAccount[];
+  subjects: Subject[];
+  waliAccounts: WaliKelasAccount[];
+  isCloudMode?: boolean;
+  onSaveAccount: (payload: SaveInputRaporAccountInput) => Promise<InputRaporAccount>;
+  onDeleteAccount: (account: InputRaporAccount) => Promise<void>;
+}
+
+interface LastIssuedCredential {
+  fullName: string;
+  username: string;
+  email?: string;
+  password?: string;
+}
+
+function suggestUsernameFromName(fullName: string, existingSet: Set<string>): string {
+  const baseSlug = fullName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 20);
+  const rawBase = baseSlug ? `rapor_${baseSlug}` : 'operator_rapor';
+  if (!existingSet.has(rawBase)) return rawBase;
+  let counter = 2;
+  while (existingSet.has(`${rawBase}_${counter}`)) {
+    counter += 1;
+  }
+  return `${rawBase}_${counter}`;
+}
+
+export function InputRaporAccountsView({
+  appName,
+  accounts,
+  subjects,
+  waliAccounts,
+  isCloudMode = false,
+  onSaveAccount,
+  onDeleteAccount,
+}: InputRaporAccountsViewProps) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [fullName, setFullName] = useState('');
+  const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
+  const [note, setNote] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [active, setActive] = useState(true);
+  const [showPassword, setShowPassword] = useState(false);
+
+  const [saving, setSaving] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+  const [issuedCred, setIssuedCred] = useState<LastIssuedCredential | null>(null);
+  const [copiedCred, setCopiedCred] = useState(false);
+
+  const usedUsernames = useMemo(() => {
+    const set = new Set<string>(['admin']);
+    for (const s of subjects) {
+      if (s.teacherUsername?.trim()) set.add(s.teacherUsername.trim().toLowerCase());
+    }
+    for (const w of waliAccounts) {
+      if (w.username?.trim()) set.add(w.username.trim().toLowerCase());
+    }
+    for (const a of accounts) {
+      if (a.id !== editingId && a.username?.trim()) {
+        set.add(a.username.trim().toLowerCase());
+      }
+    }
+    return set;
+  }, [subjects, waliAccounts, accounts, editingId]);
+
+  const activeCount = useMemo(
+    () => accounts.filter((a) => a.active !== false).length,
+    [accounts]
+  );
+
+  function resetForm() {
+    setEditingId(null);
+    setFullName('');
+    setUsername('');
+    setEmail('');
+    setNote('');
+    setNewPassword('');
+    setActive(true);
+    setShowPassword(false);
+  }
+
+  function startEdit(acc: InputRaporAccount) {
+    setEditingId(acc.id);
+    setFullName(acc.fullName);
+    setUsername(acc.username);
+    setEmail(acc.email ?? '');
+    setNote(acc.note ?? '');
+    setNewPassword('');
+    setActive(acc.active !== false);
+    setShowPassword(false);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+  }
+
+  function handleGeneratePassword() {
+    setNewPassword(generateReadablePasswordClient(8));
+    setShowPassword(true);
+  }
+
+  function handleAutoUsername() {
+    const suggestion = suggestUsernameFromName(fullName, usedUsernames);
+    setUsername(suggestion);
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setErrorMsg(null);
+    setNoticeMsg(null);
+
+    const cleanName = fullName.trim();
+    const cleanUsername = username.trim().toLowerCase();
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (!cleanName) {
+      setErrorMsg('Nama lengkap pemegang akun wajib diisi.');
+      return;
+    }
+    if (!isValidCredentialUsername(cleanUsername)) {
+      setErrorMsg(
+        'Username minimal 3 karakter dan hanya boleh huruf kecil, angka, titik (.), garis bawah (_), atau strip (-).'
+      );
+      return;
+    }
+    if (usedUsernames.has(cleanUsername)) {
+      setErrorMsg('Username sudah dipakai oleh akun lain. Gunakan username berbeda.');
+      return;
+    }
+    if (!editingId && newPassword.length < 6) {
+      setErrorMsg('Password wajib diisi minimal 6 karakter saat membuat akun baru.');
+      return;
+    }
+    if (editingId && newPassword && newPassword.length < 6) {
+      setErrorMsg('Password baru minimal 6 karakter.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const saved = await onSaveAccount({
+        ...(editingId ? { id: editingId } : {}),
+        username: cleanUsername,
+        email: cleanEmail,
+        fullName: cleanName,
+        note: note.trim(),
+        active,
+        ...(newPassword ? { newPassword } : {}),
+      });
+
+      if (!editingId || newPassword) {
+        setIssuedCred({
+          fullName: saved.fullName,
+          username: saved.username,
+          email: saved.email || undefined,
+          password: newPassword || undefined,
+        });
+      }
+
+      setNoticeMsg(
+        editingId
+          ? `Akun personal ${saved.fullName} (@${saved.username}) berhasil diperbarui.`
+          : `Akun personal ${saved.fullName} (@${saved.username}) berhasil dibuat.`
+      );
+      resetForm();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan akun personal.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleToggleActive(acc: InputRaporAccount) {
+    setBusyId(acc.id);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    try {
+      const nextActive = acc.active === false;
+      await onSaveAccount({
+        id: acc.id,
+        username: acc.username,
+        email: acc.email ?? '',
+        fullName: acc.fullName,
+        note: acc.note ?? '',
+        active: nextActive,
+      });
+      setNoticeMsg(
+        nextActive
+          ? `Akun ${acc.fullName} (@${acc.username}) diaktifkan kembali.`
+          : `Akun ${acc.fullName} (@${acc.username}) dinonaktifkan.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengubah status akun.');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleConfirmDelete(acc: InputRaporAccount) {
+    setBusyId(acc.id);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    try {
+      await onDeleteAccount(acc);
+      if (editingId === acc.id) resetForm();
+      setConfirmDeleteId(null);
+      setNoticeMsg(`Akun ${acc.fullName} (@${acc.username}) telah dihapus.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus akun.');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function handleCopyIssuedCredential() {
+    if (!issuedCred) return;
+    const lines = [
+      `Akses ${appName} — Khusus Input Data Rapor Jadi`,
+      `Nama: ${issuedCred.fullName}`,
+      `Alamat Aplikasi: ${window.location.origin}`,
+      `Username: ${issuedCred.username}`,
+      ...(issuedCred.password ? [`Password: ${issuedCred.password}`] : []),
+      ...(issuedCred.email ? [`Email Google (Cloud): ${issuedCred.email}`] : []),
+    ];
+    navigator.clipboard?.writeText(lines.join('\n'));
+    setCopiedCred(true);
+    window.setTimeout(() => setCopiedCred(false), 2000);
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Explanation Banner */}
+      <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-semibold text-slate-900">
+              Akun Personal Khusus Input Data Rapor Jadi ({activeCount}/{accounts.length} Aktif)
+            </h2>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-blue-900 bg-blue-50 border border-blue-200 rounded">
+              <FilePlus2 className="w-3 h-3" />
+              Hanya Menu Input Data Rapor Jadi
+            </span>
+          </div>
+          <p className="text-xs text-slate-600 max-w-3xl">
+            {isCloudMode
+              ? 'Buat akun personal untuk operator/staf atau guru tertentu. Saat login (via Username & Password maupun Email Google Cloud), mereka langsung masuk ke halaman Input Data Rapor Jadi saja dan tidak dapat membuka pengaturan sekolah, manajemen akun, cetak laporan, atau menghapus data siswa.'
+              : 'Buat akun personal untuk operator/staf yang bertugas menginput data rapor jadi. Saat login dengan Username & Password di bawah, mereka hanya dapat mengakses form Input Data Rapor Jadi dan Impor Massal Excel.'}
+          </p>
+        </div>
+      </div>
+
+      {noticeMsg && (
+        <div className="p-3 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{noticeMsg}</span>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-md">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Copyable Issued Credential Box */}
+      {issuedCred && (
+        <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-4 space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold text-emerald-950">
+                Kredensial Login Akun Personal Siap Dibagikan
+              </h3>
+              <p className="text-[11px] text-emerald-800">
+                Simpan atau salin informasi login berikut karena password disimpan dalam bentuk terenkripsi.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleCopyIssuedCredential}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-900 bg-white border border-emerald-300 rounded-md hover:bg-emerald-50 whitespace-nowrap"
+              >
+                {copiedCred ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedCred ? 'Disalin' : 'Salin Info Login'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIssuedCred(null)}
+                aria-label="Tutup"
+                className="p-1.5 text-emerald-700 hover:text-emerald-950 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-white border border-emerald-200 rounded-md p-3 text-xs">
+            <div>
+              <span className="text-[11px] text-slate-500 block">Nama Pemegang Akun</span>
+              <strong className="text-slate-900">{issuedCred.fullName}</strong>
+            </div>
+            <div>
+              <span className="text-[11px] text-slate-500 block">Username Login</span>
+              <strong className="font-mono-num text-blue-900">{issuedCred.username}</strong>
+            </div>
+            <div>
+              <span className="text-[11px] text-slate-500 block">Password</span>
+              <strong className="font-mono-num text-slate-900">
+                {issuedCred.password || '(tidak diubah)'}
+              </strong>
+            </div>
+            <div>
+              <span className="text-[11px] text-slate-500 block">Email Google (Opsional)</span>
+              <strong className="text-slate-700">{issuedCred.email || '-'}</strong>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Create / Edit Personal Account Form */}
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+          <div className="flex items-center gap-2">
+            <KeyRound className="w-4 h-4 text-blue-800" />
+            <h3 className="text-sm font-semibold text-slate-900">
+              {editingId ? 'Edit Akun Personal Input Rapor' : 'Tambah Akun Personal Baru'}
+            </h3>
+          </div>
+          {editingId && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-600 bg-slate-100 rounded hover:bg-slate-200"
+            >
+              <X className="w-3.5 h-3.5" />
+              Batal Edit
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Nama Lengkap *
+            </label>
+            <input
+              type="text"
+              required
+              maxLength={100}
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="Contoh: Siti Aminah, S.Pd"
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+            />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-medium text-slate-700">
+                Username Login *
+              </label>
+              <button
+                type="button"
+                onClick={handleAutoUsername}
+                className="text-[11px] font-medium text-blue-800 hover:underline"
+              >
+                Buat dari Nama
+              </button>
+            </div>
+            <input
+              type="text"
+              required
+              maxLength={40}
+              value={username}
+              onChange={(e) => setUsername(e.target.value.toLowerCase())}
+              placeholder="Contoh: rapor_siti"
+              className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+            />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-medium text-slate-700">
+                {editingId ? 'Password Baru (Opsional)' : 'Password *'}
+              </label>
+              <button
+                type="button"
+                onClick={handleGeneratePassword}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-800 hover:underline"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Acak Password
+              </button>
+            </div>
+            <div className="relative">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required={!editingId}
+                minLength={editingId && !newPassword ? undefined : 6}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder={editingId ? 'Kosongkan jika tetap' : 'Min. 6 karakter'}
+                className="w-full pl-3 pr-9 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Sembunyikan password' : 'Lihat password'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Email Google (Opsional — untuk Login Google Cloud)
+            </label>
+            <input
+              type="email"
+              maxLength={120}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="operator.rapor@gmail.com"
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Keterangan / Tugas (Opsional)
+            </label>
+            <input
+              type="text"
+              maxLength={160}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Contoh: Operator input rapor tingkat XI"
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+            />
+          </div>
+
+          <div className="flex items-end justify-between gap-3">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer pb-2">
+              <input
+                type="checkbox"
+                checked={active}
+                onChange={(e) => setActive(e.target.checked)}
+                className="accent-blue-800 rounded"
+              />
+              Akun Aktif (Bisa Login)
+            </label>
+
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {editingId ? <Save className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+              {saving
+                ? 'Menyimpan...'
+                : editingId
+                  ? 'Simpan Perubahan'
+                  : 'Buat Akun Personal'}
+            </button>
+          </div>
+        </div>
+      </form>
+
+      {/* Existing Personal Accounts Table */}
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-slate-900">
+            Daftar Akun Personal Input Data Rapor Jadi ({accounts.length})
+          </h3>
+          <span className="text-[11px] text-slate-500">
+            Hak akses: Input Data Rapor Jadi saja
+          </span>
+        </div>
+
+        {accounts.length === 0 ? (
+          <div className="p-10 text-center space-y-1">
+            <p className="text-sm font-medium text-slate-700">
+              Belum ada akun personal yang dibuat.
+            </p>
+            <p className="text-xs text-slate-500">
+              Gunakan formulir di atas untuk menambahkan akun khusus Input Data Rapor Jadi.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                  <th className="py-3 px-4 w-12 text-center">No</th>
+                  <th className="py-3 px-4">Nama Lengkap &amp; Keterangan</th>
+                  <th className="py-3 px-4">Username Login</th>
+                  <th className="py-3 px-4">Email Google (Cloud)</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {accounts.map((acc, idx) => {
+                  const isActive = acc.active !== false;
+                  const isBusy = busyId === acc.id;
+                  const confirmingDelete = confirmDeleteId === acc.id;
+
+                  return (
+                    <tr key={acc.id} className="hover:bg-slate-50/60">
+                      <td className="py-3 px-4 text-center font-mono-num text-xs text-slate-500">
+                        {idx + 1}
+                      </td>
+                      <td className="py-3 px-4">
+                        <p className="font-semibold text-slate-900">{acc.fullName}</p>
+                        {acc.note && (
+                          <p className="text-xs text-slate-500 mt-0.5">{acc.note}</p>
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="font-mono-num text-xs font-semibold text-blue-900">
+                          @{acc.username}
+                        </span>
+                        <span className="block text-[11px] text-slate-500">
+                          {acc.hasPassword ? 'Password aktif' : 'Belum ada password'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-700">
+                        {acc.email || <span className="text-slate-400">-</span>}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                            isActive
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-slate-100 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {isActive ? (
+                            <>
+                              <UserCheck className="w-3 h-3" />
+                              Aktif
+                            </>
+                          ) : (
+                            <>
+                              <UserX className="w-3 h-3" />
+                              Nonaktif
+                            </>
+                          )}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        {confirmingDelete ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleConfirmDelete(acc)}
+                              className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 rounded hover:bg-red-700 disabled:opacity-50"
+                            >
+                              {isBusy ? 'Menghapus...' : 'Ya, Hapus'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => startEdit(acc)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 whitespace-nowrap"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              Edit / Reset Password
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleToggleActive(acc)}
+                              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 whitespace-nowrap"
+                            >
+                              {isActive ? 'Nonaktifkan' : 'Aktifkan'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setConfirmDeleteId(acc.id)}
+                              title="Hapus akun"
+                              aria-label={`Hapus akun ${acc.fullName}`}
+                              className="p-1.5 text-slate-400 hover:text-red-600 rounded hover:bg-red-50"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -5,7 +5,10 @@ import {
   calculateStudentOverallWithKkm,
   calculateSubjectAverage,
   formatScore,
+  getFinalSubjectScore,
   groupSubjects,
+  isAutoCompetencyNote,
+  suggestCompetencyNote,
   suggestWaliKelasNote,
 } from '../utils/calculations';
 
@@ -97,6 +100,36 @@ export function StudentEditorView({
     }
   }
 
+  function syncStudentWithScores(subjectId: string, nextScoreArray: number[]) {
+    const nextStudent: Student = {
+      ...student,
+      scores: {
+        ...student.scores,
+        [subjectId]: nextScoreArray,
+      },
+    };
+    const subj = subjects.find((s) => s.id === subjectId);
+    if (subj) {
+      const existingNote = student.competencyNotes?.[subjectId];
+      if (isAutoCompetencyNote(subj.name, existingNote, school.kkmDefault)) {
+        const nextFinal = getFinalSubjectScore(nextStudent, subjectId);
+        const nextNotes = { ...(student.competencyNotes ?? {}) };
+        if (nextFinal !== null) {
+          nextNotes[subjectId] = suggestCompetencyNote(
+            subj.name,
+            nextFinal,
+            school.kkmDefault,
+            false
+          );
+        } else {
+          delete nextNotes[subjectId];
+        }
+        nextStudent.competencyNotes = nextNotes;
+      }
+    }
+    onUpdateStudent(nextStudent);
+  }
+
   function updateScore(subjectId: string, scoreIdx: number, raw: string) {
     const normalized = raw.replace(',', '.');
     const current = [...(student.scores[subjectId] ?? [])];
@@ -108,37 +141,19 @@ export function StudentEditorView({
         current[scoreIdx] = Math.max(0, Math.min(100, parsed));
       }
     }
-    onUpdateStudent({
-      ...student,
-      scores: {
-        ...student.scores,
-        [subjectId]: current,
-      },
-    });
+    syncStudentWithScores(subjectId, current);
   }
 
   function addScoreSlot(subjectId: string) {
     const current = [...(student.scores[subjectId] ?? [])];
     current.push(80);
-    onUpdateStudent({
-      ...student,
-      scores: {
-        ...student.scores,
-        [subjectId]: current,
-      },
-    });
+    syncStudentWithScores(subjectId, current);
   }
 
   function removeScoreSlot(subjectId: string, scoreIdx: number) {
     const current = [...(student.scores[subjectId] ?? [])];
     current.splice(scoreIdx, 1);
-    onUpdateStudent({
-      ...student,
-      scores: {
-        ...student.scores,
-        [subjectId]: current,
-      },
-    });
+    syncStudentWithScores(subjectId, current);
   }
 
   return (

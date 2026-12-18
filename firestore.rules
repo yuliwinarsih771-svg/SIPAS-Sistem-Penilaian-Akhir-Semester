@@ -55,6 +55,10 @@ service cloud.firestore {
         || (isSignedIn() && exists(/databases/$(database)/documents/adminEmails/$(authEmail())));
     }
 
+    function isInputRaporOperator() {
+      return isSignedIn() && exists(/databases/$(database)/documents/inputRaporAccess/$(authEmail()));
+    }
+
     // --- Validation Blueprints ---
     function isValidSchoolSettings(data) {
       return data.keys().hasAll([
@@ -63,13 +67,27 @@ service cloud.firestore {
           'kkmDefault', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'appName', 'namaSekolah', 'alamatSekolah', 'kelas', 'fase', 'semester',
+          'appName', 'appLogoUrl', 'appLogoPreset', 'appLogoColor',
+          'namaSekolah', 'alamatSekolah', 'kelas', 'fase', 'semester',
           'tahunPelajaran', 'kotaTanggal', 'waliKelasNama', 'waliKelasNip',
           'kepalaSekolahNama', 'kepalaSekolahNip', 'kkmDefault', 'classes',
           'showOverallAverageRow', 'showQrSignatures', 'showParentSignLine',
-          'paperSize', 'updatedAt'
+          'paperSize', 'reportFormat', 'fontSize', 'updatedAt'
         ])
         && (!data.keys().hasAny(['appName']) || (data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 60))
+        && (!data.keys().hasAny(['appLogoUrl']) || (
+          data.appLogoUrl is string
+          && data.appLogoUrl.size() <= 300
+          && (data.appLogoUrl == '' || data.appLogoUrl.matches('^(https://.+|/api/brand/logo(\\?v=[0-9]+)?)$'))
+        ))
+        && (!data.keys().hasAny(['appLogoPreset']) || (
+          data.appLogoPreset is string
+          && data.appLogoPreset in ['spreadsheet', 'graduation', 'book', 'award', 'school', 'shield']
+        ))
+        && (!data.keys().hasAny(['appLogoColor']) || (
+          data.appLogoColor is string
+          && data.appLogoColor in ['blue', 'emerald', 'indigo', 'rose', 'slate', 'amber']
+        ))
         && data.namaSekolah is string && data.namaSekolah.size() >= 1 && data.namaSekolah.size() <= 120
         && data.alamatSekolah is string && data.alamatSekolah.size() >= 1 && data.alamatSekolah.size() <= 200
         && data.kelas is string && data.kelas.size() >= 1 && data.kelas.size() <= 30
@@ -87,6 +105,8 @@ service cloud.firestore {
         && (!data.keys().hasAny(['showQrSignatures']) || data.showQrSignatures is bool)
         && (!data.keys().hasAny(['showParentSignLine']) || data.showParentSignLine is bool)
         && (!data.keys().hasAny(['paperSize']) || (data.paperSize is string && (data.paperSize == 'A4' || data.paperSize == 'F4')))
+        && (!data.keys().hasAny(['reportFormat']) || (data.reportFormat is string && data.reportFormat in ['sumatif', 'rapor_akhir']))
+        && (!data.keys().hasAny(['fontSize']) || (data.fontSize is number && data.fontSize >= 8 && data.fontSize <= 14))
         && data.updatedAt == request.time;
     }
 
@@ -166,7 +186,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'name', 'nis', 'nisn', 'kelas', 'namaSekolah', 'alamatSekolah',
           'fase', 'semester', 'tahunPelajaran', 'sakit', 'izin',
-          'tanpaKeterangan', 'catatan', 'allowedTeacherEmails',
+          'tanpaKeterangan', 'catatan', 'kokurikuler', 'ekstrakurikuler',
+          'tanggapanOrangTua', 'allowedTeacherEmails',
           'allowedWaliEmails', 'enrolledSubjectIds', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -182,6 +203,24 @@ service cloud.firestore {
         && data.izin is number && data.izin >= 0 && data.izin <= 365
         && data.tanpaKeterangan is number && data.tanpaKeterangan >= 0 && data.tanpaKeterangan <= 365
         && data.catatan is string && data.catatan.size() <= 500
+        && (!data.keys().hasAny(['kokurikuler']) || (data.kokurikuler is string && data.kokurikuler.size() <= 1500))
+        && (!data.keys().hasAny(['ekstrakurikuler']) || (
+          data.ekstrakurikuler is list
+          && data.ekstrakurikuler.size() <= 10
+          && (
+            data.ekstrakurikuler.size() == 0
+            || (
+              data.ekstrakurikuler[0] is map
+              && data.ekstrakurikuler[0].keys().hasAll(['name', 'description'])
+              && data.ekstrakurikuler[0].keys().hasOnly(['name', 'description'])
+              && data.ekstrakurikuler[0].name is string
+              && data.ekstrakurikuler[0].name.size() <= 120
+              && data.ekstrakurikuler[0].description is string
+              && data.ekstrakurikuler[0].description.size() <= 300
+            )
+          )
+        ))
+        && (!data.keys().hasAny(['tanggapanOrangTua']) || (data.tanggapanOrangTua is string && data.tanggapanOrangTua.size() <= 500))
         && data.allowedTeacherEmails is list
         && data.allowedTeacherEmails.size() <= 40
         && (data.allowedTeacherEmails.size() == 0 || data.allowedTeacherEmails[0] is string)
@@ -201,7 +240,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'studentId', 'subjectId', 'teacherEmail', 'allowedWaliEmails',
-          'scores', 'updatedByUid', 'updatedAt'
+          'scores', 'finalScore', 'competencyNote', 'updatedByUid', 'updatedAt'
         ])
         && isValidId(data.studentId)
         && isValidId(data.subjectId)
@@ -212,6 +251,8 @@ service cloud.firestore {
         && data.scores is list
         && data.scores.size() <= 20
         && (data.scores.size() == 0 || (data.scores[0] is number && data.scores[0] >= 0 && data.scores[0] <= 100))
+        && (!data.keys().hasAny(['finalScore']) || (data.finalScore is number && data.finalScore >= 0 && data.finalScore <= 100))
+        && (!data.keys().hasAny(['competencyNote']) || (data.competencyNote is string && data.competencyNote.size() <= 1000))
         && data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() <= 128
         && data.updatedAt == request.time;
     }
@@ -268,6 +309,43 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidInputRaporAccount(data) {
+      return data.keys().hasAll(['username', 'email', 'fullName', 'active', 'hasPassword', 'updatedAt'])
+        && data.keys().hasOnly(['username', 'email', 'fullName', 'note', 'active', 'hasPassword', 'updatedAt'])
+        && isValidCredentialUsername(data.username)
+        && data.email is string && data.email.size() <= 120
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 160))
+        && data.active is bool
+        && data.hasPassword is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isValidInputRaporCredential(data, username) {
+      return data.keys().hasAll(['username', 'passwordHash', 'displayName', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['username', 'passwordHash', 'displayName', 'active', 'updatedAt'])
+        && data.username is string
+        && data.username == username
+        && isValidCredentialUsername(data.username)
+        && data.passwordHash is string
+        && data.passwordHash.size() >= 20 && data.passwordHash.size() <= 200
+        && data.displayName is string && data.displayName.size() <= 100
+        && data.active is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isValidInputRaporAccess(data, emailId) {
+      return data.keys().hasAll(['email', 'accountId', 'username', 'fullName', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'accountId', 'username', 'fullName', 'updatedAt'])
+        && data.email is string
+        && data.email == emailId
+        && isValidEmailId(data.email)
+        && isValidId(data.accountId)
+        && isValidCredentialUsername(data.username)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && data.updatedAt == request.time;
+    }
+
     // --- Collection Rules ---
 
     // Singleton school settings
@@ -282,11 +360,12 @@ service cloud.firestore {
     match /subjects/{subjectId} {
       allow get: if isValidId(subjectId) && (
         isAdmin()
+        || isInputRaporOperator()
         || (isSignedIn() && (existing().teacherEmail == authEmail() || authEmail() in existing().allowedViewerEmails))
       );
-      allow list: if isAdmin() || (
-        isSignedIn() && (resource.data.teacherEmail == authEmail() || authEmail() in resource.data.allowedViewerEmails)
-      );
+      allow list: if isAdmin()
+        || isInputRaporOperator()
+        || (isSignedIn() && (resource.data.teacherEmail == authEmail() || authEmail() in resource.data.allowedViewerEmails));
       allow create: if isValidId(subjectId) && isAdmin() && isValidSubject(incoming());
       allow update: if isValidId(subjectId) && isAdmin() && isValidSubject(incoming());
       allow delete: if isValidId(subjectId) && isAdmin();
@@ -323,21 +402,57 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidCredentialUsername(username);
     }
 
+    // Personal Input Data Rapor Jadi Accounts
+    match /inputRaporAccounts/{accountId} {
+      allow get: if isValidId(accountId) && (
+        isAdmin() || (isSignedIn() && existing().email == authEmail())
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.email == authEmail());
+      allow create, update: if isValidId(accountId) && isAdmin() && isValidInputRaporAccount(incoming());
+      allow delete: if isValidId(accountId) && isAdmin();
+    }
+
+    // Personal Input Data Rapor Jadi Credentials (Hashed username/password lookup only, no PII, no list)
+    match /inputRaporCredentials/{username} {
+      allow get: if isValidCredentialUsername(username);
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && isValidCredentialUsername(username)
+        && isValidInputRaporCredential(incoming(), username);
+      allow delete: if isAdmin() && isValidCredentialUsername(username);
+    }
+
+    // Verified Email Index for Personal Input Data Rapor Jadi Operators
+    match /inputRaporAccess/{email} {
+      allow get: if isValidEmailId(email) && (
+        isAdmin() || (isSignedIn() && authEmail() == email)
+      );
+      allow list: if isAdmin();
+      allow create, update: if isValidEmailId(email)
+        && isAdmin()
+        && isValidInputRaporAccess(incoming(), email);
+      allow delete: if isValidEmailId(email) && isAdmin();
+    }
+
     // Students
     match /students/{studentId} {
       allow get: if isValidId(studentId) && (
         isAdmin()
+        || isInputRaporOperator()
         || (isSignedIn() && (authEmail() in existing().allowedTeacherEmails || authEmail() in existing().allowedWaliEmails))
       );
-      allow list: if isAdmin() || (
-        isSignedIn() && (authEmail() in resource.data.allowedTeacherEmails || authEmail() in resource.data.allowedWaliEmails)
-      );
-      allow create: if isValidId(studentId) && isAdmin() && isValidStudent(incoming());
+      allow list: if isAdmin()
+        || isInputRaporOperator()
+        || (isSignedIn() && (authEmail() in resource.data.allowedTeacherEmails || authEmail() in resource.data.allowedWaliEmails));
+      allow create: if isValidId(studentId)
+        && (isAdmin() || isInputRaporOperator())
+        && isValidStudent(incoming());
       allow update: if isSignedIn()
         && isValidId(studentId)
         && isValidStudent(incoming())
         && (
           isAdmin()
+          || isInputRaporOperator()
           || (
             authEmail() in existing().allowedWaliEmails
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -348,22 +463,24 @@ service cloud.firestore {
       allow delete: if isValidId(studentId) && isAdmin();
     }
 
-    // Subject Scores (1 doc per student + subject, scoped to teacher, wali kelas, or admin)
+    // Subject Scores (1 doc per student + subject, scoped to teacher, wali kelas, input rapor operator, or admin)
     match /subjectScores/{scoreId} {
       allow get: if isValidId(scoreId) && (
         isAdmin()
+        || isInputRaporOperator()
         || (isSignedIn() && (existing().teacherEmail == authEmail() || authEmail() in existing().allowedWaliEmails))
       );
-      allow list: if isAdmin() || (
-        isSignedIn() && (resource.data.teacherEmail == authEmail() || authEmail() in resource.data.allowedWaliEmails)
-      );
+      allow list: if isAdmin()
+        || isInputRaporOperator()
+        || (isSignedIn() && (resource.data.teacherEmail == authEmail() || authEmail() in resource.data.allowedWaliEmails));
       allow create: if isSignedIn()
         && isValidId(scoreId)
         && isValidSubjectScore(incoming())
-        && exists(/databases/$(database)/documents/students/$(incoming().studentId))
-        && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId))
+        && existsAfter(/databases/$(database)/documents/students/$(incoming().studentId))
+        && existsAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId))
         && (
           isAdmin()
+          || isInputRaporOperator()
           || (
             incoming().teacherEmail == authEmail()
             && get(/databases/$(database)/documents/subjects/$(incoming().subjectId)).data.teacherEmail == authEmail()
@@ -377,6 +494,7 @@ service cloud.firestore {
         && incoming().subjectId == existing().subjectId
         && (
           isAdmin()
+          || isInputRaporOperator()
           || (
             existing().teacherEmail == authEmail()
             && incoming().teacherEmail == existing().teacherEmail

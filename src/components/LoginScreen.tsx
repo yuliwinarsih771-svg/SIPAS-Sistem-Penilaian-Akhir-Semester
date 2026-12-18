@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
-import { Eye, EyeOff, FileSpreadsheet, LogIn, ShieldCheck } from 'lucide-react';
+import { Eye, EyeOff, LogIn, ShieldCheck } from 'lucide-react';
 import { auth, googleProvider, setGoogleAccessToken } from '../firebaseAuth';
 import {
   AuthStatusResponse,
@@ -10,8 +10,8 @@ import {
   loginWithPassword,
 } from '../services/apiClient';
 import { AuthUser } from '../types/sas';
-import { getAppName } from '../constants/defaultData';
-import { cacheAppName, getCachedAppName } from '../utils/appBrand';
+import { cacheAppBrand, CachedAppBrand, getCachedAppBrand } from '../utils/appBrand';
+import { AppBrandLogo } from './AppBrandLogo';
 
 interface LoginScreenProps {
   onAuthenticated: (user: AuthUser) => void;
@@ -26,21 +26,26 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
   const [displayName, setDisplayName] = useState('Wali Kelas / Admin');
   const [showPassword, setShowPassword] = useState(false);
 
-  const [appName, setAppName] = useState<string>(() => getCachedAppName());
+  const [brand, setBrand] = useState<CachedAppBrand>(() => getCachedAppBrand());
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    document.title = `${appName} — Penilaian Sumatif & Cetak Laporan Siswa`;
-  }, [appName]);
+    document.title = `${brand.appName} — Penilaian Sumatif & Cetak Laporan Siswa`;
+  }, [brand.appName]);
 
   useEffect(() => {
     fetchAuthStatus()
       .then((res) => {
         setStatus(res);
-        if (res.appName) {
-          const resolved = cacheAppName(getAppName(res.appName));
-          setAppName(resolved);
+        if (res.appName || res.appLogoUrl !== undefined || res.appLogoPreset || res.appLogoColor) {
+          const resolved = cacheAppBrand({
+            appName: res.appName,
+            appLogoUrl: res.appLogoUrl,
+            appLogoPreset: res.appLogoPreset,
+            appLogoColor: res.appLogoColor,
+          });
+          setBrand(resolved);
         }
         if (!res.googleLoginAvailable && !res.adminClaimed && !res.envPasscodeActive) {
           setMode('setup');
@@ -134,12 +139,16 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center p-6">
       <div className="w-full max-w-md bg-white border border-slate-200 rounded-lg p-8 space-y-6">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-md bg-blue-800 text-white flex items-center justify-center shrink-0">
-            <FileSpreadsheet className="w-5 h-5" />
-          </div>
+          <AppBrandLogo
+            appName={brand.appName}
+            logoUrl={brand.appLogoUrl}
+            logoPreset={brand.appLogoPreset}
+            logoColor={brand.appLogoColor}
+            size="md"
+          />
           <div>
             <h1 className="font-display text-xl font-bold text-slate-900 tracking-tight">
-              {appName}
+              {brand.appName}
             </h1>
             <p className="text-xs text-slate-500">
               Sistem Penilaian Sumatif &amp; Cetak Laporan Siswa
@@ -178,7 +187,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
           </button>
           <p className="text-[11px] text-center text-slate-500">
             Semua perangkat terhubung ke 1 database Firebase Cloud yang sama (Admin, Co-Admin,
-            Guru Mapel, &amp; Wali Kelas). Cukup masuk dengan akun Google terdaftar tanpa membuat
+            Guru Mapel, Wali Kelas, &amp; Akun Input Rapor Jadi). Cukup masuk dengan akun Google terdaftar tanpa membuat
             database baru.
           </p>
         </div>
@@ -216,12 +225,12 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
           <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-700">
             {mode === 'setup'
               ? 'Pengaturan Akun Admin Lokal'
-              : 'Masuk Akun Guru Mapel / Wali Kelas (Username & Password)'}
+              : 'Masuk Akun Guru / Wali Kelas / Input Rapor (Username & Password)'}
           </h2>
           <p className="text-xs leading-relaxed text-slate-500">
             {mode === 'setup'
               ? 'Buat username dan password Admin untuk akses server lokal.'
-              : 'Guru Mata Pelajaran & Wali Kelas dapat masuk langsung menggunakan Username dan Password dari Admin untuk input nilai atau catatan siswa. Admin & akun Google terdaftar juga dapat masuk via Google di atas.'}
+              : 'Guru Mata Pelajaran, Wali Kelas, & Pemegang Akun Input Rapor Jadi dapat masuk langsung menggunakan Username dan Password dari Admin. Admin & akun Google terdaftar juga dapat masuk via Google di atas.'}
           </p>
         </div>
 
@@ -255,7 +264,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
               autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder={mode === 'setup' ? 'admin' : 'Contoh: guru_mtk, wali_x7, atau admin'}
+              placeholder={mode === 'setup' ? 'admin' : 'Contoh: guru_mtk, wali_x7, rapor_siti, atau admin'}
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
             />
           </div>

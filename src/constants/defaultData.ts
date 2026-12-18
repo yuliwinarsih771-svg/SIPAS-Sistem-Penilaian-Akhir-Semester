@@ -1,13 +1,130 @@
-import { SasDatabase } from '../types/sas';
+import { AppLogoColor, AppLogoPreset, SasDatabase, Subject } from '../types/sas';
 
 export const DEFAULT_APP_NAME = 'RaporSAS';
+export const DEFAULT_LOGO_PRESET: AppLogoPreset = 'spreadsheet';
+export const DEFAULT_LOGO_COLOR: AppLogoColor = 'blue';
+
+export const REPORT_FONT_SIZE_OPTIONS = [8.5, 9, 9.5, 10, 10.5, 11, 11.5, 12, 12.5, 13] as const;
+export const DEFAULT_REPORT_FONT_SIZE = 10.5;
+
+export function normalizeReportFontSize(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return DEFAULT_REPORT_FONT_SIZE;
+  const clamped = Math.max(8.5, Math.min(13, num));
+  return Math.round(clamped * 2) / 2;
+}
+
+export function getReportFontSizeClass(value: unknown): string {
+  const size = normalizeReportFontSize(value);
+  return `report-font-${String(size).replace('.', '_')}`;
+}
 
 export function getAppName(appName?: string): string {
   const cleaned = typeof appName === 'string' ? appName.trim() : '';
   return cleaned || DEFAULT_APP_NAME;
 }
 
+export function sanitizeAppLogoPreset(val?: string): AppLogoPreset {
+  switch (val) {
+    case 'spreadsheet':
+    case 'graduation':
+    case 'book':
+    case 'award':
+    case 'school':
+    case 'shield':
+      return val;
+    default:
+      return DEFAULT_LOGO_PRESET;
+  }
+}
+
+export function sanitizeAppLogoColor(val?: string): AppLogoColor {
+  switch (val) {
+    case 'blue':
+    case 'emerald':
+    case 'indigo':
+    case 'rose':
+    case 'slate':
+    case 'amber':
+      return val;
+    default:
+      return DEFAULT_LOGO_COLOR;
+  }
+}
+
+export function sanitizeAppLogoUrl(val?: string): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim().slice(0, 300);
+  if (!trimmed) return '';
+  if (/^https:\/\/.+/i.test(trimmed) || /^\/api\/brand\/logo(\?v=[0-9]+)?$/.test(trimmed)) {
+    return trimmed;
+  }
+  return '';
+}
+
 export const DEFAULT_SUBJECT_GROUP = 'A. Kelompok Mata Pelajaran Umum';
+export const WAJIB_SUBJECT_GROUP = 'Mata Pelajaran Wajib';
+export const PILIHAN_SUBJECT_GROUP = 'Mata Pelajaran Pilihan';
+
+export function buildKurikulumMerdekaFaseFSubjects(existingSubjects: Subject[]): Subject[] {
+  const byId = new Map(existingSubjects.map((s) => [s.id, s]));
+  const byName = new Map(existingSubjects.map((s) => [s.name.trim().toLowerCase(), s]));
+
+  const makeEntry = (
+    id: string,
+    name: string,
+    group: string,
+    order: number,
+    fallbackUsername: string,
+    fallbackTeacherName: string
+  ): Subject => {
+    const prev = byId.get(id) ?? byName.get(name.toLowerCase());
+    return {
+      id: prev?.id ?? id,
+      name,
+      group,
+      order,
+      teacherUsername: prev?.teacherUsername ?? fallbackUsername,
+      teacherEmail: prev?.teacherEmail ?? '',
+      teacherName: prev?.teacherName || fallbackTeacherName,
+      teacherNip: prev?.teacherNip ?? '',
+      hasPassword: prev?.hasPassword,
+    };
+  };
+
+  const presetList: Subject[] = [
+    makeEntry('pai', 'Pendidikan Agama Islam dan Budi Pekerti', WAJIB_SUBJECT_GROUP, 1, 'guru_pai', 'Guru PAI & Budi Pekerti'),
+    makeEntry('pancasila', 'Pendidikan Pancasila', WAJIB_SUBJECT_GROUP, 2, 'guru_pancasila', 'Guru Pendidikan Pancasila'),
+    makeEntry('bindo', 'Bahasa Indonesia', WAJIB_SUBJECT_GROUP, 3, 'guru_bindo', 'Guru Bahasa Indonesia'),
+    makeEntry('mtk', 'Matematika', WAJIB_SUBJECT_GROUP, 4, 'guru_mtk', 'Guru Matematika'),
+    makeEntry('bing', 'Bahasa Inggris', WAJIB_SUBJECT_GROUP, 5, 'guru_bing', 'Guru Bahasa Inggris'),
+    makeEntry('pjok', 'Pendidikan Jasmani, Olahraga, dan Kesehatan', WAJIB_SUBJECT_GROUP, 6, 'guru_pjok', 'Guru PJOK'),
+    makeEntry('sejarah', 'Sejarah', WAJIB_SUBJECT_GROUP, 7, 'guru_sejarah', 'Guru Sejarah'),
+    makeEntry('seni_budaya', 'Seni dan Budaya', WAJIB_SUBJECT_GROUP, 8, 'guru_seni', 'Guru Seni dan Budaya'),
+    makeEntry('mulok', 'Muatan Lokal Bahasa Daerah', WAJIB_SUBJECT_GROUP, 9, 'guru_mulok', 'Guru Bahasa Daerah'),
+    makeEntry('sosiologi', 'Sosiologi', PILIHAN_SUBJECT_GROUP, 10, 'guru_sosiologi', 'Guru Sosiologi'),
+    makeEntry('ekonomi', 'Ekonomi', PILIHAN_SUBJECT_GROUP, 11, 'guru_ekonomi', 'Guru Ekonomi'),
+    makeEntry('bindo_lanjut', 'Bahasa Indonesia Tingkat Lanjut', PILIHAN_SUBJECT_GROUP, 12, 'guru_bindo_lanjut', 'Guru B. Indonesia Lanjut'),
+    makeEntry('bing_lanjut', 'Bahasa Inggris Tingkat Lanjut', PILIHAN_SUBJECT_GROUP, 13, 'guru_bing_lanjut', 'Guru B. Inggris Lanjut'),
+    makeEntry('pkwu', 'Prakarya dan Kewirausahaan', PILIHAN_SUBJECT_GROUP, 14, 'guru_pkwu', 'Guru PKWU'),
+  ];
+
+  const includedIds = new Set(presetList.map((s) => s.id));
+  let extraOrder = presetList.length + 1;
+  for (const existing of existingSubjects) {
+    if (!includedIds.has(existing.id)) {
+      presetList.push({
+        ...existing,
+        group: existing.group.toLowerCase().includes('wajib')
+          ? WAJIB_SUBJECT_GROUP
+          : PILIHAN_SUBJECT_GROUP,
+        order: extraOrder++,
+      });
+    }
+  }
+
+  return presetList;
+}
 
 const ALL_DEFAULT_SUBJECT_IDS = [
   'pai',
@@ -31,6 +148,9 @@ const ALL_DEFAULT_SUBJECT_IDS = [
 export const DEFAULT_DATABASE: SasDatabase = {
   school: {
     appName: DEFAULT_APP_NAME,
+    appLogoUrl: '',
+    appLogoPreset: DEFAULT_LOGO_PRESET,
+    appLogoColor: DEFAULT_LOGO_COLOR,
     namaSekolah: 'SMA NEGERI 2 PASURUAN',
     alamatSekolah: 'JL. PANGLIMA SUDIRMAN 163',
     kelas: 'X-7',
@@ -208,7 +328,9 @@ export const DEFAULT_DATABASE: SasDatabase = {
   printOptions: {
     showOverallAverageRow: false,
     showQrSignatures: true,
-    showParentSignLine: false,
+    showParentSignLine: true,
     paperSize: 'A4',
+    reportFormat: 'rapor_akhir',
+    fontSize: DEFAULT_REPORT_FONT_SIZE,
   },
 };

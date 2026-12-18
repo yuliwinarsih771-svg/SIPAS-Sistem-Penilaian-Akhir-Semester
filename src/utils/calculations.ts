@@ -250,3 +250,128 @@ export function groupSubjects(subjects: Subject[]): Array<{ group: string; items
 
   return groups;
 }
+
+/**
+ * Returns the finalized score for a subject: manual override if set,
+ * otherwise rounded arithmetic mean of sumatif scores.
+ */
+export function getFinalSubjectScore(student: Student, subjectId: string): number | null {
+  const override = student.finalScores?.[subjectId];
+  if (typeof override === 'number' && !Number.isNaN(override) && Number.isFinite(override)) {
+    return Number(Math.max(0, Math.min(100, override)).toFixed(2));
+  }
+  const avg = calculateSubjectAverage(student.scores[subjectId]);
+  return avg !== null ? Math.round(avg) : null;
+}
+
+/**
+ * Formats finalized Nilai Akhir cleanly (e.g., 87 -> "87", 87.5 -> "87.5").
+ */
+export function formatFinalScore(value: number | null): string {
+  if (value === null || Number.isNaN(value)) return '-';
+  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+function buildCompetencyTierTexts(subjectName: string, kkm = 75) {
+  const cleanName = subjectName.trim() || 'mata pelajaran ini';
+  const highThreshold = Math.min(95, kkm + 15);
+  const goodThreshold = kkm + 5;
+  const lowThreshold = Math.max(0, kkm - 10);
+
+  return {
+    highThreshold,
+    goodThreshold,
+    lowThreshold,
+    veryHigh: `Mencapai Kompetensi dengan sangat baik dalam hal menguasai, menganalisis, dan mengevaluasi seluruh materi ${cleanName}.\nPerlu peningkatan dalam hal eksplorasi dan pengembangan penerapan lanjutan pada materi ${cleanName}.`,
+    high: `Mencapai Kompetensi dengan sangat baik dalam hal memahami dan menerapkan konsep inti ${cleanName}.\nPerlu peningkatan dalam hal ketelitian analisis serta pendalaman materi lanjutan ${cleanName}.`,
+    pass: `Mencapai Kompetensi dengan baik dalam hal memahami dan menjelaskan konsep esensial ${cleanName}.\nPerlu peningkatan dalam hal penerapan konsep dan pemecahan soal ${cleanName}.`,
+    developing: `Mencapai Kompetensi cukup baik dalam hal mengenal konsep dasar ${cleanName}.\nPerlu peningkatan dalam hal memahami materi inti dan menyelesaikan latihan soal ${cleanName}.`,
+    guidance: `Mencapai Kompetensi secara bertahap dalam hal mengenal materi dasar ${cleanName}.\nPerlu peningkatan dan pendampingan intensif dalam memahami serta mengerjakan latihan dasar ${cleanName}.`,
+    fallback: `Mencapai Kompetensi dengan sangat baik dalam hal memahami konsep dasar ${cleanName}.\nPerlu peningkatan dalam hal penerapan dan penyelesaian soal ${cleanName}.`,
+    // Legacy generated strings kept so previously auto-filled notes still sync when scores change
+    legacyHigh: `Mencapai Kompetensi dengan sangat baik dalam hal menguasai materi inti serta menganalisis konsep ${cleanName}.\nPerlu peningkatan dalam hal pengembangan pemahaman lanjutan pada materi ${cleanName}.`,
+    legacyPass: `Mencapai Kompetensi dengan sangat baik dalam hal memahami konsep esensial ${cleanName}.\nPerlu peningkatan dalam hal ketelitian dan pendalaman materi lanjutan ${cleanName}.`,
+    legacyLow: `Mencapai Kompetensi dalam hal mengenal konsep dasar ${cleanName}.\nPerlu peningkatan dalam hal memahami dan menerapkan materi inti ${cleanName}.`,
+  };
+}
+
+/**
+ * Returns a human-readable competency achievement label for a given score and KKTP/KKM.
+ */
+export function getCompetencyLevelLabel(finalScore: number | null, kkm = 75): string {
+  if (finalScore === null || Number.isNaN(finalScore)) return 'Belum ada nilai';
+  const highThreshold = Math.min(95, kkm + 15);
+  const goodThreshold = kkm + 5;
+  const lowThreshold = Math.max(0, kkm - 10);
+
+  if (finalScore >= highThreshold) return 'Sangat Baik (Istimewa)';
+  if (finalScore >= goodThreshold) return 'Sangat Baik';
+  if (finalScore >= kkm) return 'Baik (Tuntas)';
+  if (finalScore >= lowThreshold) return 'Cukup (Perlu Penguatan)';
+  return 'Perlu Bimbingan';
+}
+
+/**
+ * Builds an editable Kurikulum Merdeka Capaian Kompetensi text tailored to the student's score.
+ */
+export function suggestCompetencyNote(
+  subjectName: string,
+  finalScore: number | null,
+  kkm = 75,
+  allowNoScoreTemplate = true
+): string {
+  const texts = buildCompetencyTierTexts(subjectName, kkm);
+  if (finalScore === null || Number.isNaN(finalScore)) {
+    return allowNoScoreTemplate ? texts.fallback : '';
+  }
+  if (finalScore >= texts.highThreshold) return texts.veryHigh;
+  if (finalScore >= texts.goodThreshold) return texts.high;
+  if (finalScore >= kkm) return texts.pass;
+  if (finalScore >= texts.lowThreshold) return texts.developing;
+  return texts.guidance;
+}
+
+/**
+ * Checks whether a stored competency note matches an auto-generated template
+ * (meaning it has not been customized manually by the teacher/admin).
+ */
+export function isAutoCompetencyNote(
+  subjectName: string,
+  note: string | undefined,
+  kkm = 75
+): boolean {
+  const trimmed = (note ?? '').trim();
+  if (!trimmed) return true;
+  const texts = buildCompetencyTierTexts(subjectName, kkm);
+  return (
+    trimmed === texts.veryHigh ||
+    trimmed === texts.high ||
+    trimmed === texts.pass ||
+    trimmed === texts.developing ||
+    trimmed === texts.guidance ||
+    trimmed === texts.fallback ||
+    trimmed === texts.legacyHigh ||
+    trimmed === texts.legacyPass ||
+    trimmed === texts.legacyLow
+  );
+}
+
+/**
+ * Resolves the effective Capaian Kompetensi: preserves custom manual edits,
+ * while automatically generating/updating from the current score when empty or auto-synced.
+ */
+export function resolveCompetencyNote(
+  subjectName: string,
+  storedNote: string | undefined,
+  finalScore: number | null,
+  kkm = 75
+): string {
+  const trimmed = (storedNote ?? '').trim();
+  if (trimmed && !isAutoCompetencyNote(subjectName, trimmed, kkm)) {
+    return storedNote ?? trimmed;
+  }
+  if (finalScore !== null && !Number.isNaN(finalScore)) {
+    return suggestCompetencyNote(subjectName, finalScore, kkm, false);
+  }
+  return trimmed;
+}

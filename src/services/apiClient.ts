@@ -1,6 +1,9 @@
 import {
+  AppLogoColor,
+  AppLogoPreset,
   AuthUser,
   GoogleSheetLinkConfig,
+  InputRaporAccount,
   PrintOptions,
   ProvisionedCredential,
   ProvisionedWaliCredential,
@@ -44,6 +47,9 @@ export interface AuthStatusResponse {
   envPasscodeActive: boolean;
   googleLoginAvailable: boolean;
   appName?: string;
+  appLogoUrl?: string;
+  appLogoPreset?: AppLogoPreset;
+  appLogoColor?: AppLogoColor;
 }
 
 export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
@@ -105,6 +111,19 @@ export async function saveSchoolConfigApi(
   return apiFetch('/api/admin/school', {
     method: 'PUT',
     body: JSON.stringify({ school, printOptions }),
+  });
+}
+
+export async function uploadBrandLogoApi(pngDataUrl: string): Promise<{ logoUrl: string }> {
+  return apiFetch('/api/admin/logo', {
+    method: 'POST',
+    body: JSON.stringify({ pngDataUrl }),
+  });
+}
+
+export async function deleteBrandLogoApi(): Promise<void> {
+  await apiFetch('/api/admin/logo', {
+    method: 'DELETE',
   });
 }
 
@@ -362,5 +381,90 @@ export async function saveGoogleSheetConfigApi(
 export async function clearGoogleSheetConfigApi(): Promise<void> {
   await apiFetch('/api/admin/google-sheet', {
     method: 'DELETE',
+  });
+}
+
+// --- Personal Input Rapor Jadi Account APIs ---
+
+export interface SaveInputRaporAccountPayload {
+  id?: string;
+  username: string;
+  email?: string;
+  fullName: string;
+  note?: string;
+  active: boolean;
+  newPassword?: string;
+}
+
+export async function createInputRaporAccountApi(
+  payload: SaveInputRaporAccountPayload
+): Promise<{ account: InputRaporAccount; inputRaporAccounts: InputRaporAccount[] }> {
+  return apiFetch('/api/admin/input-rapor-accounts', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateInputRaporAccountApi(
+  accountId: string,
+  payload: SaveInputRaporAccountPayload
+): Promise<{ account: InputRaporAccount; inputRaporAccounts: InputRaporAccount[] }> {
+  return apiFetch(`/api/admin/input-rapor-accounts/${encodeURIComponent(accountId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteInputRaporAccountApi(
+  accountId: string
+): Promise<{ ok: boolean; inputRaporAccounts: InputRaporAccount[] }> {
+  return apiFetch(`/api/admin/input-rapor-accounts/${encodeURIComponent(accountId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function fetchInputRaporWorkspace(): Promise<{
+  school: SchoolConfig;
+  subjects: Subject[];
+  students: Student[];
+}> {
+  return apiFetch('/api/input-rapor/workspace');
+}
+
+export async function createInputRaporStudentApi(
+  student: Omit<Student, 'id'>
+): Promise<{ student: Student }> {
+  return apiFetch('/api/input-rapor/students', {
+    method: 'POST',
+    body: JSON.stringify(student),
+  });
+}
+
+export async function updateInputRaporStudentApi(
+  student: Student
+): Promise<{ student: Student }> {
+  return apiFetch(`/api/input-rapor/students/${encodeURIComponent(student.id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(student),
+  });
+}
+
+export interface PendingInputRaporStudentSync {
+  student: Student;
+  updatedAt: string;
+}
+
+export async function fetchPendingInputRaporStudentsApi(): Promise<{
+  pending: PendingInputRaporStudentSync[];
+}> {
+  return apiFetch('/api/admin/pending-input-rapor-students');
+}
+
+export async function ackPendingInputRaporStudentsApi(
+  items: Array<{ studentId: string; updatedAt: string }>
+): Promise<void> {
+  await apiFetch('/api/admin/pending-input-rapor-students/ack', {
+    method: 'POST',
+    body: JSON.stringify({ items }),
   });
 }

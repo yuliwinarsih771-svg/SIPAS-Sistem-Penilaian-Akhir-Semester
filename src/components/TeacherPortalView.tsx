@@ -24,6 +24,7 @@ import {
   formatSumatifDetails,
 } from '../utils/calculations';
 import { getAppName } from '../constants/defaultData';
+import { AppBrandLogo } from './AppBrandLogo';
 
 interface TeacherPortalViewProps {
   teacherUsername: string;
@@ -388,10 +389,14 @@ export function TeacherPortalView({
       {/* Sidebar with Menu Kelas */}
       <aside className="lg:w-64 lg:shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-md bg-blue-800 text-white flex items-center justify-center shrink-0">
-              <FileSpreadsheet className="w-4 h-4" />
-            </div>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AppBrandLogo
+              appName={getAppName(school.appName)}
+              logoUrl={school.appLogoUrl}
+              logoPreset={school.appLogoPreset}
+              logoColor={school.appLogoColor}
+              size="sm"
+            />
             <div className="min-w-0">
               <span className="font-display font-bold text-base tracking-tight text-slate-900 block leading-tight truncate">
                 {getAppName(school.appName)}

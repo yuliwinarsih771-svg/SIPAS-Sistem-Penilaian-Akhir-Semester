@@ -6,6 +6,9 @@
       "type": "object",
       "properties": {
         "appName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "appLogoUrl": { "type": "string", "maxLength": 300 },
+        "appLogoPreset": { "type": "string", "enum": ["spreadsheet", "graduation", "book", "award", "school", "shield"] },
+        "appLogoColor": { "type": "string", "enum": ["blue", "emerald", "indigo", "rose", "slate", "amber"] },
         "namaSekolah": { "type": "string", "minLength": 1, "maxLength": 120 },
         "alamatSekolah": { "type": "string", "minLength": 1, "maxLength": 200 },
         "kelas": { "type": "string", "minLength": 1, "maxLength": 30 },
@@ -23,6 +26,8 @@
         "showQrSignatures": { "type": "boolean" },
         "showParentSignLine": { "type": "boolean" },
         "paperSize": { "type": "string", "enum": ["A4", "F4"] },
+        "reportFormat": { "type": "string", "enum": ["sumatif", "rapor_akhir"] },
+        "fontSize": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -98,6 +103,9 @@
         "izin": { "type": "number" },
         "tanpaKeterangan": { "type": "number" },
         "catatan": { "type": "string", "maxLength": 500 },
+        "kokurikuler": { "type": "string", "maxLength": 1500 },
+        "ekstrakurikuler": { "type": "array" },
+        "tanggapanOrangTua": { "type": "string", "maxLength": 500 },
         "allowedTeacherEmails": { "type": "array" },
         "allowedWaliEmails": { "type": "array" },
         "enrolledSubjectIds": { "type": "array" },
@@ -127,6 +135,8 @@
         "teacherEmail": { "type": "string", "maxLength": 120 },
         "allowedWaliEmails": { "type": "array" },
         "scores": { "type": "array" },
+        "finalScore": { "type": "number" },
+        "competencyNote": { "type": "string", "maxLength": 1000 },
         "updatedByUid": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -225,6 +235,52 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "label", "addedByEmail", "updatedAt"]
+    },
+    "InputRaporAccount": {
+      "title": "InputRaporAccount",
+      "description": "Personal account strictly limited to accessing the Input Data Rapor Jadi workflow.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9._-]+$" },
+        "email": { "type": "string", "maxLength": 120 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "note": { "type": "string", "maxLength": 160 },
+        "active": { "type": "boolean" },
+        "hasPassword": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "email", "fullName", "active", "hasPassword", "updatedAt"]
+    },
+    "InputRaporCredential": {
+      "title": "InputRaporCredential",
+      "description": "Salted PBKDF2 password hash for personal Input Rapor Jadi account username/password login.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9._-]+$" },
+        "passwordHash": { "type": "string", "minLength": 20, "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "passwordHash", "displayName", "active", "updatedAt"]
+    },
+    "InputRaporAccess": {
+      "title": "InputRaporAccess",
+      "description": "Verified Google email index granting personal Input Rapor Jadi operator access.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"
+        },
+        "accountId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9._-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "accountId", "username", "fullName", "updatedAt"]
     }
   },
   "firestore": {
@@ -267,6 +323,18 @@
     "/integrations/{integrationId}": {
       "schema": { "$ref": "#/entities/GoogleSheetIntegration" },
       "description": "Singleton Google Sheets integration link (/integrations/googleSheet)."
+    },
+    "/inputRaporAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/InputRaporAccount" },
+      "description": "Personal accounts strictly scoped to Input Data Rapor Jadi."
+    },
+    "/inputRaporCredentials/{username}": {
+      "schema": { "$ref": "#/entities/InputRaporCredential" },
+      "description": "Hashed username and password credentials for personal Input Rapor Jadi login."
+    },
+    "/inputRaporAccess/{email}": {
+      "schema": { "$ref": "#/entities/InputRaporAccess" },
+      "description": "Email access lookup for active personal Input Rapor Jadi Google accounts."
     }
   }
 }

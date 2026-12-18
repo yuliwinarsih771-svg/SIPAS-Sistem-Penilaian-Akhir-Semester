@@ -1,4 +1,5 @@
 import { PrintOptions, SchoolConfig, Student, Subject } from '../types/sas';
+import { getReportFontSizeClass } from '../constants/defaultData';
 import {
   calculateStudentOverallWithKkm,
   calculateSubjectAverage,
@@ -39,17 +40,19 @@ export function PrintableReportSheet({
   // Running row counter across groups
   let runningNo = 0;
 
+  const fontClass = getReportFontSizeClass(printOptions.fontSize);
+
   return (
     <article
       className={`report-sheet mx-auto bg-white text-[#111827] flex flex-col justify-between shadow-sm border border-slate-300 print:border-0 print:shadow-none ${
         printOptions.paperSize === 'F4'
           ? 'w-[215mm] min-h-[330mm] px-[14mm] py-[11mm]'
           : 'w-[210mm] min-h-[297mm] px-[14mm] py-[11mm]'
-      }`}
+      } ${fontClass}`}
     >
       <div>
         {/* Header Identity Block */}
-        <div className="grid grid-cols-[1.55fr_1fr] gap-6 text-[11px] leading-[1.48] text-[#1f2937]">
+        <div className="grid grid-cols-[1.55fr_1fr] gap-6 text-[1.05em] leading-[1.48] text-[#1f2937]">
           <table className="w-full border-collapse">
             <tbody>
               <tr>
@@ -104,12 +107,12 @@ export function PrintableReportSheet({
         </div>
 
         {/* Document Title */}
-        <h2 className="text-center font-bold text-[13px] tracking-[0.015em] text-[#111827] mt-4 mb-3 uppercase">
+        <h2 className="text-center font-bold text-[1.24em] tracking-[0.015em] text-[#111827] mt-4 mb-3 uppercase">
           LAPORAN HASIL PENILAIAN SUMATIF SISWA
         </h2>
 
         {/* Main Sumatif Table */}
-        <table className="w-full border-collapse border border-[#374151] text-[10.5px] leading-[1.28]">
+        <table className="w-full border-collapse border border-[#374151] text-[1em] leading-[1.28]">
           <thead>
             <tr className="bg-white font-bold text-[#111827]">
               <th className="border border-[#374151] py-[6px] px-1.5 text-center w-[32px]">No</th>
@@ -159,7 +162,7 @@ export function PrintableReportSheet({
         </table>
 
         {/* Attendance Table */}
-        <table className="w-[46%] border-collapse border border-[#374151] text-[10.5px] mt-4">
+        <table className="w-[46%] border-collapse border border-[#374151] text-[1em] mt-4">
           <tbody>
             <tr>
               <td className="border border-[#374151] py-[4px] px-2 w-[56%]">Sakit</td>
@@ -184,15 +187,15 @@ export function PrintableReportSheet({
 
         {/* Catatan Wali Kelas */}
         <div className="mt-4">
-          <p className="text-[10.5px] font-bold text-[#111827] mb-1.5">Catatan Wali Kelas</p>
-          <div className="border border-[#374151] px-3 py-3 text-[10.5px] font-bold italic text-[#111827] min-h-[42px]">
+          <p className="text-[1em] font-bold text-[#111827] mb-1.5">Catatan Wali Kelas</p>
+          <div className="border border-[#374151] px-3 py-3 text-[1em] font-bold italic text-[#111827] min-h-[42px]">
             {student.catatan || '-'}
           </div>
         </div>
 
         {/* Signatures Block */}
-        <div className="mt-4 text-[10.5px] leading-[1.35] text-[#111827]">
-          <div className="grid grid-cols-2 gap-8">
+        <div className="mt-4 text-[1em] leading-[1.35] text-[#111827]">
+          <div className="flex justify-between items-start gap-8">
             {/* Orang Tua / Wali */}
             <div className="pl-1">
               <p>Mengetahui</p>
@@ -205,7 +208,7 @@ export function PrintableReportSheet({
             </div>
 
             {/* Wali Kelas */}
-            <div className="pl-12">
+            <div className="min-w-[205px] pr-2">
               <p>{school.kotaTanggal || '-'}</p>
               <p>Wali Kelas,</p>
               <div className="my-1.5 h-[56px] flex items-center pl-4">
@@ -225,9 +228,9 @@ export function PrintableReportSheet({
           </div>
 
           {/* Kepala Sekolah */}
-          <div className="mt-1.5 flex flex-col items-center text-center">
-            <p>Mengetahui</p>
-            <p>Kepala Sekolah</p>
+          <div className="mt-[10mm] w-full flex flex-col items-center justify-center text-center">
+            <p className="text-center">Mengetahui</p>
+            <p className="text-center">Kepala Sekolah</p>
             <div className="my-1.5 h-[56px] flex items-center justify-center">
               {printOptions.showQrSignatures && (
                 <QrCodeSvg
@@ -237,20 +240,22 @@ export function PrintableReportSheet({
                 />
               )}
             </div>
-            <p className="font-bold underline decoration-1 underline-offset-2">
+            <p className="font-bold underline decoration-1 underline-offset-2 text-center">
               {school.kepalaSekolahNama || '-'}
             </p>
-            <p>NIP. {school.kepalaSekolahNip || '-'}</p>
+            <p className="text-center">NIP. {school.kepalaSekolahNip || '-'}</p>
           </div>
         </div>
       </div>
 
       {/* Bottom Page Footer */}
-      <div className="report-sheet-footer-mono pt-4 mt-4 flex items-center justify-between text-[9.5px] font-bold text-[#1f2937]">
-        <div>
-          {effectiveKelas} &nbsp;|&nbsp; {student.name.toUpperCase()} &nbsp;|&nbsp; {student.nis}
+      <div className="report-sheet-footer-mono pt-4 mt-4 text-[0.9em] font-bold italic text-black">
+        <div className="border-t border-black pt-1.5 flex items-center justify-between">
+          <div>
+            {effectiveKelas} &nbsp;|&nbsp; {student.name.toUpperCase()} &nbsp;|&nbsp; {student.nis}
+          </div>
+          <div>Halaman &nbsp;&nbsp;: {pageNumber}</div>
         </div>
-        <div>Halaman &nbsp;&nbsp;: {pageNumber}</div>
       </div>
     </article>
   );
