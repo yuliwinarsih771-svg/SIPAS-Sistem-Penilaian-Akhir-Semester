@@ -51,7 +51,6 @@ interface FinalReportInputViewProps {
   onSaveExistingStudent: (updated: Student) => Promise<void>;
   onUpdateSubjects?: (subjects: Subject[]) => void;
   onSaveSubjectsNow?: (subjects: Subject[]) => Promise<void>;
-  allowStudentSubjectSelection?: boolean;
   onPrintFinalReport?: (studentId: string) => void;
   printActionLabel?: string;
   externalTarget?: { mode: 'new' | 'existing'; studentId?: string; nonce: number } | null;
@@ -312,7 +311,6 @@ export function FinalReportInputView({
   onSaveExistingStudent,
   onUpdateSubjects,
   onSaveSubjectsNow,
-  allowStudentSubjectSelection = true,
   onPrintFinalReport,
   printActionLabel,
   externalTarget,
@@ -427,19 +425,13 @@ export function FinalReportInputView({
   );
 
   const visibleWajibSubjects = useMemo(
-    () =>
-      allowStudentSubjectSelection
-        ? wajibSubjects.filter((s) => enrolledSet.has(s.id))
-        : wajibSubjects,
-    [wajibSubjects, enrolledSet, allowStudentSubjectSelection]
+    () => wajibSubjects.filter((s) => enrolledSet.has(s.id)),
+    [wajibSubjects, enrolledSet]
   );
 
   const visiblePilihanSubjects = useMemo(
-    () =>
-      allowStudentSubjectSelection
-        ? pilihanSubjects.filter((s) => enrolledSet.has(s.id))
-        : pilihanSubjects,
-    [pilihanSubjects, enrolledSet, allowStudentSubjectSelection]
+    () => pilihanSubjects.filter((s) => enrolledSet.has(s.id)),
+    [pilihanSubjects, enrolledSet]
   );
 
   const visibleAllSubjects = useMemo(
@@ -683,40 +675,6 @@ export function FinalReportInputView({
     } finally {
       setSavingSubjectsGroup(null);
     }
-  }
-
-  function handleRemoveQuickSubject(subj: Subject) {
-    if (!onUpdateSubjects && !onSaveSubjectsNow) return;
-    const baseSubjects = subjectsLatestRef.current;
-    if (baseSubjects.length <= 1) {
-      setErrorMessage('Minimal harus tersisa satu mata pelajaran pada rapor.');
-      return;
-    }
-    const groupKey: 'wajib' | 'pilihan' = subj.group.toLowerCase().includes('pilihan')
-      ? 'pilihan'
-      : 'wajib';
-    const nextSubjects = baseSubjects
-      .filter((s) => s.id !== subj.id)
-      .map((s, idx) => ({ ...s, order: idx + 1 }));
-    subjectsLatestRef.current = nextSubjects;
-    pendingAddedSubjectIdsRef.current = pendingAddedSubjectIdsRef.current.filter(
-      (id) => id !== subj.id
-    );
-    onUpdateSubjects?.(nextSubjects);
-    setDraft((prev) => ({
-      ...prev,
-      enrolledSubjectIds: (prev.enrolledSubjectIds ?? baseSubjects.map((s) => s.id)).filter(
-        (id) => id !== subj.id
-      ),
-    }));
-    setSubjectsDirtyGroup((prev) => ({ ...prev, [groupKey]: true }));
-    setSubjectFeedback({
-      group: groupKey,
-      type: 'success',
-      message: `Mata pelajaran "${subj.name}" dihapus dari daftar. Klik tombol Simpan di samping untuk menyimpan perubahan.`,
-    });
-    setStatusMessage(`Mata pelajaran "${subj.name}" dihapus dari daftar.`);
-    setErrorMessage(null);
   }
 
   function handleSwitchTarget(nextTarget: 'new' | 'existing') {
@@ -1148,21 +1106,7 @@ export function FinalReportInputView({
             {no}
           </td>
           <td className="py-3 px-4 border-r border-slate-200">
-            <div className="flex items-start justify-between gap-2">
-              <p className="font-medium text-slate-900 leading-snug">{subj.name}</p>
-              {(onUpdateSubjects || onSaveSubjectsNow) && (
-                <button
-                  type="button"
-                  onClick={() => handleRemoveQuickSubject(subj)}
-                  disabled={savingSubjectsGroup !== null}
-                  title={`Hapus ${subj.name} dari daftar`}
-                  aria-label={`Hapus ${subj.name} dari daftar`}
-                  className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 transition-colors shrink-0 disabled:opacity-40"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+            <p className="font-medium text-slate-900 leading-snug">{subj.name}</p>
             {sumatifAvg !== null && (
               <p className="mt-1 text-[11px] text-slate-500 font-mono-num">
                 Rerata Sumatif: {formatScore(sumatifAvg)}
@@ -1705,21 +1649,19 @@ export function FinalReportInputView({
                   Nomor urut Mata Pelajaran Pilihan dimulai ulang dari angka 1, diikuti kotak Kokurikuler.
                 </p>
               </div>
-              {allowStudentSubjectSelection && (
-                <button
-                  type="button"
-                  onClick={() => setShowPilihanSelector((prev) => !prev)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 whitespace-nowrap shrink-0"
-                >
-                  <ListChecks className="w-3.5 h-3.5 text-blue-800" />
-                  {showPilihanSelector
-                    ? 'Tutup Filter Mapel'
-                    : `Pilih Mapel Siswa (${visibleAllSubjects.length}/${subjects.length})`}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setShowPilihanSelector((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 whitespace-nowrap shrink-0"
+              >
+                <ListChecks className="w-3.5 h-3.5 text-blue-800" />
+                {showPilihanSelector
+                  ? 'Tutup Filter Mapel'
+                  : `Pilih Mapel Siswa (${visibleAllSubjects.length}/${subjects.length})`}
+              </button>
             </div>
 
-            {allowStudentSubjectSelection && showPilihanSelector && (
+            {showPilihanSelector && (
               <div className="p-4 bg-slate-50 border-b border-slate-200 space-y-2">
                 <p className="text-xs font-semibold text-slate-800">
                   Centang mata pelajaran yang diikuti siswa pada rapor ini:

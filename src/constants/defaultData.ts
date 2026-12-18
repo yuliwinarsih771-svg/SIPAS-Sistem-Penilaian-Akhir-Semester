@@ -132,15 +132,6 @@ export function buildKurikulumMerdekaFaseFSubjects(existingSubjects: Subject[]):
 export function resolveRaporAkhirSubjects(existingSubjects: Subject[]): Subject[] {
   const hasWajib = existingSubjects.some((s) => s.group.toLowerCase().includes('wajib'));
   const hasPilihan = existingSubjects.some((s) => s.group.toLowerCase().includes('pilihan'));
-  const hasLegacyUmum = existingSubjects.some(
-    (s) =>
-      !s.group.toLowerCase().includes('wajib') &&
-      !s.group.toLowerCase().includes('pilihan') &&
-      LEGACY_ONLY_SUBJECT_IDS.has(s.id)
-  );
-  if ((hasWajib || hasPilihan) && !hasLegacyUmum) {
-    return existingSubjects;
-  }
   if (hasWajib && hasPilihan) {
     return existingSubjects;
   }
@@ -150,17 +141,8 @@ export function resolveRaporAkhirSubjects(existingSubjects: Subject[]): Subject[
 export function normalizeStudentEnrollmentForRapor<T extends { enrolledSubjectIds: string[] }>(
   student: T,
   rawSubjects: Subject[],
-  raporSubjects: Subject[],
-  forceMatchRaporSubjects = false
+  raporSubjects: Subject[]
 ): T {
-  const raporIds = raporSubjects.map((s) => s.id);
-  if (forceMatchRaporSubjects) {
-    return {
-      ...student,
-      enrolledSubjectIds: raporIds,
-    };
-  }
-
   const hasWajib = rawSubjects.some((s) => s.group.toLowerCase().includes('wajib'));
   const hasPilihan = rawSubjects.some((s) => s.group.toLowerCase().includes('pilihan'));
   if (hasWajib && hasPilihan) {
@@ -173,7 +155,7 @@ export function normalizeStudentEnrollmentForRapor<T extends { enrolledSubjectId
   if (prevIds.length === 0 || (hasLegacyOnly && !hasFaseFExclusive)) {
     return {
       ...student,
-      enrolledSubjectIds: raporIds,
+      enrolledSubjectIds: raporSubjects.map((s) => s.id),
     };
   }
   return student;

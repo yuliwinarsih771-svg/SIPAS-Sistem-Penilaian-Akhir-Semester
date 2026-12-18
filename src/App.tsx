@@ -568,39 +568,8 @@ export default function App() {
     }
 
     void loadWorkspace();
-    let refreshIntervalId: number | undefined;
-    let onFocusRefresh: (() => void) | undefined;
-
-    if (authUser?.authProvider !== 'firebase' && authUser?.role === 'input_rapor') {
-      const refreshInputRaporWorkspace = async () => {
-        try {
-          const data = await fetchInputRaporWorkspace();
-          if (cancelled) return;
-          setDatabase({
-            school: data.school,
-            subjects: data.subjects,
-            students: data.students,
-            printOptions: data.printOptions ?? DEFAULT_DATABASE.printOptions,
-            waliKelasAccounts: data.waliKelasAccounts,
-            inputRaporEntries: data.inputRaporEntries ?? [],
-          });
-        } catch {
-          // Ignore transient polling failures
-        }
-      };
-      refreshIntervalId = window.setInterval(() => {
-        void refreshInputRaporWorkspace();
-      }, 20000);
-      onFocusRefresh = () => {
-        void refreshInputRaporWorkspace();
-      };
-      window.addEventListener('focus', onFocusRefresh);
-    }
-
     return () => {
       cancelled = true;
-      if (refreshIntervalId !== undefined) window.clearInterval(refreshIntervalId);
-      if (onFocusRefresh) window.removeEventListener('focus', onFocusRefresh);
       firestoreUnsubRef.current?.();
       firestoreUnsubRef.current = null;
       sheetUnsubRef.current?.();
@@ -840,10 +809,6 @@ export default function App() {
         if (isCloudMode) {
           const { saveSubjectsListFirestore } = await loadFirestoreDb();
           await saveSubjectsListFirestore(pendingSubjects, databaseRef.current);
-          const hasToken = await ensureServerAdminToken(false).catch(() => false);
-          if (hasToken) {
-            await saveSubjectsListApi(pendingSubjects).catch(() => null);
-          }
         } else {
           const res = await saveSubjectsListApi(pendingSubjects);
           setDatabase((prev) => ({ ...prev, subjects: res.subjects }));

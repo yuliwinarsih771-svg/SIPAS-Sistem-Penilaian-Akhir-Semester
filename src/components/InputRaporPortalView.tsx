@@ -108,7 +108,7 @@ export function InputRaporPortalView({
   const effectiveStudents = useMemo(
     () =>
       students.map((s) =>
-        normalizeStudentEnrollmentForRapor(s, subjects, effectiveSubjects, true)
+        normalizeStudentEnrollmentForRapor(s, subjects, effectiveSubjects)
       ),
     [students, subjects, effectiveSubjects]
   );
@@ -692,7 +692,6 @@ export function InputRaporPortalView({
             selectedClass={selectedClass}
             availableClasses={availableClasses}
             waliKelasAccounts={waliKelasAccounts}
-            allowStudentSubjectSelection={false}
             onSelectClass={setSelectedClass}
             onCreateStudentReport={async (studentData) => {
               const created = await onCreateStudentReport(studentData);
