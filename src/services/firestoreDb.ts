@@ -1803,7 +1803,15 @@ export async function saveSubjectsListFirestore(
   const waliAccounts = currentDb.waliKelasAccounts ?? [];
   const allowedViewerEmails = collectAllViewerEmails(waliAccounts);
   const waliMap = collectWaliEmailsByClass(waliAccounts);
-  const prevIds = new Set(currentDb.subjects.map((s) => s.id));
+  const prevIds = new Set(currentDb.subjects.map((s) => toFirestoreDocId(s.id, 'sub')));
+  try {
+    const existingSnap = await getDocs(collection(db, 'subjects'));
+    for (const d of existingSnap.docs) {
+      prevIds.add(d.id);
+    }
+  } catch {
+    // Fallback to in-memory subject IDs if snapshot read is unavailable
+  }
   const nextIds = new Set(nextSubjects.map((s) => toFirestoreDocId(s.id, 'sub')));
 
   const normalizedSubjects: Subject[] = nextSubjects.map((s, idx) => ({
@@ -1815,9 +1823,8 @@ export async function saveSubjectsListFirestore(
 
   const ops: BatchOp[] = [];
   for (const prevId of prevIds) {
-    const safePrev = toFirestoreDocId(prevId, 'sub');
-    if (!nextIds.has(safePrev)) {
-      ops.push((batch) => batch.delete(doc(db, 'subjects', safePrev)));
+    if (!nextIds.has(prevId)) {
+      ops.push((batch) => batch.delete(doc(db, 'subjects', prevId)));
     }
   }
 

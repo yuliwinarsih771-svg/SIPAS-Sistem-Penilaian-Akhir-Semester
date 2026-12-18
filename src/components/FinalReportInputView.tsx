@@ -50,6 +50,7 @@ interface FinalReportInputViewProps {
   onCreateStudentReport: (studentData: Omit<Student, 'id'>) => Promise<Student>;
   onSaveExistingStudent: (updated: Student) => Promise<void>;
   onUpdateSubjects?: (subjects: Subject[]) => void;
+  onSaveSubjectsNow?: (subjects: Subject[]) => Promise<void>;
   onPrintFinalReport?: (studentId: string) => void;
   printActionLabel?: string;
   externalTarget?: { mode: 'new' | 'existing'; studentId?: string; nonce: number } | null;
@@ -309,6 +310,7 @@ export function FinalReportInputView({
   onCreateStudentReport,
   onSaveExistingStudent,
   onUpdateSubjects,
+  onSaveSubjectsNow,
   onPrintFinalReport,
   printActionLabel,
   externalTarget,
@@ -339,7 +341,20 @@ export function FinalReportInputView({
   const [batchFileName, setBatchFileName] = useState<string | null>(null);
   const [batchDuplicateMode, setBatchDuplicateMode] = useState<'update' | 'skip' | 'add'>('update');
   const [batchSaving, setBatchSaving] = useState(false);
+  const [savingSubjectsGroup, setSavingSubjectsGroup] = useState<'wajib' | 'pilihan' | null>(null);
+  const [subjectsDirtyGroup, setSubjectsDirtyGroup] = useState<{ wajib: boolean; pilihan: boolean }>({
+    wajib: false,
+    pilihan: false,
+  });
+  const [subjectFeedback, setSubjectFeedback] = useState<{
+    group: 'wajib' | 'pilihan';
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const subjectsLatestRef = useRef<Subject[]>(subjects);
+  subjectsLatestRef.current = subjects;
+  const pendingAddedSubjectIdsRef = useRef<string[]>([]);
 
   const hasWajibPilihanStructure = useMemo(
     () =>
@@ -463,51 +478,203 @@ export function FinalReportInputView({
     return parseBatchRows(rows, subjects, school, defaultKelas);
   }, [batchManualRows, batchText, subjects, school, defaultKelas]);
 
-  function handleApplyFaseFPreset() {
-    if (!onUpdateSubjects) return;
-    const nextSubjects = buildKurikulumMerdekaFaseFSubjects(subjects);
-    onUpdateSubjects(nextSubjects);
+  async function handleApplyFaseFPreset() {
+    if (!onUpdateSubjects && !onSaveSubjectsNow) return;
+    const nextSubjects = buildKurikulumMerdekaFaseFSubjects(subjectsLatestRef.current);
+    subjectsLatestRef.current = nextSubjects;
+    onUpdateSubjects?.(nextSubjects);
     setDraft((prev) => ({
       ...prev,
       enrolledSubjectIds: nextSubjects.map((s) => s.id),
     }));
+    if (onSaveSubjectsNow) {
+      setSavingSubjectsGroup('wajib');
+      try {
+        await onSaveSubjectsNow(nextSubjects);
+        setSubjectsDirtyGroup({ wajib: false, pilihan: false });
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyimpan struktur mata pelajaran Wajib & Pilihan.'
+        );
+        return;
+      } finally {
+        setSavingSubjectsGroup(null);
+      }
+    }
     setStatusMessage(
-      'Struktur mata pelajaran Mata Pelajaran Wajib (1–9) & Mata Pelajaran Pilihan (1–5) telah diterapkan.'
+      'Struktur mata pelajaran Mata Pelajaran Wajib (1–9) & Mata Pelajaran Pilihan (1–5) telah diterapkan dan disimpan.'
     );
     setErrorMessage(null);
   }
 
-  function handleAddQuickSubject(groupName: string, rawName: string, clearFn: () => void) {
-    if (!onUpdateSubjects) return;
-    const cleaned = rawName.trim();
-    if (!cleaned) return;
+  function buildQuickSubject(
+    groupName: string,
+    cleaned: string,
+    existingList: Subject[]
+  ): Subject {
     const slug = cleaned
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '_')
       .replace(/^_+|_+$/g, '')
       .slice(0, 24);
-    const id = subjects.some((s) => s.id === slug)
+    const id = existingList.some((s) => s.id === slug)
       ? `${slug}_${Date.now().toString(36)}`
       : slug || `mapel_${Date.now().toString(36)}`;
 
-    const newSubj: Subject = {
+    return {
       id,
       name: cleaned,
       group: groupName,
-      order: subjects.length + 1,
+      order: existingList.length + 1,
       teacherUsername: `guru_${id.slice(0, 20)}`,
       teacherEmail: '',
       teacherName: `Guru ${cleaned}`,
       teacherNip: '',
     };
-    const nextSubjects = [...subjects, newSubj];
-    onUpdateSubjects(nextSubjects);
+  }
+
+  function handleAddQuickSubject(
+    groupName: string,
+    rawName: string,
+    clearFn: () => void,
+    groupKey: 'wajib' | 'pilihan'
+  ) {
+    if (!onUpdateSubjects && !onSaveSubjectsNow) return;
+    const cleaned = rawName.trim();
+    if (!cleaned) {
+      setSubjectFeedback({
+        group: groupKey,
+        type: 'error',
+        message: 'Ketik nama mata pelajaran terlebih dahulu sebelum menambahkan.',
+      });
+      return;
+    }
+    const baseSubjects = subjectsLatestRef.current;
+    const newSubj = buildQuickSubject(groupName, cleaned, baseSubjects);
+    const nextSubjects = [...baseSubjects, newSubj];
+    subjectsLatestRef.current = nextSubjects;
+    if (!pendingAddedSubjectIdsRef.current.includes(newSubj.id)) {
+      pendingAddedSubjectIdsRef.current = [...pendingAddedSubjectIdsRef.current, newSubj.id];
+    }
+    onUpdateSubjects?.(nextSubjects);
     setDraft((prev) => ({
       ...prev,
-      enrolledSubjectIds: [...(prev.enrolledSubjectIds ?? subjects.map((s) => s.id)), id],
+      enrolledSubjectIds: [...(prev.enrolledSubjectIds ?? baseSubjects.map((s) => s.id)), newSubj.id],
     }));
     clearFn();
+    setSubjectsDirtyGroup((prev) => ({ ...prev, [groupKey]: true }));
+    setSubjectFeedback({
+      group: groupKey,
+      type: 'success',
+      message: `Mata pelajaran "${cleaned}" ditambahkan ke daftar. Klik tombol Simpan di samping untuk menyimpan perubahan.`,
+    });
     setStatusMessage(`Mata pelajaran "${cleaned}" ditambahkan ke ${groupName}.`);
+    setErrorMessage(null);
+  }
+
+  async function handleSaveSubjectsGroup(groupKey: 'wajib' | 'pilihan') {
+    if (!onUpdateSubjects && !onSaveSubjectsNow) return;
+    const groupName = groupKey === 'wajib' ? WAJIB_SUBJECT_GROUP : PILIHAN_SUBJECT_GROUP;
+    const rawPendingName = groupKey === 'wajib' ? newWajibName : newPilihanName;
+    const cleanedPending = rawPendingName.trim();
+
+    let nextSubjects = subjectsLatestRef.current;
+
+    if (cleanedPending) {
+      const newSubj = buildQuickSubject(groupName, cleanedPending, nextSubjects);
+      nextSubjects = [...nextSubjects, newSubj];
+      subjectsLatestRef.current = nextSubjects;
+      if (!pendingAddedSubjectIdsRef.current.includes(newSubj.id)) {
+        pendingAddedSubjectIdsRef.current = [...pendingAddedSubjectIdsRef.current, newSubj.id];
+      }
+      setDraft((prev) => ({
+        ...prev,
+        enrolledSubjectIds: [
+          ...(prev.enrolledSubjectIds ?? subjectsLatestRef.current.map((s) => s.id)),
+          newSubj.id,
+        ],
+      }));
+      if (groupKey === 'wajib') {
+        setNewWajibName('');
+      } else {
+        setNewPilihanName('');
+      }
+      onUpdateSubjects?.(nextSubjects);
+    }
+
+    if (nextSubjects.length === 0) {
+      setSubjectFeedback({
+        group: groupKey,
+        type: 'error',
+        message: 'Belum ada mata pelajaran untuk disimpan.',
+      });
+      return;
+    }
+
+    setSavingSubjectsGroup(groupKey);
+    setErrorMessage(null);
+    setSubjectFeedback(null);
+
+    try {
+      if (onSaveSubjectsNow) {
+        await onSaveSubjectsNow(nextSubjects);
+      } else if (onUpdateSubjects) {
+        onUpdateSubjects(nextSubjects);
+      }
+
+      if (entryTarget === 'existing' && pendingAddedSubjectIdsRef.current.length > 0) {
+        const persistedTarget = students.find((s) => s.id === selectedExistingId);
+        if (
+          persistedTarget &&
+          Array.isArray(persistedTarget.enrolledSubjectIds) &&
+          persistedTarget.enrolledSubjectIds.length > 0
+        ) {
+          const mergedSet = new Set(persistedTarget.enrolledSubjectIds);
+          let addedToStudent = false;
+          for (const addedId of pendingAddedSubjectIdsRef.current) {
+            if (!mergedSet.has(addedId)) {
+              mergedSet.add(addedId);
+              addedToStudent = true;
+            }
+          }
+          if (addedToStudent) {
+            await onSaveExistingStudent({
+              ...persistedTarget,
+              enrolledSubjectIds: Array.from(mergedSet),
+            });
+          }
+        }
+      }
+
+      pendingAddedSubjectIdsRef.current = [];
+      setSubjectsDirtyGroup((prev) => ({ ...prev, [groupKey]: false }));
+      const label =
+        groupKey === 'wajib' ? 'Mata Pelajaran Wajib' : 'Mata Pelajaran Pilihan';
+      const detail = cleanedPending
+        ? `Perubahan dan mata pelajaran baru "${cleanedPending}" pada ${label} berhasil disimpan.`
+        : `Perubahan daftar ${label} berhasil disimpan.`;
+      setSubjectFeedback({
+        group: groupKey,
+        type: 'success',
+        message: detail,
+      });
+      setStatusMessage(detail);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyimpan perubahan daftar mata pelajaran.';
+      setSubjectFeedback({
+        group: groupKey,
+        type: 'error',
+        message: msg,
+      });
+      setErrorMessage(msg);
+    } finally {
+      setSavingSubjectsGroup(null);
+    }
   }
 
   function handleSwitchTarget(nextTarget: 'new' | 'existing') {
@@ -1054,12 +1221,13 @@ export function FinalReportInputView({
             </button>
           </div>
 
-          {onUpdateSubjects && !hasWajibPilihanStructure && (
+          {(onUpdateSubjects || onSaveSubjectsNow) && !hasWajibPilihanStructure && (
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={handleApplyFaseFPreset}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0"
+                onClick={() => void handleApplyFaseFPreset()}
+                disabled={savingSubjectsGroup !== null}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 Terapkan Mapel Wajib (1–9) &amp; Pilihan (1–5)
@@ -1396,38 +1564,77 @@ export function FinalReportInputView({
               </table>
             </div>
 
-            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              {onUpdateSubjects ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    maxLength={100}
-                    value={newWajibName}
-                    onChange={(e) => setNewWajibName(e.target.value)}
-                    placeholder="Tambah Mata Pelajaran Wajib baru..."
-                    className="px-3 py-1.5 text-xs border border-slate-200 rounded-md bg-white focus:outline-none focus:border-blue-700 min-w-[230px]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleAddQuickSubject(WAJIB_SUBJECT_GROUP, newWajibName, () =>
-                        setNewWajibName('')
-                      )
-                    }
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-blue-800 bg-white border border-blue-200 rounded-md hover:bg-blue-50 whitespace-nowrap shrink-0"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Tambah Mapel Wajib
-                  </button>
-                </div>
-              ) : (
-                <span className="text-xs text-slate-500">
-                  Daftar Mata Pelajaran Wajib diatur oleh Admin Sekolah
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                {onUpdateSubjects || onSaveSubjectsNow ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      maxLength={100}
+                      value={newWajibName}
+                      onChange={(e) => setNewWajibName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddQuickSubject(
+                            WAJIB_SUBJECT_GROUP,
+                            newWajibName,
+                            () => setNewWajibName(''),
+                            'wajib'
+                          );
+                        }
+                      }}
+                      placeholder="Tambah Mata Pelajaran Wajib baru..."
+                      className="px-3 py-1.5 text-xs border border-slate-200 rounded-md bg-white focus:outline-none focus:border-blue-700 min-w-[230px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleAddQuickSubject(
+                          WAJIB_SUBJECT_GROUP,
+                          newWajibName,
+                          () => setNewWajibName(''),
+                          'wajib'
+                        )
+                      }
+                      disabled={savingSubjectsGroup !== null}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-blue-800 bg-white border border-blue-200 rounded-md hover:bg-blue-50 whitespace-nowrap shrink-0 disabled:opacity-50"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Tambah Mapel Wajib
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveSubjectsGroup('wajib')}
+                      disabled={savingSubjectsGroup !== null}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                        subjectsDirtyGroup.wajib
+                          ? 'bg-blue-800 hover:bg-blue-900 ring-2 ring-blue-300'
+                          : 'bg-blue-800 hover:bg-blue-900'
+                      }`}
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      {savingSubjectsGroup === 'wajib' ? 'Menyimpan...' : 'Simpan'}
+                    </button>
+                  </div>
+                ) : (
+                  <span className="text-xs text-slate-500">
+                    Daftar Mata Pelajaran Wajib diatur oleh Admin Sekolah
+                  </span>
+                )}
+                <span className="text-xs text-slate-500 font-mono-num">
+                  KKTP Sekolah: {school.kkmDefault}
                 </span>
+              </div>
+              {subjectFeedback?.group === 'wajib' && (
+                <p
+                  className={`text-xs font-medium ${
+                    subjectFeedback.type === 'error' ? 'text-red-700' : 'text-emerald-700'
+                  }`}
+                >
+                  {subjectFeedback.message}
+                </p>
               )}
-              <span className="text-xs text-slate-500 font-mono-num">
-                KKTP Sekolah: {school.kkmDefault}
-              </span>
             </div>
           </div>
 
@@ -1503,28 +1710,67 @@ export function FinalReportInputView({
               </table>
             </div>
 
-            {onUpdateSubjects && (
-              <div className="px-5 py-3 bg-slate-50 border-t border-b border-slate-200 flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  maxLength={100}
-                  value={newPilihanName}
-                  onChange={(e) => setNewPilihanName(e.target.value)}
-                  placeholder="Tambah Mata Pelajaran Pilihan baru..."
-                  className="px-3 py-1.5 text-xs border border-slate-200 rounded-md bg-white focus:outline-none focus:border-blue-700 min-w-[230px]"
-                />
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleAddQuickSubject(PILIHAN_SUBJECT_GROUP, newPilihanName, () =>
-                      setNewPilihanName('')
-                    )
-                  }
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-blue-800 bg-white border border-blue-200 rounded-md hover:bg-blue-50 whitespace-nowrap shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Tambah Mapel Pilihan
-                </button>
+            {(onUpdateSubjects || onSaveSubjectsNow) && (
+              <div className="px-5 py-3 bg-slate-50 border-t border-b border-slate-200 space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={newPilihanName}
+                    onChange={(e) => setNewPilihanName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddQuickSubject(
+                          PILIHAN_SUBJECT_GROUP,
+                          newPilihanName,
+                          () => setNewPilihanName(''),
+                          'pilihan'
+                        );
+                      }
+                    }}
+                    placeholder="Tambah Mata Pelajaran Pilihan baru..."
+                    className="px-3 py-1.5 text-xs border border-slate-200 rounded-md bg-white focus:outline-none focus:border-blue-700 min-w-[230px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleAddQuickSubject(
+                        PILIHAN_SUBJECT_GROUP,
+                        newPilihanName,
+                        () => setNewPilihanName(''),
+                        'pilihan'
+                      )
+                    }
+                    disabled={savingSubjectsGroup !== null}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-blue-800 bg-white border border-blue-200 rounded-md hover:bg-blue-50 whitespace-nowrap shrink-0 disabled:opacity-50"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Tambah Mapel Pilihan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveSubjectsGroup('pilihan')}
+                    disabled={savingSubjectsGroup !== null}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                      subjectsDirtyGroup.pilihan
+                        ? 'bg-blue-800 hover:bg-blue-900 ring-2 ring-blue-300'
+                        : 'bg-blue-800 hover:bg-blue-900'
+                    }`}
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {savingSubjectsGroup === 'pilihan' ? 'Menyimpan...' : 'Simpan'}
+                  </button>
+                </div>
+                {subjectFeedback?.group === 'pilihan' && (
+                  <p
+                    className={`text-xs font-medium ${
+                      subjectFeedback.type === 'error' ? 'text-red-700' : 'text-emerald-700'
+                    }`}
+                  >
+                    {subjectFeedback.message}
+                  </p>
+                )}
               </div>
             )}
 

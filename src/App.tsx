@@ -1063,6 +1063,16 @@ export default function App() {
     });
   }
 
+  async function handleSaveSubjectsNow(nextSubjects?: Subject[]) {
+    if (nextSubjects) {
+      pendingSubjectListRef.current = nextSubjects;
+      setDatabase((prev) => ({ ...prev, subjects: nextSubjects }));
+    } else if (!pendingSubjectListRef.current) {
+      pendingSubjectListRef.current = databaseRef.current.subjects;
+    }
+    await flushPendingSubjectsSave();
+  }
+
   async function handleSaveSubjectAccount(
     subjectId: string,
     payload: {
@@ -2295,6 +2305,7 @@ export default function App() {
                 onCreateStudentReport={handleCreateStudentReport}
                 onSaveExistingStudent={handleSaveStudentNow}
                 onUpdateSubjects={handleUpdateSubjects}
+                onSaveSubjectsNow={handleSaveSubjectsNow}
                 onPrintFinalReport={(id) => {
                   setSelectedStudentId(id);
                   handleUpdatePrintOptions({
@@ -2416,6 +2427,7 @@ export default function App() {
                 onUpdateSchool={handleUpdateSchool}
                 onSaveSchoolNow={handleSaveSchoolNow}
                 onUpdateSubjects={handleUpdateSubjects}
+                onSaveSubjectsNow={handleSaveSubjectsNow}
                 onRestoreDatabase={handleRestoreDatabase}
                 onResetDefault={handleResetDefault}
                 googleSheetConfig={googleSheetConfig}

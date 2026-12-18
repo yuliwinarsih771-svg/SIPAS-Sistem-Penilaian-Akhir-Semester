@@ -33,6 +33,7 @@ interface SettingsViewProps {
   onUpdateSchool: (school: SchoolConfig) => void;
   onSaveSchoolNow?: (school: SchoolConfig) => Promise<void> | void;
   onUpdateSubjects: (subjects: Subject[]) => void;
+  onSaveSubjectsNow?: (subjects: Subject[]) => Promise<void> | void;
   onRestoreDatabase: (db: SasDatabase) => Promise<void> | void;
   onResetDefault: () => void;
   googleSheetConfig?: GoogleSheetLinkConfig | null;
@@ -50,6 +51,7 @@ export function SettingsView({
   onUpdateSchool,
   onSaveSchoolNow,
   onUpdateSubjects,
+  onSaveSubjectsNow,
   onRestoreDatabase,
   onResetDefault,
   googleSheetConfig,
@@ -161,6 +163,35 @@ export function SettingsView({
 
   function updateSubjectField(id: string, field: 'name' | 'group', value: string) {
     onUpdateSubjects(subjects.map((s) => (s.id === id ? { ...s, [field]: value } : s)));
+  }
+
+  const [savingSubjects, setSavingSubjects] = useState(false);
+  const [subjectsFeedback, setSubjectsFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  async function handleSaveSubjectsListClick() {
+    setSavingSubjects(true);
+    setSubjectsFeedback(null);
+    try {
+      if (onSaveSubjectsNow) {
+        await onSaveSubjectsNow(subjects);
+      } else {
+        onUpdateSubjects(subjects);
+      }
+      setSubjectsFeedback({
+        type: 'success',
+        message: 'Daftar mata pelajaran berhasil disimpan ke database.',
+      });
+    } catch (err) {
+      setSubjectsFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Gagal menyimpan daftar mata pelajaran.',
+      });
+    } finally {
+      setSavingSubjects(false);
+    }
   }
 
   function removeSubject(id: string) {
@@ -470,14 +501,37 @@ export function SettingsView({
 
       {/* Subject List Manager */}
       <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-        <div>
-          <h3 className="text-sm font-semibold text-slate-900">
-            Daftar Mata Pelajaran ({subjects.length})
-          </h3>
-          <p className="text-xs text-slate-500">
-            Atur urutan, nama mata pelajaran, dan kelompok mapel pada rapor.
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Daftar Mata Pelajaran ({subjects.length})
+            </h3>
+            <p className="text-xs text-slate-500">
+              Atur urutan, nama mata pelajaran, dan kelompok mapel pada rapor.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleSaveSubjectsListClick()}
+            disabled={savingSubjects}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {savingSubjects ? 'Menyimpan...' : 'Simpan Daftar Mapel'}
+          </button>
         </div>
+
+        {subjectsFeedback && (
+          <div
+            className={`p-2.5 text-xs font-medium rounded-md border ${
+              subjectsFeedback.type === 'error'
+                ? 'bg-red-50 border-red-200 text-red-700'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+            }`}
+          >
+            {subjectsFeedback.message}
+          </div>
+        )}
 
         <form onSubmit={handleAddSubject} className="grid grid-cols-1 md:grid-cols-12 gap-3">
           <div className="md:col-span-5">
