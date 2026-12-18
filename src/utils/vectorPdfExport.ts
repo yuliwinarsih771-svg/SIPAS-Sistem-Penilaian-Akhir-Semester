@@ -368,10 +368,7 @@ function drawFinalReportForStudent(
     });
   }
 
-  const firstChoiceIdx = flattenedRows.findIndex((r) =>
-    r.groupTitle.toLowerCase().includes('pilihan')
-  );
-  const page1Limit = firstChoiceIdx > 0 && firstChoiceIdx <= 9 ? firstChoiceIdx : 9;
+  const page1Limit = 8;
   const needsTwoAcademicPages = flattenedRows.length > page1Limit;
   const page1Rows = needsTwoAcademicPages ? flattenedRows.slice(0, page1Limit) : flattenedRows;
   const page2Rows = needsTwoAcademicPages ? flattenedRows.slice(page1Limit) : [];

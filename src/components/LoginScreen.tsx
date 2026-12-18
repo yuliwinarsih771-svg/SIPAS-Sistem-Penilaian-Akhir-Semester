@@ -112,6 +112,8 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
 
       onAuthenticated(resolved);
     } catch (err) {
+      setGoogleAccessToken(null);
+      await signOut(auth).catch(() => {});
       const msg = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
       if (msg.includes('popup-closed-by-user')) {
         setErrorMsg('Jendela login Google ditutup sebelum selesai.');

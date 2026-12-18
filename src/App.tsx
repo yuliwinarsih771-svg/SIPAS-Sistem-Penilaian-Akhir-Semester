@@ -208,6 +208,7 @@ export default function App() {
   const [renameError, setRenameError] = useState<string | null>(null);
   const hasCheckedSheetMigrationRef = useRef(false);
   const hasFlushedPendingScoresRef = useRef(false);
+  const flushInFlightRef = useRef(false);
   const lastServerSyncSigRef = useRef('');
 
   const appName = getAppName(database.school.appName);
@@ -489,7 +490,8 @@ export default function App() {
                     err instanceof Error ? err.message : 'Gagal memuat data Input Data Rapor Jadi.'
                   );
                 }
-              }
+              },
+              authUser.accountId
             );
             return;
           }
@@ -542,7 +544,9 @@ export default function App() {
             school: data.school,
             subjects: data.subjects,
             students: data.students,
-            printOptions: DEFAULT_DATABASE.printOptions,
+            printOptions: data.printOptions ?? DEFAULT_DATABASE.printOptions,
+            waliKelasAccounts: data.waliKelasAccounts,
+            inputRaporEntries: data.inputRaporEntries ?? [],
           });
         } else {
           const data = await fetchTeacherWorkspace();
@@ -574,18 +578,20 @@ export default function App() {
     };
   }, [authUser]);
 
-  // Flush any teacher scores submitted via username/password portal into Cloud Firestore,
-  // then keep Express store snapshot aligned so password-logged-in teachers see live Cloud students/subjects.
+  // Flush any teacher/operator entries submitted via username/password portal into Cloud Firestore,
+  // then keep Express store snapshot aligned so password-logged-in users see live Cloud data across devices.
   useEffect(() => {
     if (!isCloudMode || authUser?.role !== 'admin' || !dataReady) return;
-    if (hasFlushedPendingScoresRef.current) return;
 
     let cancelled = false;
     async function flushPendingTeacherScores() {
-      const hasToken = await ensureServerAdminToken(false).catch(() => false);
-      if (!hasToken || cancelled) return;
+      if (flushInFlightRef.current || cancelled) return;
+      flushInFlightRef.current = true;
 
       try {
+        const hasToken = await ensureServerAdminToken(false).catch(() => false);
+        if (!hasToken || cancelled) return;
+
         const { pending } = await fetchPendingTeacherScoresApi();
         if (cancelled) return;
 
@@ -666,7 +672,26 @@ export default function App() {
 
           for (const item of pendingInputRapor) {
             if (cancelled) return;
-            await updateStudentFirestore(item.student, currentDb);
+            const matchedAcc = (currentDb.inputRaporAccounts ?? []).find(
+              (acc) =>
+                (item.accountId && acc.id === item.accountId) ||
+                (item.username && acc.username.toLowerCase() === item.username.toLowerCase()) ||
+                (item.student.lastInputByAccountId && acc.id === item.student.lastInputByAccountId)
+            );
+            const opAccountId = matchedAcc?.id || item.accountId || item.student.lastInputByAccountId;
+            const opUsername =
+              matchedAcc?.username || item.username || item.student.lastInputByUsername || '';
+            const opFullName = matchedAcc?.fullName || item.displayName || opUsername;
+            const operatorAccount =
+              opAccountId && opUsername
+                ? { id: opAccountId, username: opUsername, fullName: opFullName }
+                : undefined;
+
+            await updateStudentFirestore(
+              item.student,
+              currentDb,
+              operatorAccount ? { operatorAccount, source: 'sync' } : undefined
+            );
             processedInputAck.push({
               studentId: item.student.id,
               updatedAt: item.updatedAt,
@@ -678,18 +703,30 @@ export default function App() {
           }
         }
 
-        if (!cancelled) {
+        if (!cancelled && !hasFlushedPendingScoresRef.current) {
           hasFlushedPendingScoresRef.current = true;
           setPendingScoresFlushed(true);
         }
       } catch {
-        // Retry cleanly on next admin session if transient network/auth error occurred
+        // Retry cleanly on next cycle if transient network/auth error occurred
+      } finally {
+        flushInFlightRef.current = false;
       }
     }
 
     void flushPendingTeacherScores();
+    const intervalId = window.setInterval(() => {
+      void flushPendingTeacherScores();
+    }, 15000);
+    const onFocus = () => {
+      void flushPendingTeacherScores();
+    };
+    window.addEventListener('focus', onFocus);
+
     return () => {
       cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
     };
   }, [isCloudMode, authUser?.role, dataReady]);
 
@@ -856,7 +893,8 @@ export default function App() {
       const { deleteStudentFirestore } = await loadFirestoreDb();
       await deleteStudentFirestore(
         studentId,
-        databaseRef.current.subjects.map((s) => s.id)
+        databaseRef.current.subjects.map((s) => s.id),
+        (databaseRef.current.inputRaporAccounts ?? []).map((a) => a.id)
       );
       if (selectedStudentId === studentId) {
         const remaining = databaseRef.current.students.filter((s) => s.id !== studentId);
@@ -1582,6 +1620,7 @@ export default function App() {
           ...payload,
           id: saved.id,
           username: cleanUsername,
+          cloudMirror: true,
         }).catch(() => null);
       }
       return saved;
@@ -1619,7 +1658,19 @@ export default function App() {
   ): Promise<Student> {
     if (isCloudMode) {
       const { addStudentFirestore } = await loadFirestoreDb();
-      return addStudentFirestore(studentData, databaseRef.current, { isLimitedOperator: true });
+      const operatorAccount =
+        authUser?.accountId && authUser.username
+          ? {
+              id: authUser.accountId,
+              username: authUser.username,
+              fullName: authUser.displayName,
+            }
+          : undefined;
+      return addStudentFirestore(studentData, databaseRef.current, {
+        isLimitedOperator: true,
+        operatorAccount,
+        source: 'manual',
+      });
     }
     const res = await createInputRaporStudentApi(studentData);
     setDatabase((prev) => ({
@@ -1632,7 +1683,19 @@ export default function App() {
   async function handleOperatorSaveStudentNow(updated: Student): Promise<void> {
     if (isCloudMode) {
       const { updateStudentFirestore } = await loadFirestoreDb();
-      await updateStudentFirestore(updated, databaseRef.current, { isLimitedOperator: true });
+      const operatorAccount =
+        authUser?.accountId && authUser.username
+          ? {
+              id: authUser.accountId,
+              username: authUser.username,
+              fullName: authUser.displayName,
+            }
+          : undefined;
+      await updateStudentFirestore(updated, databaseRef.current, {
+        isLimitedOperator: true,
+        operatorAccount,
+        source: 'manual',
+      });
       return;
     }
     const res = await updateInputRaporStudentApi(updated);
@@ -1930,8 +1993,10 @@ export default function App() {
           email={authUser.email}
           displayName={authUser.displayName}
           school={database.school}
+          printOptions={database.printOptions}
           subjects={database.subjects}
           students={database.students}
+          waliKelasAccounts={database.waliKelasAccounts}
           onCreateStudentReport={handleOperatorCreateStudentReport}
           onSaveExistingStudent={handleOperatorSaveStudentNow}
           onSignOut={handleSignOut}

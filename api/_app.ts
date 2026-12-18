@@ -165,6 +165,8 @@ interface StudentRecord {
   kokurikuler?: string;
   ekstrakurikuler?: Array<{ name: string; description: string }>;
   tanggapanOrangTua?: string;
+  lastInputByAccountId?: string;
+  lastInputByUsername?: string;
 }
 
 interface AdminCredential {
@@ -191,6 +193,27 @@ interface InputRaporAccountRecord {
   fullName: string;
   note?: string;
   active: boolean;
+}
+
+interface InputRaporEntryRecord {
+  id: string;
+  accountId: string;
+  accountUsername: string;
+  accountName: string;
+  studentId: string;
+  studentName: string;
+  nis: string;
+  nisn?: string;
+  kelas: string;
+  semester?: string;
+  tahunPelajaran?: string;
+  filledSubjectsCount: number;
+  sakit: number;
+  izin: number;
+  tanpaKeterangan: number;
+  catatan: string;
+  source: 'manual' | 'import' | 'sync';
+  updatedAt: string;
 }
 
 interface GoogleSheetConfigRecord {
@@ -221,6 +244,9 @@ interface PendingWaliNoteSync {
 
 interface PendingInputRaporStudentSync {
   student: StudentRecord;
+  accountId?: string;
+  username?: string;
+  displayName?: string;
   updatedAt: string;
 }
 
@@ -232,6 +258,7 @@ interface StoreData {
   students: StudentRecord[];
   waliKelasAccounts?: WaliKelasAccountRecord[];
   inputRaporAccounts?: InputRaporAccountRecord[];
+  inputRaporEntries?: InputRaporEntryRecord[];
   googleSheetConfig?: GoogleSheetConfigRecord | null;
   pendingTeacherScores?: PendingTeacherScoreSync[];
   pendingWaliNotes?: PendingWaliNoteSync[];
@@ -245,6 +272,7 @@ interface AuthSessionPayload {
   subjectIds: string[];
   managedClasses?: string[];
   nip?: string;
+  accountId?: string;
   exp: number;
 }
 
@@ -375,6 +403,7 @@ async function fetchTeacherCredentialFromFirestore(username: string): Promise<{
 }
 
 async function fetchInputRaporCredentialFromFirestore(username: string): Promise<{
+  accountId: string;
   username: string;
   passwordHash: string;
   displayName: string;
@@ -390,6 +419,7 @@ async function fetchInputRaporCredentialFromFirestore(username: string): Promise
     if (!resp.ok) return null;
     const docJson = (await resp.json()) as {
       fields?: {
+        accountId?: { stringValue?: string };
         username?: { stringValue?: string };
         passwordHash?: { stringValue?: string };
         displayName?: { stringValue?: string };
@@ -400,6 +430,7 @@ async function fetchInputRaporCredentialFromFirestore(username: string): Promise
     const passwordHash = fields?.passwordHash?.stringValue?.trim() ?? '';
     if (!passwordHash) return null;
     return {
+      accountId: fields?.accountId?.stringValue?.trim() || '',
       username: fields?.username?.stringValue?.trim().toLowerCase() || username,
       passwordHash,
       displayName: fields?.displayName?.stringValue?.trim() || username,
@@ -881,6 +912,82 @@ function getClientInputRaporList(store: StoreData) {
     .sort((a, b) => a.fullName.localeCompare(b.fullName));
 }
 
+function countFilledStudentSubjects(st: StudentRecord): number {
+  const filled = new Set<string>();
+  for (const [subId, arr] of Object.entries(st.scores ?? {})) {
+    if (Array.isArray(arr) && arr.length > 0) filled.add(subId);
+  }
+  for (const [subId, val] of Object.entries(st.finalScores ?? {})) {
+    if (typeof val === 'number' && Number.isFinite(val)) filled.add(subId);
+  }
+  for (const [subId, note] of Object.entries(st.competencyNotes ?? {})) {
+    if (typeof note === 'string' && note.trim()) filled.add(subId);
+  }
+  return Math.max(0, Math.min(40, filled.size));
+}
+
+function resolveOperatorAccountMeta(
+  store: StoreData,
+  authUser: AuthSessionPayload
+): { id: string; username: string; fullName: string } | null {
+  if (authUser.role !== 'input_rapor') return null;
+  const matched = (store.inputRaporAccounts ?? []).find(
+    (acc) =>
+      (authUser.accountId && acc.id === authUser.accountId) ||
+      acc.username.toLowerCase() === authUser.username.toLowerCase()
+  );
+  if (matched) {
+    return {
+      id: matched.id,
+      username: matched.username,
+      fullName: matched.fullName || authUser.displayName,
+    };
+  }
+  return {
+    id: authUser.accountId || `irap_${authUser.username}`,
+    username: authUser.username,
+    fullName: authUser.displayName,
+  };
+}
+
+function upsertServerInputRaporEntry(
+  store: StoreData,
+  accountMeta: { id: string; username: string; fullName: string },
+  student: StudentRecord,
+  source: 'manual' | 'import' | 'sync',
+  updatedAt: string
+) {
+  const entries = Array.isArray(store.inputRaporEntries) ? [...store.inputRaporEntries] : [];
+  const filtered = entries.filter(
+    (e) => !(e.accountId === accountMeta.id && e.studentId === student.id)
+  );
+  filtered.unshift({
+    id: `${accountMeta.id}__${student.id}`,
+    accountId: accountMeta.id,
+    accountUsername: accountMeta.username,
+    accountName: accountMeta.fullName,
+    studentId: student.id,
+    studentName: student.name,
+    nis: student.nis,
+    ...(student.nisn ? { nisn: student.nisn } : {}),
+    kelas: student.kelas,
+    ...(student.semester || store.school.semester
+      ? { semester: student.semester || store.school.semester }
+      : {}),
+    ...(student.tahunPelajaran || store.school.tahunPelajaran
+      ? { tahunPelajaran: student.tahunPelajaran || store.school.tahunPelajaran }
+      : {}),
+    filledSubjectsCount: countFilledStudentSubjects(student),
+    sakit: student.attendance?.sakit ?? 0,
+    izin: student.attendance?.izin ?? 0,
+    tanpaKeterangan: student.attendance?.tanpaKeterangan ?? 0,
+    catatan: student.catatan ?? '',
+    source,
+    updatedAt,
+  });
+  store.inputRaporEntries = filtered;
+}
+
 // --- Auth Middlewares ---
 async function requireAuth(
   req: AuthenticatedRequest,
@@ -949,13 +1056,16 @@ async function requireAuth(
     } else if (payload.role === 'input_rapor') {
       const store = readStore();
       const matched = (store.inputRaporAccounts ?? []).find(
-        (acc) => acc.username.toLowerCase() === payload.username.toLowerCase()
+        (acc) =>
+          (payload.accountId && acc.id === payload.accountId) ||
+          acc.username.toLowerCase() === payload.username.toLowerCase()
       );
       if (matched) {
         if (matched.active === false) {
           res.status(401).json({ error: 'Akun Input Rapor ini telah dinonaktifkan oleh Admin.' });
           return;
         }
+        payload.accountId = matched.id;
         payload.displayName = matched.fullName || payload.displayName;
       }
     }
@@ -1196,6 +1306,7 @@ export function createApiApp(): Express {
         }
         const userSession = {
           role: 'input_rapor' as const,
+          accountId: matchedInputAcc.id,
           username: matchedInputAcc.username,
           displayName: matchedInputAcc.fullName || matchedInputAcc.username,
           subjectIds: [] as string[],
@@ -1253,10 +1364,30 @@ export function createApiApp(): Express {
           res.status(403).json({ error: 'Akun Input Rapor ini sedang dinonaktifkan oleh Admin.' });
           return;
         }
+        const existingLocalAcc = (store.inputRaporAccounts ?? []).find(
+          (a) =>
+            (cloudInputCred.accountId && a.id === cloudInputCred.accountId) ||
+            a.username.toLowerCase() === cloudInputCred.username.toLowerCase()
+        );
+        const resolvedAccountId =
+          cloudInputCred.accountId || existingLocalAcc?.id || `irap_${cloudInputCred.username}`;
+        if (!existingLocalAcc) {
+          if (!Array.isArray(store.inputRaporAccounts)) store.inputRaporAccounts = [];
+          store.inputRaporAccounts.push({
+            id: resolvedAccountId,
+            username: cloudInputCred.username,
+            email: '',
+            passwordHash: cloudInputCred.passwordHash,
+            fullName: cloudInputCred.displayName,
+            active: true,
+          });
+          writeStore(store);
+        }
         const userSession = {
           role: 'input_rapor' as const,
+          accountId: resolvedAccountId,
           username: cloudInputCred.username,
-          displayName: cloudInputCred.displayName,
+          displayName: existingLocalAcc?.fullName || cloudInputCred.displayName,
           subjectIds: [] as string[],
         };
         res.json({ token: signToken(userSession), user: userSession });
@@ -1540,10 +1671,29 @@ export function createApiApp(): Express {
         return;
       }
       const store = readStore();
+      const operatorMeta = resolveOperatorAccountMeta(store, authUser);
+      const scopedEntries =
+        authUser.role === 'admin'
+          ? (store.inputRaporEntries ?? [])
+          : (store.inputRaporEntries ?? []).filter(
+              (e) =>
+                (operatorMeta && e.accountId === operatorMeta.id) ||
+                e.accountUsername.toLowerCase() === authUser.username.toLowerCase()
+            );
+      const publicWaliProfiles = getClientWaliKelasList(store).map((w) => ({
+        id: w.id,
+        className: w.className,
+        username: w.username,
+        fullName: w.fullName,
+        nip: w.nip,
+      }));
       res.json({
         school: store.school,
+        printOptions: store.printOptions,
         subjects: store.subjects.map(toClientSubject),
         students: store.students,
+        waliKelasAccounts: publicWaliProfiles,
+        inputRaporEntries: scopedEntries,
       });
     }
   );
@@ -1571,6 +1721,7 @@ export function createApiApp(): Express {
       const nextKokurikuler = sanitizeStr(body.kokurikuler, 1500, '');
       const nextEkstrakurikuler = sanitizeEkstrakurikuler(body.ekstrakurikuler);
       const nextTanggapan = sanitizeStr(body.tanggapanOrangTua, 500, '');
+      const operatorMeta = resolveOperatorAccountMeta(store, authUser);
 
       const newStudent: StudentRecord = {
         id,
@@ -1619,6 +1770,12 @@ export function createApiApp(): Express {
           ? { ekstrakurikuler: nextEkstrakurikuler }
           : {}),
         ...(nextTanggapan ? { tanggapanOrangTua: nextTanggapan } : {}),
+        ...(operatorMeta
+          ? {
+              lastInputByAccountId: operatorMeta.id,
+              lastInputByUsername: operatorMeta.username,
+            }
+          : {}),
       };
 
       store.students.push(newStudent);
@@ -1626,10 +1783,25 @@ export function createApiApp(): Express {
       if (newStudent.kelas) clsSet.add(newStudent.kelas);
       store.school.classes = Array.from(clsSet).sort((a, b) => a.localeCompare(b));
 
+      const nowIso = new Date().toISOString();
+      if (operatorMeta) {
+        upsertServerInputRaporEntry(store, operatorMeta, newStudent, 'manual', nowIso);
+      }
+
       const pending = Array.isArray(store.pendingInputRaporStudents)
         ? store.pendingInputRaporStudents.filter((p) => p.student.id !== newStudent.id)
         : [];
-      pending.push({ student: newStudent, updatedAt: new Date().toISOString() });
+      pending.push({
+        student: newStudent,
+        ...(operatorMeta
+          ? {
+              accountId: operatorMeta.id,
+              username: operatorMeta.username,
+              displayName: operatorMeta.fullName,
+            }
+          : {}),
+        updatedAt: nowIso,
+      });
       store.pendingInputRaporStudents = pending;
 
       writeStore(store);
@@ -1697,6 +1869,7 @@ export function createApiApp(): Express {
         body.tanggapanOrangTua !== undefined
           ? sanitizeStr(body.tanggapanOrangTua, 500, '')
           : existing.tanggapanOrangTua;
+      const operatorMeta = resolveOperatorAccountMeta(store, authUser);
 
       const updatedStudent: StudentRecord = {
         ...existing,
@@ -1733,6 +1906,12 @@ export function createApiApp(): Express {
           ? { ekstrakurikuler: nextEkstrakurikuler }
           : { ekstrakurikuler: undefined }),
         ...(nextTanggapan ? { tanggapanOrangTua: nextTanggapan } : { tanggapanOrangTua: undefined }),
+        ...(operatorMeta
+          ? {
+              lastInputByAccountId: operatorMeta.id,
+              lastInputByUsername: operatorMeta.username,
+            }
+          : {}),
       };
 
       store.students[idx] = updatedStudent;
@@ -1742,10 +1921,25 @@ export function createApiApp(): Express {
         store.school.classes = Array.from(clsSet).sort((a, b) => a.localeCompare(b));
       }
 
+      const nowIso = new Date().toISOString();
+      if (operatorMeta) {
+        upsertServerInputRaporEntry(store, operatorMeta, updatedStudent, 'manual', nowIso);
+      }
+
       const pending = Array.isArray(store.pendingInputRaporStudents)
         ? store.pendingInputRaporStudents.filter((p) => p.student.id !== updatedStudent.id)
         : [];
-      pending.push({ student: updatedStudent, updatedAt: new Date().toISOString() });
+      pending.push({
+        student: updatedStudent,
+        ...(operatorMeta
+          ? {
+              accountId: operatorMeta.id,
+              username: operatorMeta.username,
+              displayName: operatorMeta.fullName,
+            }
+          : {}),
+        updatedAt: nowIso,
+      });
       store.pendingInputRaporStudents = pending;
 
       writeStore(store);
@@ -1767,6 +1961,7 @@ export function createApiApp(): Express {
         students: store.students,
         waliKelasAccounts: getClientWaliKelasList(store),
         inputRaporAccounts: getClientInputRaporList(store),
+        inputRaporEntries: store.inputRaporEntries ?? [],
       });
     }
   );
@@ -2209,6 +2404,11 @@ export function createApiApp(): Express {
       const studentId = String(req.params.studentId);
       const store = readStore();
       store.students = store.students.filter((s) => s.id !== studentId);
+      if (Array.isArray(store.inputRaporEntries)) {
+        store.inputRaporEntries = store.inputRaporEntries.filter(
+          (e) => e.studentId !== studentId
+        );
+      }
       writeStore(store);
       res.json({ ok: true });
     }
@@ -2765,7 +2965,7 @@ export function createApiApp(): Express {
 
       let target = store.inputRaporAccounts.find((a) => a.id === accountId);
       if (!target) {
-        if (!newPassword) {
+        if (!newPassword && req.body?.cloudMirror !== true) {
           res.status(404).json({ error: 'Akun tidak ditemukan.' });
           return;
         }
@@ -2811,6 +3011,9 @@ export function createApiApp(): Express {
       const accountId = String(req.params.accountId);
       const store = readStore();
       store.inputRaporAccounts = (store.inputRaporAccounts ?? []).filter((a) => a.id !== accountId);
+      store.inputRaporEntries = (store.inputRaporEntries ?? []).filter(
+        (e) => e.accountId !== accountId
+      );
       writeStore(store);
       res.json({
         ok: true,
@@ -3004,6 +3207,46 @@ export function createApiApp(): Express {
         store.inputRaporAccounts = restoredInput;
       }
 
+      if (Array.isArray(payload.inputRaporEntries)) {
+        const restoredEntries: InputRaporEntryRecord[] = [];
+        for (const raw of payload.inputRaporEntries as Array<Record<string, unknown>>) {
+          if (!raw || typeof raw !== 'object') continue;
+          const accountId = sanitizeStr(raw.accountId, 128, '');
+          const studentId = sanitizeStr(raw.studentId, 128, '');
+          const studentName = sanitizeStr(raw.studentName, 120, '');
+          if (!accountId || !studentId || !studentName) continue;
+          const srcRaw = sanitizeStr(raw.source, 20, 'manual');
+          const source: InputRaporEntryRecord['source'] =
+            srcRaw === 'import' || srcRaw === 'sync' ? srcRaw : 'manual';
+          restoredEntries.push({
+            id: sanitizeStr(raw.id, 128, `${accountId}__${studentId}`),
+            accountId,
+            accountUsername: sanitizeUsername(raw.accountUsername) ?? 'operator',
+            accountName: sanitizeStr(raw.accountName, 100, 'Operator'),
+            studentId,
+            studentName,
+            nis: sanitizeStr(raw.nis, 30, '-'),
+            ...(raw.nisn ? { nisn: sanitizeStr(raw.nisn, 30, '') } : {}),
+            kelas: sanitizeStr(raw.kelas, 30, store.school.kelas),
+            ...(raw.semester ? { semester: sanitizeStr(raw.semester, 10, '') } : {}),
+            ...(raw.tahunPelajaran
+              ? { tahunPelajaran: sanitizeStr(raw.tahunPelajaran, 20, '') }
+              : {}),
+            filledSubjectsCount: Math.max(0, Math.min(40, Number(raw.filledSubjectsCount) || 0)),
+            sakit: Math.max(0, Math.min(365, Math.floor(Number(raw.sakit) || 0))),
+            izin: Math.max(0, Math.min(365, Math.floor(Number(raw.izin) || 0))),
+            tanpaKeterangan: Math.max(
+              0,
+              Math.min(365, Math.floor(Number(raw.tanpaKeterangan) || 0))
+            ),
+            catatan: sanitizeStr(raw.catatan, 500, ''),
+            source,
+            updatedAt: sanitizeStr(raw.updatedAt, 64, new Date().toISOString()),
+          });
+        }
+        store.inputRaporEntries = restoredEntries;
+      }
+
       writeStore(store);
       res.json({
         school: store.school,
@@ -3012,6 +3255,7 @@ export function createApiApp(): Express {
         students: store.students,
         waliKelasAccounts: getClientWaliKelasList(store),
         inputRaporAccounts: getClientInputRaporList(store),
+        inputRaporEntries: store.inputRaporEntries ?? [],
       });
     }
   );
@@ -3146,6 +3390,7 @@ export function createApiApp(): Express {
       }
 
       fresh.inputRaporAccounts = prevStore.inputRaporAccounts ?? [];
+      fresh.inputRaporEntries = [];
       fresh.googleSheetConfig = prevStore.googleSheetConfig ?? null;
 
       writeStore(fresh);
@@ -3156,6 +3401,7 @@ export function createApiApp(): Express {
         students: fresh.students,
         waliKelasAccounts: getClientWaliKelasList(fresh),
         inputRaporAccounts: getClientInputRaporList(fresh),
+        inputRaporEntries: [],
       });
     }
   );

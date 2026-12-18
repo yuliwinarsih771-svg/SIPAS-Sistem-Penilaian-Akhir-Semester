@@ -51,6 +51,8 @@ interface FinalReportInputViewProps {
   onSaveExistingStudent: (updated: Student) => Promise<void>;
   onUpdateSubjects?: (subjects: Subject[]) => void;
   onPrintFinalReport?: (studentId: string) => void;
+  printActionLabel?: string;
+  externalTarget?: { mode: 'new' | 'existing'; studentId?: string; nonce: number } | null;
 }
 
 const DEFAULT_KOKURIKULER_SAMPLE =
@@ -308,6 +310,8 @@ export function FinalReportInputView({
   onSaveExistingStudent,
   onUpdateSubjects,
   onPrintFinalReport,
+  printActionLabel,
+  externalTarget,
 }: FinalReportInputViewProps) {
   const [inputMode, setInputMode] = useState<'single' | 'batch'>('single');
   const [entryTarget, setEntryTarget] = useState<'new' | 'existing'>('new');
@@ -351,6 +355,22 @@ export function FinalReportInputView({
         : students.filter((s) => (s.kelas || school.kelas || '').trim() === selectedClass),
     [students, selectedClass, school.kelas]
   );
+
+  useEffect(() => {
+    if (!externalTarget) return;
+    setInputMode('single');
+    setStatusMessage(null);
+    setErrorMessage(null);
+    if (externalTarget.mode === 'new') {
+      setEntryTarget('new');
+      setDraft(createBlankStudentDraft(school, subjects, defaultKelas));
+    } else {
+      setEntryTarget('existing');
+      if (externalTarget.studentId) {
+        setSelectedExistingId(externalTarget.studentId);
+      }
+    }
+  }, [externalTarget]);
 
   useEffect(() => {
     if (entryTarget === 'existing') {
@@ -1188,7 +1208,7 @@ export function FinalReportInputView({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  Simpan &amp; Cetak {summaryStats.pageCount} Halaman
+                  {printActionLabel || `Simpan & Cetak ${summaryStats.pageCount} Halaman`}
                 </button>
               )}
             </div>
@@ -1833,7 +1853,7 @@ export function FinalReportInputView({
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
                       <Printer className="w-3.5 h-3.5" />
-                      Simpan &amp; Cetak {summaryStats.pageCount} Halaman
+                      {printActionLabel || `Simpan & Cetak ${summaryStats.pageCount} Halaman`}
                     </button>
                   )}
                 </div>

@@ -56,7 +56,16 @@ service cloud.firestore {
     }
 
     function isInputRaporOperator() {
-      return isSignedIn() && exists(/databases/$(database)/documents/inputRaporAccess/$(authEmail()));
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/inputRaporAccess/$(authEmail()))
+        && get(/databases/$(database)/documents/inputRaporAccounts/$(get(/databases/$(database)/documents/inputRaporAccess/$(authEmail())).data.accountId)).data.active == true;
+    }
+
+    function isInputRaporAccountActiveOwner(accountId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/inputRaporAccess/$(authEmail()))
+        && get(/databases/$(database)/documents/inputRaporAccounts/$(accountId)).data.active == true
+        && get(/databases/$(database)/documents/inputRaporAccounts/$(accountId)).data.email == authEmail();
     }
 
     // --- Validation Blueprints ---
@@ -188,7 +197,8 @@ service cloud.firestore {
           'fase', 'semester', 'tahunPelajaran', 'sakit', 'izin',
           'tanpaKeterangan', 'catatan', 'kokurikuler', 'ekstrakurikuler',
           'tanggapanOrangTua', 'allowedTeacherEmails',
-          'allowedWaliEmails', 'enrolledSubjectIds', 'updatedAt'
+          'allowedWaliEmails', 'enrolledSubjectIds',
+          'lastInputByAccountId', 'lastInputByUsername', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.nis is string && data.nis.size() >= 1 && data.nis.size() <= 30
@@ -230,6 +240,8 @@ service cloud.firestore {
         && data.enrolledSubjectIds is list
         && data.enrolledSubjectIds.size() <= 40
         && (data.enrolledSubjectIds.size() == 0 || data.enrolledSubjectIds[0] is string)
+        && (!data.keys().hasAny(['lastInputByAccountId']) || isValidId(data.lastInputByAccountId))
+        && (!data.keys().hasAny(['lastInputByUsername']) || isValidCredentialUsername(data.lastInputByUsername))
         && data.updatedAt == request.time;
     }
 
@@ -323,7 +335,8 @@ service cloud.firestore {
 
     function isValidInputRaporCredential(data, username) {
       return data.keys().hasAll(['username', 'passwordHash', 'displayName', 'active', 'updatedAt'])
-        && data.keys().hasOnly(['username', 'passwordHash', 'displayName', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['accountId', 'username', 'passwordHash', 'displayName', 'active', 'updatedAt'])
+        && (!data.keys().hasAny(['accountId']) || isValidId(data.accountId))
         && data.username is string
         && data.username == username
         && isValidCredentialUsername(data.username)
@@ -343,6 +356,42 @@ service cloud.firestore {
         && isValidId(data.accountId)
         && isValidCredentialUsername(data.username)
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && data.updatedAt == request.time;
+    }
+
+    function isValidInputRaporEntry(data, accountId) {
+      return data.keys().hasAll([
+          'accountId', 'accountUsername', 'accountName', 'studentId', 'studentName',
+          'nis', 'kelas', 'filledSubjectsCount', 'sakit', 'izin',
+          'tanpaKeterangan', 'catatan', 'source', 'createdByUid', 'updatedByUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'accountId', 'accountUsername', 'accountName', 'studentId', 'studentName',
+          'nis', 'nisn', 'kelas', 'semester', 'tahunPelajaran',
+          'filledSubjectsCount', 'sakit', 'izin', 'tanpaKeterangan', 'catatan',
+          'source', 'createdByUid', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.accountId)
+        && data.accountId == accountId
+        && isValidCredentialUsername(data.accountUsername)
+        && data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 100
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && data.nis is string && data.nis.size() >= 1 && data.nis.size() <= 30
+        && (!data.keys().hasAny(['nisn']) || (data.nisn is string && data.nisn.size() <= 30))
+        && data.kelas is string && data.kelas.size() >= 1 && data.kelas.size() <= 30
+        && (!data.keys().hasAny(['semester']) || (data.semester is string && data.semester.size() <= 10))
+        && (!data.keys().hasAny(['tahunPelajaran']) || (data.tahunPelajaran is string && data.tahunPelajaran.size() <= 20))
+        && data.filledSubjectsCount is number && data.filledSubjectsCount >= 0 && data.filledSubjectsCount <= 40
+        && data.sakit is number && data.sakit >= 0 && data.sakit <= 365
+        && data.izin is number && data.izin >= 0 && data.izin <= 365
+        && data.tanpaKeterangan is number && data.tanpaKeterangan >= 0 && data.tanpaKeterangan <= 365
+        && data.catatan is string && data.catatan.size() <= 500
+        && data.source is string && data.source in ['manual', 'import', 'sync']
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128
+        && data.createdAt is timestamp
         && data.updatedAt == request.time;
     }
 
@@ -402,7 +451,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidCredentialUsername(username);
     }
 
-    // Personal Input Data Rapor Jadi Accounts
+    // Personal Input Data Rapor Jadi Accounts (1-to-Many parent)
     match /inputRaporAccounts/{accountId} {
       allow get: if isValidId(accountId) && (
         isAdmin() || (isSignedIn() && existing().email == authEmail())
@@ -410,6 +459,57 @@ service cloud.firestore {
       allow list: if isAdmin() || (isSignedIn() && resource.data.email == authEmail());
       allow create, update: if isValidId(accountId) && isAdmin() && isValidInputRaporAccount(incoming());
       allow delete: if isValidId(accountId) && isAdmin();
+
+      // One-to-Many child collection: final report entries created/updated by this account
+      match /raporEntries/{entryId} {
+        allow get: if isValidId(accountId)
+          && isValidId(entryId)
+          && (
+            isAdmin()
+            || (isInputRaporAccountActiveOwner(accountId) && existing().accountId == accountId)
+          );
+        allow list: if isValidId(accountId)
+          && (
+            isAdmin()
+            || (isInputRaporAccountActiveOwner(accountId) && resource.data.accountId == accountId)
+          );
+        allow create: if isSignedIn()
+          && isValidId(accountId)
+          && isValidId(entryId)
+          && isValidInputRaporEntry(incoming(), accountId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/inputRaporAccounts/$(accountId))
+          && existsAfter(/databases/$(database)/documents/students/$(incoming().studentId))
+          && (isAdmin() || isInputRaporAccountActiveOwner(accountId));
+        allow update: if isSignedIn()
+          && isValidId(accountId)
+          && isValidId(entryId)
+          && isValidInputRaporEntry(incoming(), accountId)
+          && incoming().accountId == existing().accountId
+          && incoming().studentId == existing().studentId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && existsAfter(/databases/$(database)/documents/students/$(incoming().studentId))
+          && (
+            isAdmin()
+            || (
+              isInputRaporAccountActiveOwner(accountId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'accountUsername', 'accountName', 'studentName', 'nis', 'nisn',
+                'kelas', 'semester', 'tahunPelajaran', 'filledSubjectsCount',
+                'sakit', 'izin', 'tanpaKeterangan', 'catatan', 'source',
+                'updatedByUid', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(accountId) && isValidId(entryId) && isAdmin();
+      }
+    }
+
+    // Collection group read access strictly for Admin overview across all 1-to-Many accounts
+    match /{path=**}/raporEntries/{entryId} {
+      allow list: if isAdmin();
     }
 
     // Personal Input Data Rapor Jadi Credentials (Hashed username/password lookup only, no PII, no list)

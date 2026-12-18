@@ -4,6 +4,7 @@ import {
   AuthUser,
   GoogleSheetLinkConfig,
   InputRaporAccount,
+  InputRaporEntry,
   PrintOptions,
   ProvisionedCredential,
   ProvisionedWaliCredential,
@@ -394,6 +395,7 @@ export interface SaveInputRaporAccountPayload {
   note?: string;
   active: boolean;
   newPassword?: string;
+  cloudMirror?: boolean;
 }
 
 export async function createInputRaporAccountApi(
@@ -425,8 +427,11 @@ export async function deleteInputRaporAccountApi(
 
 export async function fetchInputRaporWorkspace(): Promise<{
   school: SchoolConfig;
+  printOptions?: PrintOptions;
   subjects: Subject[];
   students: Student[];
+  waliKelasAccounts?: WaliKelasAccount[];
+  inputRaporEntries?: InputRaporEntry[];
 }> {
   return apiFetch('/api/input-rapor/workspace');
 }
@@ -451,6 +456,9 @@ export async function updateInputRaporStudentApi(
 
 export interface PendingInputRaporStudentSync {
   student: Student;
+  accountId?: string;
+  username?: string;
+  displayName?: string;
   updatedAt: string;
 }
 

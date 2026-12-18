@@ -109,6 +109,8 @@
         "allowedTeacherEmails": { "type": "array" },
         "allowedWaliEmails": { "type": "array" },
         "enrolledSubjectIds": { "type": "array" },
+        "lastInputByAccountId": { "type": "string", "maxLength": 128 },
+        "lastInputByUsername": { "type": "string", "maxLength": 40 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -256,6 +258,7 @@
       "description": "Salted PBKDF2 password hash for personal Input Rapor Jadi account username/password login.",
       "type": "object",
       "properties": {
+        "accountId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9._-]+$" },
         "passwordHash": { "type": "string", "minLength": 20, "maxLength": 200 },
         "displayName": { "type": "string", "maxLength": 100 },
@@ -281,6 +284,52 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "accountId", "username", "fullName", "updatedAt"]
+    },
+    "InputRaporEntry": {
+      "title": "InputRaporEntry",
+      "description": "One-to-many final report entry record owned by a parent InputRaporAccount and linked to a Student.",
+      "type": "object",
+      "properties": {
+        "accountId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "accountUsername": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9._-]+$" },
+        "accountName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "studentId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nis": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "nisn": { "type": "string", "maxLength": 30 },
+        "kelas": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "semester": { "type": "string", "maxLength": 10 },
+        "tahunPelajaran": { "type": "string", "maxLength": 20 },
+        "filledSubjectsCount": { "type": "number" },
+        "sakit": { "type": "number" },
+        "izin": { "type": "number" },
+        "tanpaKeterangan": { "type": "number" },
+        "catatan": { "type": "string", "maxLength": 500 },
+        "source": { "type": "string", "enum": ["manual", "import", "sync"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "accountId",
+        "accountUsername",
+        "accountName",
+        "studentId",
+        "studentName",
+        "nis",
+        "kelas",
+        "filledSubjectsCount",
+        "sakit",
+        "izin",
+        "tanpaKeterangan",
+        "catatan",
+        "source",
+        "createdByUid",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -327,6 +376,10 @@
     "/inputRaporAccounts/{accountId}": {
       "schema": { "$ref": "#/entities/InputRaporAccount" },
       "description": "Personal accounts strictly scoped to Input Data Rapor Jadi."
+    },
+    "/inputRaporAccounts/{accountId}/raporEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/InputRaporEntry" },
+      "description": "One-to-many final report entries created or updated by a specific personal Input Rapor account."
     },
     "/inputRaporCredentials/{username}": {
       "schema": { "$ref": "#/entities/InputRaporCredential" },

@@ -1,9 +1,11 @@
 import {
   collection,
+  collectionGroup,
   deleteDoc,
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -19,6 +21,7 @@ import {
   AuthUser,
   EkstrakurikulerItem,
   InputRaporAccount,
+  InputRaporEntry,
   PrintOptions,
   SasDatabase,
   SchoolConfig,
@@ -208,11 +211,74 @@ function buildAllowedTeacherEmailsForStudent(
 const cachedStudentWaliEmails = new Map<string, string[]>();
 const cachedClassWaliEmails = new Map<string, string[]>();
 
+export interface OperatorAccountMeta {
+  id: string;
+  username: string;
+  fullName: string;
+}
+
+function isValidSafeDocId(id: string): boolean {
+  return /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+}
+
+function countFilledReportSubjects(st: Student): number {
+  const filled = new Set<string>();
+  for (const [subId, arr] of Object.entries(st.scores ?? {})) {
+    if (Array.isArray(arr) && arr.length > 0) filled.add(subId);
+  }
+  for (const [subId, val] of Object.entries(st.finalScores ?? {})) {
+    if (typeof val === 'number' && Number.isFinite(val)) filled.add(subId);
+  }
+  for (const [subId, note] of Object.entries(st.competencyNotes ?? {})) {
+    if (typeof note === 'string' && note.trim()) filled.add(subId);
+  }
+  return Math.max(0, Math.min(40, filled.size));
+}
+
+function buildInputRaporEntryFields(
+  account: OperatorAccountMeta,
+  studentId: string,
+  st: Student,
+  school: SchoolConfig,
+  source: 'manual' | 'import' | 'sync',
+  uid: string
+) {
+  const safeAccountId = toFirestoreDocId(account.id, 'irap');
+  const safeStudentId = toFirestoreDocId(studentId, 'stu');
+  const rawUsername = clampStr(account.username, 40, '').toLowerCase();
+  const accountUsername = isValidCredentialUsername(rawUsername) ? rawUsername : 'operator';
+  const accountName = clampStr(account.fullName, 100, accountUsername);
+  return {
+    accountId: safeAccountId,
+    accountUsername,
+    accountName,
+    studentId: safeStudentId,
+    studentName: clampStr(String(st.name || '').toUpperCase(), 120, 'SISWA'),
+    nis: clampStr(st.nis, 30, '-'),
+    nisn: clampStr(st.nisn, 30, ''),
+    kelas: clampStr(st.kelas, 30, school.kelas || 'X-1'),
+    semester: clampStr(st.semester, 10, clampStr(school.semester, 10, '')),
+    tahunPelajaran: clampStr(st.tahunPelajaran, 20, clampStr(school.tahunPelajaran, 20, '')),
+    filledSubjectsCount: countFilledReportSubjects(st),
+    sakit: Math.max(0, Math.min(365, Math.floor(Number(st.attendance?.sakit) || 0))),
+    izin: Math.max(0, Math.min(365, Math.floor(Number(st.attendance?.izin) || 0))),
+    tanpaKeterangan: Math.max(
+      0,
+      Math.min(365, Math.floor(Number(st.attendance?.tanpaKeterangan) || 0))
+    ),
+    catatan: clampStr(st.catatan, 500, ''),
+    source,
+    updatedByUid: clampStr(uid, 128, 'system'),
+    updatedAt: serverTimestamp(),
+  };
+}
+
 function buildStudentPayload(
   st: Student,
   subjects: Subject[],
   waliMap: Map<string, string[]>,
-  defaultKelas: string
+  defaultKelas: string,
+  operatorAccount?: OperatorAccountMeta
 ) {
   const kelas = clampStr(st.kelas, 30, defaultKelas || 'X-1');
   const enrolledSubjectIds = (
@@ -230,6 +296,13 @@ function buildStudentPayload(
     (safeStudentId ? cachedStudentWaliEmails.get(safeStudentId) : undefined) ??
     cachedClassWaliEmails.get(kelas.toLowerCase()) ??
     [];
+
+  const rawLastAccountId = clampStr(operatorAccount?.id ?? st.lastInputByAccountId, 128, '');
+  const rawLastUsername = clampStr(
+    operatorAccount?.username ?? st.lastInputByUsername,
+    40,
+    ''
+  ).toLowerCase();
 
   return {
     name: clampStr(String(st.name || '').toUpperCase(), 120, 'SISWA'),
@@ -258,6 +331,10 @@ function buildStudentPayload(
     allowedTeacherEmails,
     allowedWaliEmails,
     enrolledSubjectIds,
+    ...(isValidSafeDocId(rawLastAccountId) ? { lastInputByAccountId: rawLastAccountId } : {}),
+    ...(isValidCredentialUsername(rawLastUsername)
+      ? { lastInputByUsername: rawLastUsername }
+      : {}),
     updatedAt: serverTimestamp(),
   };
 }
@@ -377,16 +454,45 @@ export async function resolveFirebaseAuthUser(
       const accessSnap = await getDoc(doc(db, 'inputRaporAccess', email));
       if (accessSnap.exists()) {
         const accessData = accessSnap.data() as Record<string, unknown>;
+        const accountId = clampStr(accessData.accountId, 128, '');
+        let active = true;
+        let resolvedUsername = clampStr(accessData.username, 40, email);
+        let resolvedFullName = clampStr(accessData.fullName, 100, displayNameRaw || email);
+
+        if (isValidSafeDocId(accountId)) {
+          try {
+            const accountSnap = await getDoc(doc(db, 'inputRaporAccounts', accountId));
+            if (accountSnap.exists()) {
+              const accData = accountSnap.data() as Record<string, unknown>;
+              active = accData.active !== false;
+              resolvedUsername = clampStr(accData.username, 40, resolvedUsername);
+              resolvedFullName = clampStr(accData.fullName, 100, resolvedFullName);
+            } else {
+              active = false;
+            }
+          } catch {
+            // Retain access doc info if account lookup hits transient network issue
+          }
+        }
+
+        if (!active) {
+          throw new Error('Akun Input Data Rapor Jadi ini sedang dinonaktifkan oleh Admin.');
+        }
+
         return {
           role: 'input_rapor',
-          username: clampStr(accessData.username, 40, email),
+          username: resolvedUsername,
           email,
-          displayName: clampStr(accessData.fullName, 100, displayNameRaw || email),
+          ...(isValidSafeDocId(accountId) ? { accountId } : {}),
+          displayName: resolvedFullName,
           subjectIds: [],
           authProvider: 'firebase',
         };
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('dinonaktifkan')) {
+        throw err;
+      }
       // Not registered as input_rapor operator
     }
   }
@@ -484,6 +590,38 @@ export async function writeEntireDatabaseToFirestore(sourceDb: SasDatabase): Pro
         updatedAt: serverTimestamp(),
       });
     });
+  }
+
+  for (const acc of sourceDb.inputRaporAccounts ?? []) {
+    const accId = toFirestoreDocId(acc.id || `irap_${acc.username}`, 'irap');
+    const uname = clampStr(acc.username, 40, accId).toLowerCase();
+    if (!isValidCredentialUsername(uname)) continue;
+    const nextEmail = cleanEmail(acc.email);
+    const fullName = clampStr(acc.fullName, 100, uname);
+    const note = clampStr(acc.note, 160, '');
+    const active = acc.active !== false;
+    ops.push((batch) =>
+      batch.set(doc(db, 'inputRaporAccounts', accId), {
+        username: uname,
+        email: nextEmail,
+        fullName,
+        ...(note ? { note } : {}),
+        active,
+        hasPassword: Boolean(acc.hasPassword),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    if (active && nextEmail && EMAIL_ID_REGEX.test(nextEmail)) {
+      ops.push((batch) =>
+        batch.set(doc(db, 'inputRaporAccess', nextEmail), {
+          email: nextEmail,
+          accountId: accId,
+          username: uname,
+          fullName,
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
   }
 
   for (const st of sourceDb.students) {
@@ -614,6 +752,43 @@ function parseInputRaporAccountDoc(id: string, data: Record<string, unknown>): I
   };
 }
 
+function parseInputRaporEntryDoc(id: string, data: Record<string, unknown>): InputRaporEntry | null {
+  const accountId = clampStr(data.accountId, 128, '');
+  const studentId = clampStr(data.studentId, 128, '');
+  if (!accountId || !studentId) return null;
+  let updatedAtIso: string | undefined;
+  const rawUpdatedAt = data.updatedAt as { toDate?: () => Date } | string | undefined;
+  if (rawUpdatedAt && typeof rawUpdatedAt === 'object' && typeof rawUpdatedAt.toDate === 'function') {
+    updatedAtIso = rawUpdatedAt.toDate().toISOString();
+  } else if (typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim()) {
+    updatedAtIso = rawUpdatedAt.trim();
+  }
+  const sourceRaw = clampStr(data.source, 20, 'manual');
+  const source: InputRaporEntry['source'] =
+    sourceRaw === 'import' || sourceRaw === 'sync' ? sourceRaw : 'manual';
+
+  return {
+    id,
+    accountId,
+    accountUsername: clampStr(data.accountUsername, 40, ''),
+    accountName: clampStr(data.accountName, 100, ''),
+    studentId,
+    studentName: clampStr(data.studentName, 120, 'SISWA'),
+    nis: clampStr(data.nis, 30, '-'),
+    ...(data.nisn ? { nisn: clampStr(data.nisn, 30, '') } : {}),
+    kelas: clampStr(data.kelas, 30, ''),
+    ...(data.semester ? { semester: clampStr(data.semester, 10, '') } : {}),
+    ...(data.tahunPelajaran ? { tahunPelajaran: clampStr(data.tahunPelajaran, 20, '') } : {}),
+    filledSubjectsCount: Math.max(0, Number(data.filledSubjectsCount) || 0),
+    sakit: Math.max(0, Number(data.sakit) || 0),
+    izin: Math.max(0, Number(data.izin) || 0),
+    tanpaKeterangan: Math.max(0, Number(data.tanpaKeterangan) || 0),
+    catatan: clampStr(data.catatan, 500, ''),
+    source,
+    ...(updatedAtIso ? { updatedAt: updatedAtIso } : {}),
+  };
+}
+
 interface StudentSubjectDataMaps {
   scores: Map<string, Record<string, number[]>>;
   finalScores: Map<string, Record<string, number>>;
@@ -636,6 +811,8 @@ function parseStudentDoc(
       cachedClassWaliEmails.set(kelas.toLowerCase(), waliEmails);
     }
   }
+  const lastInputByAccountId = clampStr(data.lastInputByAccountId, 128, '');
+  const lastInputByUsername = clampStr(data.lastInputByUsername, 40, '');
   return {
     id,
     name: clampStr(data.name, 120, 'SISWA'),
@@ -666,6 +843,8 @@ function parseStudentDoc(
     ...(typeof data.tanggapanOrangTua === 'string' && data.tanggapanOrangTua.trim()
       ? { tanggapanOrangTua: clampStr(data.tanggapanOrangTua, 500, '') }
       : {}),
+    ...(lastInputByAccountId ? { lastInputByAccountId } : {}),
+    ...(lastInputByUsername ? { lastInputByUsername } : {}),
   };
 }
 
@@ -707,6 +886,7 @@ export function subscribeAdminDatabase(
   let subjectDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let waliDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let inputRaporDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+  let inputRaporEntryDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let studentDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let scoreDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
 
@@ -715,6 +895,7 @@ export function subscribeAdminDatabase(
     subjects: false,
     wali: false,
     inputRapor: false,
+    inputRaporEntries: false,
     students: false,
     scores: false,
   };
@@ -725,6 +906,7 @@ export function subscribeAdminDatabase(
       !ready.subjects ||
       !ready.wali ||
       !ready.inputRapor ||
+      !ready.inputRaporEntries ||
       !ready.students ||
       !ready.scores
     ) {
@@ -740,6 +922,10 @@ export function subscribeAdminDatabase(
     const inputRaporAccounts = inputRaporDocs
       .map((d) => parseInputRaporAccountDoc(d.id, d.data()))
       .sort((a, b) => a.fullName.localeCompare(b.fullName));
+    const inputRaporEntries = inputRaporEntryDocs
+      .map((d) => parseInputRaporEntryDoc(d.id, d.data()))
+      .filter((e): e is InputRaporEntry => Boolean(e))
+      .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
     const subjectMaps = buildScoresByStudentMap(scoreDocs);
     const students = studentDocs
       .map((d) => parseStudentDoc(d.id, d.data(), subjectMaps))
@@ -752,6 +938,7 @@ export function subscribeAdminDatabase(
       students,
       waliKelasAccounts,
       inputRaporAccounts,
+      inputRaporEntries,
     });
   }
 
@@ -817,6 +1004,19 @@ export function subscribeAdminDatabase(
       }
     ),
     onSnapshot(
+      query(collectionGroup(db, 'raporEntries'), limit(500)),
+      (snap) => {
+        inputRaporEntryDocs = snap.docs as Array<{ id: string; data: () => Record<string, unknown> }>;
+        ready.inputRaporEntries = true;
+        emitIfReady();
+      },
+      () => {
+        // Non-fatal fallback if collectionGroup listener hits transient permission/index state
+        ready.inputRaporEntries = true;
+        emitIfReady();
+      }
+    ),
+    onSnapshot(
       collection(db, 'students'),
       (snap) => {
         studentDocs = snap.docs as Array<{ id: string; data: () => Record<string, unknown> }>;
@@ -856,17 +1056,28 @@ export function subscribeAdminDatabase(
 export function subscribeInputRaporDatabase(
   fallback: SasDatabase,
   onData: (db: SasDatabase) => void,
-  onError: (err: unknown) => void
+  onError: (err: unknown) => void,
+  accountId?: string
 ): Unsubscribe {
   let schoolData: Record<string, unknown> | undefined;
   let subjectDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let studentDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let scoreDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+  let entryDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
 
-  const ready = { school: false, subjects: false, students: false, scores: false };
+  const hasAccountScope = Boolean(accountId && isValidSafeDocId(accountId));
+  const ready = {
+    school: false,
+    subjects: false,
+    students: false,
+    scores: false,
+    entries: !hasAccountScope,
+  };
 
   function emitIfReady() {
-    if (!ready.school || !ready.subjects || !ready.students || !ready.scores) return;
+    if (!ready.school || !ready.subjects || !ready.students || !ready.scores || !ready.entries) {
+      return;
+    }
     const { school, printOptions } = parseSchoolDoc(schoolData, fallback);
     const subjects = subjectDocs
       .map((d) => parseSubjectDoc(d.id, d.data()))
@@ -875,7 +1086,11 @@ export function subscribeInputRaporDatabase(
     const students = studentDocs
       .map((d) => parseStudentDoc(d.id, d.data(), subjectMaps))
       .sort((a, b) => a.name.localeCompare(b.name));
-    onData({ school, printOptions, subjects, students });
+    const inputRaporEntries = entryDocs
+      .map((d) => parseInputRaporEntryDoc(d.id, d.data()))
+      .filter((e): e is InputRaporEntry => Boolean(e))
+      .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+    onData({ school, printOptions, subjects, students, inputRaporEntries });
   }
 
   const unsubs: Unsubscribe[] = [
@@ -940,6 +1155,23 @@ export function subscribeInputRaporDatabase(
       }
     ),
   ];
+
+  if (hasAccountScope && accountId) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'inputRaporAccounts', accountId, 'raporEntries'), limit(500)),
+        (snap) => {
+          entryDocs = snap.docs as Array<{ id: string; data: () => Record<string, unknown> }>;
+          ready.entries = true;
+          emitIfReady();
+        },
+        () => {
+          ready.entries = true;
+          emitIfReady();
+        }
+      )
+    );
+  }
 
   return () => {
     for (const u of unsubs) u();
@@ -1191,22 +1423,59 @@ export async function saveSchoolConfigFirestore(
 export async function addStudentFirestore(
   studentData: Omit<Student, 'id'>,
   currentDb: SasDatabase,
-  options?: { isLimitedOperator?: boolean }
+  options?: {
+    isLimitedOperator?: boolean;
+    operatorAccount?: OperatorAccountMeta;
+    source?: 'manual' | 'import' | 'sync';
+  }
 ): Promise<Student> {
   const uid = auth.currentUser?.uid || 'system';
   const id = `stu_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const student: Student = { ...studentData, id };
+  const opMeta =
+    options?.operatorAccount && isValidSafeDocId(options.operatorAccount.id)
+      ? options.operatorAccount
+      : undefined;
+  const student: Student = {
+    ...studentData,
+    id,
+    ...(opMeta
+      ? {
+          lastInputByAccountId: toFirestoreDocId(opMeta.id, 'irap'),
+          lastInputByUsername: clampStr(opMeta.username, 40, '').toLowerCase(),
+        }
+      : {}),
+  };
   const waliMap = collectWaliEmailsByClass(currentDb.waliKelasAccounts ?? []);
   const payload = buildStudentPayload(
     student,
     currentDb.subjects,
     waliMap,
-    currentDb.school.kelas
+    currentDb.school.kelas,
+    opMeta
   );
 
   const ops: BatchOp[] = [
     (batch) => batch.set(doc(db, 'students', id), payload),
   ];
+
+  if (opMeta) {
+    const safeAccountId = toFirestoreDocId(opMeta.id, 'irap');
+    const entryFields = buildInputRaporEntryFields(
+      opMeta,
+      id,
+      student,
+      currentDb.school,
+      options?.source ?? 'manual',
+      uid
+    );
+    ops.push((batch) =>
+      batch.set(doc(db, 'inputRaporAccounts', safeAccountId, 'raporEntries', id), {
+        ...entryFields,
+        createdByUid: clampStr(uid, 128, 'system'),
+        createdAt: serverTimestamp(),
+      })
+    );
+  }
 
   const subjectById = new Map(currentDb.subjects.map((s) => [s.id, s]));
   for (const subId of collectStudentSubjectKeys(student)) {
@@ -1250,16 +1519,35 @@ export async function addStudentFirestore(
 export async function updateStudentFirestore(
   student: Student,
   currentDb: SasDatabase,
-  options?: { isLimitedOperator?: boolean }
+  options?: {
+    isLimitedOperator?: boolean;
+    operatorAccount?: OperatorAccountMeta;
+    source?: 'manual' | 'import' | 'sync';
+  }
 ): Promise<void> {
   const uid = auth.currentUser?.uid || 'system';
   const studentId = toFirestoreDocId(student.id, 'stu');
+  const opMeta =
+    options?.operatorAccount && isValidSafeDocId(options.operatorAccount.id)
+      ? options.operatorAccount
+      : undefined;
+  const studentWithMeta: Student = {
+    ...student,
+    id: studentId,
+    ...(opMeta
+      ? {
+          lastInputByAccountId: toFirestoreDocId(opMeta.id, 'irap'),
+          lastInputByUsername: clampStr(opMeta.username, 40, '').toLowerCase(),
+        }
+      : {}),
+  };
   const waliMap = collectWaliEmailsByClass(currentDb.waliKelasAccounts ?? []);
   const payload = buildStudentPayload(
-    { ...student, id: studentId },
+    studentWithMeta,
     currentDb.subjects,
     waliMap,
-    currentDb.school.kelas
+    currentDb.school.kelas,
+    opMeta
   );
   const subjectById = new Map(currentDb.subjects.map((s) => [s.id, s]));
 
@@ -1272,6 +1560,50 @@ export async function updateStudentFirestore(
   const ops: BatchOp[] = [
     (batch) => batch.set(doc(db, 'students', studentId), payload),
   ];
+
+  if (opMeta) {
+    const safeAccountId = toFirestoreDocId(opMeta.id, 'irap');
+    const entryRef = doc(db, 'inputRaporAccounts', safeAccountId, 'raporEntries', studentId);
+    const entryFields = buildInputRaporEntryFields(
+      opMeta,
+      studentId,
+      studentWithMeta,
+      currentDb.school,
+      options?.source ?? 'manual',
+      uid
+    );
+    const existingSnap = await getDoc(entryRef).catch(() => null);
+    if (existingSnap && existingSnap.exists()) {
+      ops.push((batch) =>
+        batch.update(entryRef, {
+          accountUsername: entryFields.accountUsername,
+          accountName: entryFields.accountName,
+          studentName: entryFields.studentName,
+          nis: entryFields.nis,
+          nisn: entryFields.nisn,
+          kelas: entryFields.kelas,
+          semester: entryFields.semester,
+          tahunPelajaran: entryFields.tahunPelajaran,
+          filledSubjectsCount: entryFields.filledSubjectsCount,
+          sakit: entryFields.sakit,
+          izin: entryFields.izin,
+          tanpaKeterangan: entryFields.tanpaKeterangan,
+          catatan: entryFields.catatan,
+          source: entryFields.source,
+          updatedByUid: entryFields.updatedByUid,
+          updatedAt: entryFields.updatedAt,
+        })
+      );
+    } else {
+      ops.push((batch) =>
+        batch.set(entryRef, {
+          ...entryFields,
+          createdByUid: clampStr(uid, 128, 'system'),
+          createdAt: serverTimestamp(),
+        })
+      );
+    }
+  }
 
   for (const subId of allSubKeys) {
     const subj = subjectById.get(subId);
@@ -1316,13 +1648,20 @@ export async function updateStudentFirestore(
 
 export async function deleteStudentFirestore(
   studentId: string,
-  subjectIds: string[]
+  subjectIds: string[],
+  inputRaporAccountIds: string[] = []
 ): Promise<void> {
   const safeStudentId = toFirestoreDocId(studentId, 'stu');
   const ops: BatchOp[] = [(batch) => batch.delete(doc(db, 'students', safeStudentId))];
   for (const subId of subjectIds) {
     ops.push((batch) =>
       batch.delete(doc(db, 'subjectScores', makeScoreDocId(safeStudentId, subId)))
+    );
+  }
+  for (const accId of inputRaporAccountIds) {
+    if (!isValidSafeDocId(accId)) continue;
+    ops.push((batch) =>
+      batch.delete(doc(db, 'inputRaporAccounts', accId, 'raporEntries', safeStudentId))
     );
   }
   await commitInChunks(ops, `students/${safeStudentId}`);
@@ -2758,13 +3097,23 @@ export async function resetOrRestoreFirestore(
       hasPassword: Boolean(existing?.hasPassword || acc.hasPassword),
     });
   }
+  // Always preserve registered Input Rapor accounts across reset/restore
+  const mergedInputMap = new Map<string, InputRaporAccount>();
+  for (const acc of currentDb.inputRaporAccounts ?? []) {
+    mergedInputMap.set(acc.id, acc);
+  }
+  for (const acc of targetDb.inputRaporAccounts ?? []) {
+    const existing = mergedInputMap.get(acc.id);
+    mergedInputMap.set(acc.id, {
+      ...acc,
+      hasPassword: Boolean(existing?.hasPassword || acc.hasPassword),
+    });
+  }
+
   const preservedDb: SasDatabase = {
     ...targetDb,
     waliKelasAccounts: Array.from(mergedWaliMap.values()),
-    inputRaporAccounts:
-      targetDb.inputRaporAccounts && targetDb.inputRaporAccounts.length > 0
-        ? targetDb.inputRaporAccounts
-        : (currentDb.inputRaporAccounts ?? []),
+    inputRaporAccounts: Array.from(mergedInputMap.values()),
   };
 
   if (ops.length > 0) {
@@ -2848,6 +3197,7 @@ export async function removeAdminEmailFirestore(emailRaw: string): Promise<void>
 }
 
 async function readInputRaporCredentialDoc(username: string): Promise<{
+  accountId: string;
   passwordHash: string;
   displayName: string;
   active: boolean;
@@ -2860,6 +3210,7 @@ async function readInputRaporCredentialDoc(username: string): Promise<{
     const passwordHash = clampStr(data.passwordHash, 200, '');
     if (!passwordHash) return null;
     return {
+      accountId: clampStr(data.accountId, 128, ''),
       passwordHash,
       displayName: clampStr(data.displayName, 100, ''),
       active: data.active !== false,
@@ -2965,6 +3316,7 @@ export async function saveInputRaporAccountFirestore(
   if (resolvedHash) {
     ops.push((batch) =>
       batch.set(doc(db, 'inputRaporCredentials', nextUsername), {
+        accountId: docId,
         username: nextUsername,
         passwordHash: resolvedHash,
         displayName: fullName,
@@ -3007,7 +3359,18 @@ export async function deleteInputRaporAccountFirestore(
   const docId = toFirestoreDocId(account.id, 'irap');
   const uname = clampStr(account.username, 40, '').toLowerCase();
   const email = cleanEmail(account.email);
-  const ops: BatchOp[] = [(batch) => batch.delete(doc(db, 'inputRaporAccounts', docId))];
+  const ops: BatchOp[] = [];
+
+  try {
+    const entriesSnap = await getDocs(collection(db, 'inputRaporAccounts', docId, 'raporEntries'));
+    for (const d of entriesSnap.docs) {
+      ops.push((batch) => batch.delete(d.ref));
+    }
+  } catch {
+    // Proceed deleting parent account even if subcollection query is empty or unavailable
+  }
+
+  ops.push((batch) => batch.delete(doc(db, 'inputRaporAccounts', docId)));
   if (isValidCredentialUsername(uname)) {
     ops.push((batch) => batch.delete(doc(db, 'inputRaporCredentials', uname)));
   }

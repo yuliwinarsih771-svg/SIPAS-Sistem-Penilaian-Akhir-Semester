@@ -77,6 +77,8 @@ export interface Student {
   kokurikuler?: string;
   ekstrakurikuler?: EkstrakurikulerItem[];
   tanggapanOrangTua?: string;
+  lastInputByAccountId?: string;
+  lastInputByUsername?: string;
 }
 
 export type ReportFormat = 'sumatif' | 'rapor_akhir';
@@ -90,6 +92,27 @@ export interface PrintOptions {
   fontSize?: number;
 }
 
+export interface InputRaporEntry {
+  id: string;
+  accountId: string;
+  accountUsername: string;
+  accountName: string;
+  studentId: string;
+  studentName: string;
+  nis: string;
+  nisn?: string;
+  kelas: string;
+  semester?: string;
+  tahunPelajaran?: string;
+  filledSubjectsCount: number;
+  sakit: number;
+  izin: number;
+  tanpaKeterangan: number;
+  catatan: string;
+  source: 'manual' | 'import' | 'sync';
+  updatedAt?: string;
+}
+
 export interface SasDatabase {
   school: SchoolConfig;
   subjects: Subject[];
@@ -97,6 +120,7 @@ export interface SasDatabase {
   printOptions: PrintOptions;
   waliKelasAccounts?: WaliKelasAccount[];
   inputRaporAccounts?: InputRaporAccount[];
+  inputRaporEntries?: InputRaporEntry[];
 }
 
 export type ActiveTab =
@@ -124,6 +148,7 @@ export interface AuthUser {
   managedClasses?: string[];
   nip?: string;
   email?: string;
+  accountId?: string;
   authProvider?: 'firebase' | 'server';
 }
 
