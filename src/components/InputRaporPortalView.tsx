@@ -18,6 +18,8 @@ import {
   REPORT_FONT_SIZE_OPTIONS,
   getAppName,
   normalizeReportFontSize,
+  normalizeStudentEnrollmentForRapor,
+  resolveRaporAkhirSubjects,
 } from '../constants/defaultData';
 import {
   PrintOptions,
@@ -101,24 +103,34 @@ export function InputRaporPortalView({
     printOptions.fontSize,
   ]);
 
+  const effectiveSubjects = useMemo(() => resolveRaporAkhirSubjects(subjects), [subjects]);
+
+  const effectiveStudents = useMemo(
+    () =>
+      students.map((s) =>
+        normalizeStudentEnrollmentForRapor(s, subjects, effectiveSubjects)
+      ),
+    [students, subjects, effectiveSubjects]
+  );
+
   const availableClasses = useMemo(() => {
     const set = new Set<string>();
     if (school.kelas?.trim()) set.add(school.kelas.trim());
     for (const c of school.classes ?? []) {
       if (c.trim()) set.add(c.trim());
     }
-    for (const st of students) {
+    for (const st of effectiveStudents) {
       if (st.kelas?.trim()) set.add(st.kelas.trim());
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [school.kelas, school.classes, students]);
+  }, [school.kelas, school.classes, effectiveStudents]);
 
   const classStudents = useMemo(
     () =>
       selectedClass === 'ALL'
-        ? students
-        : students.filter((s) => (s.kelas || school.kelas || '').trim() === selectedClass),
-    [students, selectedClass, school.kelas]
+        ? effectiveStudents
+        : effectiveStudents.filter((s) => (s.kelas || school.kelas || '').trim() === selectedClass),
+    [effectiveStudents, selectedClass, school.kelas]
   );
 
   useEffect(() => {
@@ -129,7 +141,7 @@ export function InputRaporPortalView({
   }, [classStudents, selectedStudentId]);
 
   const selectedStudent =
-    classStudents.find((s) => s.id === selectedStudentId) ?? classStudents[0] ?? students[0];
+    classStudents.find((s) => s.id === selectedStudentId) ?? classStudents[0] ?? effectiveStudents[0];
   const sheetsToRender =
     printScope === 'all' ? classStudents : selectedStudent ? [selectedStudent] : [];
 
@@ -225,7 +237,7 @@ export function InputRaporPortalView({
       const totalPages = exportVectorReportPdf({
         students: sheetsToRender,
         school,
-        subjects,
+        subjects: effectiveSubjects,
         printOptions: { ...localPrintOptions, reportFormat: 'rapor_akhir' },
         waliKelasAccounts,
         startPageNumber: startPageNo,
@@ -663,7 +675,7 @@ export function InputRaporPortalView({
                       key={student.id}
                       student={student}
                       school={effectiveSchool}
-                      subjects={subjects}
+                      subjects={effectiveSubjects}
                       printOptions={localPrintOptions}
                       startPageNumber={startPageNo}
                     />
@@ -674,8 +686,8 @@ export function InputRaporPortalView({
           )
         ) : (
           <FinalReportInputView
-            students={students}
-            subjects={subjects}
+            students={effectiveStudents}
+            subjects={effectiveSubjects}
             school={school}
             selectedClass={selectedClass}
             availableClasses={availableClasses}

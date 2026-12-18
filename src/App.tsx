@@ -30,6 +30,7 @@ import {
   DEFAULT_APP_NAME,
   DEFAULT_DATABASE,
   getAppName,
+  resolveRaporAkhirSubjects,
   sanitizeAppLogoColor,
   sanitizeAppLogoPreset,
   sanitizeAppLogoUrl,
@@ -687,9 +688,19 @@ export default function App() {
                 ? { id: opAccountId, username: opUsername, fullName: opFullName }
                 : undefined;
 
+            const normalizedRaporSubjects = resolveRaporAkhirSubjects(currentDb.subjects);
+            const seenSubIds = new Set(currentDb.subjects.map((s) => s.id));
+            const mergedDbForSync: SasDatabase = {
+              ...currentDb,
+              subjects: [
+                ...currentDb.subjects,
+                ...normalizedRaporSubjects.filter((s) => !seenSubIds.has(s.id)),
+              ],
+            };
+
             await updateStudentFirestore(
               item.student,
-              currentDb,
+              mergedDbForSync,
               operatorAccount ? { operatorAccount, source: 'sync' } : undefined
             );
             processedInputAck.push({
@@ -1666,7 +1677,14 @@ export default function App() {
               fullName: authUser.displayName,
             }
           : undefined;
-      return addStudentFirestore(studentData, databaseRef.current, {
+      const baseDb = databaseRef.current;
+      const raporSubjects = resolveRaporAkhirSubjects(baseDb.subjects);
+      const seenIds = new Set(baseDb.subjects.map((s) => s.id));
+      const mergedDb: SasDatabase = {
+        ...baseDb,
+        subjects: [...baseDb.subjects, ...raporSubjects.filter((s) => !seenIds.has(s.id))],
+      };
+      return addStudentFirestore(studentData, mergedDb, {
         isLimitedOperator: true,
         operatorAccount,
         source: 'manual',
@@ -1691,7 +1709,14 @@ export default function App() {
               fullName: authUser.displayName,
             }
           : undefined;
-      await updateStudentFirestore(updated, databaseRef.current, {
+      const baseDb = databaseRef.current;
+      const raporSubjects = resolveRaporAkhirSubjects(baseDb.subjects);
+      const seenIds = new Set(baseDb.subjects.map((s) => s.id));
+      const mergedDb: SasDatabase = {
+        ...baseDb,
+        subjects: [...baseDb.subjects, ...raporSubjects.filter((s) => !seenIds.has(s.id))],
+      };
+      await updateStudentFirestore(updated, mergedDb, {
         isLimitedOperator: true,
         operatorAccount,
         source: 'manual',

@@ -577,12 +577,12 @@ service cloud.firestore {
         && isValidId(scoreId)
         && isValidSubjectScore(incoming())
         && existsAfter(/databases/$(database)/documents/students/$(incoming().studentId))
-        && existsAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId))
         && (
           isAdmin()
           || isInputRaporOperator()
           || (
-            incoming().teacherEmail == authEmail()
+            existsAfter(/databases/$(database)/documents/subjects/$(incoming().subjectId))
+            && incoming().teacherEmail == authEmail()
             && get(/databases/$(database)/documents/subjects/$(incoming().subjectId)).data.teacherEmail == authEmail()
             && incoming().allowedWaliEmails == get(/databases/$(database)/documents/students/$(incoming().studentId)).data.allowedWaliEmails
           )

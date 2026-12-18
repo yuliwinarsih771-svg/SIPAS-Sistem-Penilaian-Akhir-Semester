@@ -66,6 +66,9 @@ export const DEFAULT_SUBJECT_GROUP = 'A. Kelompok Mata Pelajaran Umum';
 export const WAJIB_SUBJECT_GROUP = 'Mata Pelajaran Wajib';
 export const PILIHAN_SUBJECT_GROUP = 'Mata Pelajaran Pilihan';
 
+const LEGACY_ONLY_SUBJECT_IDS = new Set(['bio', 'fisika', 'kimia', 'geo', 'informatika']);
+const FASE_F_EXCLUSIVE_SUBJECT_IDS = ['seni_budaya', 'bindo_lanjut', 'bing_lanjut'];
+
 export function buildKurikulumMerdekaFaseFSubjects(existingSubjects: Subject[]): Subject[] {
   const byId = new Map(existingSubjects.map((s) => [s.id, s]));
   const byName = new Map(existingSubjects.map((s) => [s.name.trim().toLowerCase(), s]));
@@ -112,7 +115,7 @@ export function buildKurikulumMerdekaFaseFSubjects(existingSubjects: Subject[]):
   const includedIds = new Set(presetList.map((s) => s.id));
   let extraOrder = presetList.length + 1;
   for (const existing of existingSubjects) {
-    if (!includedIds.has(existing.id)) {
+    if (!includedIds.has(existing.id) && !LEGACY_ONLY_SUBJECT_IDS.has(existing.id)) {
       presetList.push({
         ...existing,
         group: existing.group.toLowerCase().includes('wajib')
@@ -124,6 +127,38 @@ export function buildKurikulumMerdekaFaseFSubjects(existingSubjects: Subject[]):
   }
 
   return presetList;
+}
+
+export function resolveRaporAkhirSubjects(existingSubjects: Subject[]): Subject[] {
+  const hasWajib = existingSubjects.some((s) => s.group.toLowerCase().includes('wajib'));
+  const hasPilihan = existingSubjects.some((s) => s.group.toLowerCase().includes('pilihan'));
+  if (hasWajib && hasPilihan) {
+    return existingSubjects;
+  }
+  return buildKurikulumMerdekaFaseFSubjects(existingSubjects);
+}
+
+export function normalizeStudentEnrollmentForRapor<T extends { enrolledSubjectIds: string[] }>(
+  student: T,
+  rawSubjects: Subject[],
+  raporSubjects: Subject[]
+): T {
+  const hasWajib = rawSubjects.some((s) => s.group.toLowerCase().includes('wajib'));
+  const hasPilihan = rawSubjects.some((s) => s.group.toLowerCase().includes('pilihan'));
+  if (hasWajib && hasPilihan) {
+    return student;
+  }
+
+  const prevIds = student.enrolledSubjectIds ?? [];
+  const hasFaseFExclusive = FASE_F_EXCLUSIVE_SUBJECT_IDS.some((id) => prevIds.includes(id));
+  const hasLegacyOnly = prevIds.some((id) => LEGACY_ONLY_SUBJECT_IDS.has(id));
+  if (prevIds.length === 0 || (hasLegacyOnly && !hasFaseFExclusive)) {
+    return {
+      ...student,
+      enrolledSubjectIds: raporSubjects.map((s) => s.id),
+    };
+  }
+  return student;
 }
 
 const ALL_DEFAULT_SUBJECT_IDS = [
