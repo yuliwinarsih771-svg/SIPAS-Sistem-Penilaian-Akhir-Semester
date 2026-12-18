@@ -1,6 +1,11 @@
 import { Fragment } from 'react';
 import { PrintOptions, SchoolConfig, Student, Subject } from '../types/sas';
-import { getReportFontSizeClass } from '../constants/defaultData';
+import {
+  getReportFontSizeClass,
+  isPilihanSubject,
+  PILIHAN_SUBJECT_GROUP,
+  WAJIB_SUBJECT_GROUP,
+} from '../constants/defaultData';
 import {
   formatFinalScore,
   formatScore,
@@ -259,7 +264,18 @@ export function PrintableFinalReportSheet({
   const visibleSubjects = enrolledSet
     ? subjects.filter((s) => enrolledSet.has(s.id))
     : subjects;
-  const grouped = groupSubjects(visibleSubjects);
+  const normalizedForRapor = visibleSubjects.map((s) =>
+    isPilihanSubject(s)
+      ? { ...s, group: PILIHAN_SUBJECT_GROUP }
+      : s.group.toLowerCase().includes('wajib')
+        ? s
+        : { ...s, group: WAJIB_SUBJECT_GROUP }
+  );
+  const orderedForRapor = [
+    ...normalizedForRapor.filter((s) => !isPilihanSubject(s)),
+    ...normalizedForRapor.filter((s) => isPilihanSubject(s)),
+  ];
+  const grouped = groupSubjects(orderedForRapor);
 
   const effectiveKelas = student.kelas || school.kelas || '-';
   const effectiveSchoolName = student.namaSekolah || school.namaSekolah || '-';

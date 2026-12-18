@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import {
   buildKurikulumMerdekaFaseFSubjects,
+  getDefaultRaporEnrolledSubjectIds,
+  isPilihanSubject,
   PILIHAN_SUBJECT_GROUP,
   WAJIB_SUBJECT_GROUP,
 } from '../constants/defaultData';
@@ -74,7 +76,7 @@ function createBlankStudentDraft(school: SchoolConfig, subjects: Subject[], defa
     fase: school.fase || 'F',
     semester: school.semester || '1',
     tahunPelajaran: school.tahunPelajaran || '2025/2026',
-    enrolledSubjectIds: subjects.map((s) => s.id),
+    enrolledSubjectIds: getDefaultRaporEnrolledSubjectIds(subjects),
     scores: {},
     finalScores: {},
     competencyNotes: {},
@@ -415,12 +417,12 @@ export function FinalReportInputView({
   }, [draft.enrolledSubjectIds, subjects]);
 
   const wajibSubjects = useMemo(
-    () => subjects.filter((s) => !s.group.toLowerCase().includes('pilihan')),
+    () => subjects.filter((s) => !isPilihanSubject(s)),
     [subjects]
   );
 
   const pilihanSubjects = useMemo(
-    () => subjects.filter((s) => s.group.toLowerCase().includes('pilihan')),
+    () => subjects.filter((s) => isPilihanSubject(s)),
     [subjects]
   );
 
@@ -485,7 +487,7 @@ export function FinalReportInputView({
     onUpdateSubjects?.(nextSubjects);
     setDraft((prev) => ({
       ...prev,
-      enrolledSubjectIds: nextSubjects.map((s) => s.id),
+      enrolledSubjectIds: getDefaultRaporEnrolledSubjectIds(nextSubjects),
     }));
     if (onSaveSubjectsNow) {
       setSavingSubjectsGroup('wajib');

@@ -10,7 +10,10 @@ import {
 } from '../types/sas';
 import {
   DEFAULT_REPORT_FONT_SIZE,
+  isPilihanSubject,
   normalizeReportFontSize,
+  PILIHAN_SUBJECT_GROUP,
+  WAJIB_SUBJECT_GROUP,
 } from '../constants/defaultData';
 import {
   calculateStudentOverallWithKkm,
@@ -335,7 +338,18 @@ function drawFinalReportForStudent(
   const visibleSubjects = enrolledSet
     ? subjects.filter((s) => enrolledSet.has(s.id))
     : subjects;
-  const grouped = groupSubjects(visibleSubjects);
+  const normalizedForRapor = visibleSubjects.map((s) =>
+    isPilihanSubject(s)
+      ? { ...s, group: PILIHAN_SUBJECT_GROUP }
+      : s.group.toLowerCase().includes('wajib')
+        ? s
+        : { ...s, group: WAJIB_SUBJECT_GROUP }
+  );
+  const orderedForRapor = [
+    ...normalizedForRapor.filter((s) => !isPilihanSubject(s)),
+    ...normalizedForRapor.filter((s) => isPilihanSubject(s)),
+  ];
+  const grouped = groupSubjects(orderedForRapor);
 
   const effectiveKelas = student.kelas || school.kelas || '-';
   const effectiveSchoolName = student.namaSekolah || school.namaSekolah || '-';

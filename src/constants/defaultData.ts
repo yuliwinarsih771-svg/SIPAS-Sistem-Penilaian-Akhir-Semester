@@ -69,6 +69,69 @@ export const PILIHAN_SUBJECT_GROUP = 'Mata Pelajaran Pilihan';
 const LEGACY_ONLY_SUBJECT_IDS = new Set(['bio', 'fisika', 'kimia', 'geo', 'informatika']);
 const FASE_F_EXCLUSIVE_SUBJECT_IDS = ['seni_budaya', 'bindo_lanjut', 'bing_lanjut'];
 
+const WAJIB_CANONICAL_NAMES = new Set([
+  'pendidikan agama islam dan budi pekerti',
+  'pendidikan pancasila',
+  'bahasa indonesia',
+  'matematika',
+  'bahasa inggris',
+  'pendidikan jasmani, olahraga, dan kesehatan',
+  'sejarah',
+  'seni dan budaya',
+  'muatan lokal bahasa daerah',
+]);
+
+const DEFAULT_CHECKED_PILIHAN_IDS = new Set([
+  'ekonomi',
+  'bing_lanjut',
+  'pkwu',
+  'geo',
+  'sejarah_lanjut',
+]);
+
+const DEFAULT_CHECKED_PILIHAN_NAMES = new Set([
+  'ekonomi',
+  'bahasa inggris tingkat lanjut',
+  'prakarya dan kewirausahaan',
+  'geografi',
+  'sejarah tingkat lanjut',
+]);
+
+const DEFAULT_UNCHECKED_PILIHAN_IDS = new Set([
+  'sosiologi',
+  'bindo_lanjut',
+  'bio',
+  'fisika',
+  'kimia',
+  'informatika',
+]);
+
+const DEFAULT_UNCHECKED_PILIHAN_NAMES = new Set([
+  'sosiologi',
+  'bahasa indonesia tingkat lanjut',
+  'biologi',
+  'fisika',
+  'kimia',
+  'informatika',
+]);
+
+export function isPilihanSubject(subj: Subject): boolean {
+  const grp = subj.group.toLowerCase();
+  if (grp.includes('pilihan')) return true;
+  if (grp.includes('wajib')) return false;
+  const cleanName = subj.name.trim().toLowerCase();
+  if (WAJIB_CANONICAL_NAMES.has(cleanName)) return false;
+  if (
+    DEFAULT_CHECKED_PILIHAN_IDS.has(subj.id) ||
+    DEFAULT_CHECKED_PILIHAN_NAMES.has(cleanName) ||
+    DEFAULT_UNCHECKED_PILIHAN_IDS.has(subj.id) ||
+    DEFAULT_UNCHECKED_PILIHAN_NAMES.has(cleanName)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function buildKurikulumMerdekaFaseFSubjects(existingSubjects: Subject[]): Subject[] {
   const byId = new Map(existingSubjects.map((s) => [s.id, s]));
   const byName = new Map(existingSubjects.map((s) => [s.name.trim().toLowerCase(), s]));
@@ -110,12 +173,20 @@ export function buildKurikulumMerdekaFaseFSubjects(existingSubjects: Subject[]):
     makeEntry('bindo_lanjut', 'Bahasa Indonesia Tingkat Lanjut', PILIHAN_SUBJECT_GROUP, 12, 'guru_bindo_lanjut', 'Guru B. Indonesia Lanjut'),
     makeEntry('bing_lanjut', 'Bahasa Inggris Tingkat Lanjut', PILIHAN_SUBJECT_GROUP, 13, 'guru_bing_lanjut', 'Guru B. Inggris Lanjut'),
     makeEntry('pkwu', 'Prakarya dan Kewirausahaan', PILIHAN_SUBJECT_GROUP, 14, 'guru_pkwu', 'Guru PKWU'),
+    makeEntry('bio', 'Biologi', PILIHAN_SUBJECT_GROUP, 15, 'guru_bio', 'Guru Biologi'),
+    makeEntry('fisika', 'Fisika', PILIHAN_SUBJECT_GROUP, 16, 'guru_fisika', 'Guru Fisika'),
+    makeEntry('kimia', 'Kimia', PILIHAN_SUBJECT_GROUP, 17, 'guru_kimia', 'Guru Kimia'),
+    makeEntry('geo', 'Geografi', PILIHAN_SUBJECT_GROUP, 18, 'guru_geo', 'Guru Geografi'),
+    makeEntry('informatika', 'Informatika', PILIHAN_SUBJECT_GROUP, 19, 'guru_informatika', 'Guru Informatika'),
+    makeEntry('sejarah_lanjut', 'Sejarah Tingkat Lanjut', PILIHAN_SUBJECT_GROUP, 20, 'guru_sejarah_lanjut', 'Guru Sejarah Lanjut'),
   ];
 
   const includedIds = new Set(presetList.map((s) => s.id));
+  const includedNames = new Set(presetList.map((s) => s.name.trim().toLowerCase()));
   let extraOrder = presetList.length + 1;
   for (const existing of existingSubjects) {
-    if (!includedIds.has(existing.id) && !LEGACY_ONLY_SUBJECT_IDS.has(existing.id)) {
+    const cleanName = existing.name.trim().toLowerCase();
+    if (!includedIds.has(existing.id) && !includedNames.has(cleanName)) {
       presetList.push({
         ...existing,
         group: existing.group.toLowerCase().includes('wajib')
@@ -132,10 +203,80 @@ export function buildKurikulumMerdekaFaseFSubjects(existingSubjects: Subject[]):
 export function resolveRaporAkhirSubjects(existingSubjects: Subject[]): Subject[] {
   const hasWajib = existingSubjects.some((s) => s.group.toLowerCase().includes('wajib'));
   const hasPilihan = existingSubjects.some((s) => s.group.toLowerCase().includes('pilihan'));
-  if (hasWajib && hasPilihan) {
-    return existingSubjects;
+  const hasLegacyUmum = existingSubjects.some(
+    (s) =>
+      !s.group.toLowerCase().includes('wajib') &&
+      !s.group.toLowerCase().includes('pilihan') &&
+      LEGACY_ONLY_SUBJECT_IDS.has(s.id)
+  );
+
+  if ((hasWajib || hasPilihan) && !hasLegacyUmum) {
+    const normalized = existingSubjects.map((s) =>
+      isPilihanSubject(s)
+        ? { ...s, group: PILIHAN_SUBJECT_GROUP }
+        : s.group.toLowerCase().includes('wajib')
+          ? s
+          : { ...s, group: WAJIB_SUBJECT_GROUP }
+    );
+    const hasGeo = normalized.some(
+      (s) => s.id === 'geo' || s.name.trim().toLowerCase() === 'geografi'
+    );
+    const hasSejarahLanjut = normalized.some(
+      (s) =>
+        s.id === 'sejarah_lanjut' ||
+        s.name.trim().toLowerCase() === 'sejarah tingkat lanjut'
+    );
+    const appended: Subject[] = [...normalized];
+    if (!hasGeo) {
+      appended.push({
+        id: 'geo',
+        name: 'Geografi',
+        group: PILIHAN_SUBJECT_GROUP,
+        order: appended.length + 1,
+        teacherUsername: 'guru_geo',
+        teacherEmail: '',
+        teacherName: 'Guru Geografi',
+        teacherNip: '',
+      });
+    }
+    if (!hasSejarahLanjut) {
+      appended.push({
+        id: 'sejarah_lanjut',
+        name: 'Sejarah Tingkat Lanjut',
+        group: PILIHAN_SUBJECT_GROUP,
+        order: appended.length + 1,
+        teacherUsername: 'guru_sejarah_lanjut',
+        teacherEmail: '',
+        teacherName: 'Guru Sejarah Lanjut',
+        teacherNip: '',
+      });
+    }
+    return appended;
   }
+
   return buildKurikulumMerdekaFaseFSubjects(existingSubjects);
+}
+
+export function getDefaultRaporEnrolledSubjectIds(subjects: Subject[]): string[] {
+  return subjects
+    .filter((s) => {
+      if (!isPilihanSubject(s)) return true;
+      const cleanName = s.name.trim().toLowerCase();
+      if (
+        DEFAULT_CHECKED_PILIHAN_IDS.has(s.id) ||
+        DEFAULT_CHECKED_PILIHAN_NAMES.has(cleanName)
+      ) {
+        return true;
+      }
+      if (
+        DEFAULT_UNCHECKED_PILIHAN_IDS.has(s.id) ||
+        DEFAULT_UNCHECKED_PILIHAN_NAMES.has(cleanName)
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .map((s) => s.id);
 }
 
 export function normalizeStudentEnrollmentForRapor<T extends { enrolledSubjectIds: string[] }>(
@@ -143,19 +284,44 @@ export function normalizeStudentEnrollmentForRapor<T extends { enrolledSubjectId
   rawSubjects: Subject[],
   raporSubjects: Subject[]
 ): T {
+  const defaultEnrolled = getDefaultRaporEnrolledSubjectIds(raporSubjects);
+  const prevIds = student.enrolledSubjectIds ?? [];
+  const prevSet = new Set(prevIds);
+  const hasFaseFExclusive = FASE_F_EXCLUSIVE_SUBJECT_IDS.some((id) => prevSet.has(id));
+  const hasLegacyOnly = prevIds.some((id) => LEGACY_ONLY_SUBJECT_IDS.has(id));
+
+  const hasGeo = raporSubjects.some(
+    (s) => s.id === 'geo' || s.name.trim().toLowerCase() === 'geografi'
+  );
+  const hasSejarahLanjut = raporSubjects.some(
+    (s) =>
+      s.id === 'sejarah_lanjut' ||
+      s.name.trim().toLowerCase() === 'sejarah tingkat lanjut'
+  );
+  const hasUncheckedBioFisKimInf =
+    prevSet.has('bio') && prevSet.has('fisika') && prevSet.has('kimia') && prevSet.has('informatika');
+  const isOldPreset =
+    prevSet.has('sosiologi') &&
+    prevSet.has('bindo_lanjut') &&
+    !prevSet.has('geo') &&
+    !prevIds.some((id) => {
+      const sub = raporSubjects.find((s) => s.id === id);
+      return sub?.name.trim().toLowerCase() === 'sejarah tingkat lanjut';
+    });
+
   const hasWajib = rawSubjects.some((s) => s.group.toLowerCase().includes('wajib'));
   const hasPilihan = rawSubjects.some((s) => s.group.toLowerCase().includes('pilihan'));
-  if (hasWajib && hasPilihan) {
-    return student;
-  }
 
-  const prevIds = student.enrolledSubjectIds ?? [];
-  const hasFaseFExclusive = FASE_F_EXCLUSIVE_SUBJECT_IDS.some((id) => prevIds.includes(id));
-  const hasLegacyOnly = prevIds.some((id) => LEGACY_ONLY_SUBJECT_IDS.has(id));
-  if (prevIds.length === 0 || (hasLegacyOnly && !hasFaseFExclusive)) {
+  if (
+    prevIds.length === 0 ||
+    (hasLegacyOnly && !hasFaseFExclusive) ||
+    hasUncheckedBioFisKimInf ||
+    (hasGeo && hasSejarahLanjut && isOldPreset) ||
+    !(hasWajib && hasPilihan)
+  ) {
     return {
       ...student,
-      enrolledSubjectIds: raporSubjects.map((s) => s.id),
+      enrolledSubjectIds: defaultEnrolled,
     };
   }
   return student;
