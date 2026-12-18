@@ -1804,14 +1804,19 @@ export async function saveSubjectsListFirestore(
   const allowedViewerEmails = collectAllViewerEmails(waliAccounts);
   const waliMap = collectWaliEmailsByClass(waliAccounts);
   const prevIds = new Set(currentDb.subjects.map((s) => toFirestoreDocId(s.id, 'sub')));
+  const firestorePrevIds = new Set<string>();
+  let hasFirestoreSnapshot = false;
   try {
     const existingSnap = await getDocs(collection(db, 'subjects'));
+    hasFirestoreSnapshot = true;
     for (const d of existingSnap.docs) {
       prevIds.add(d.id);
+      firestorePrevIds.add(d.id);
     }
   } catch {
     // Fallback to in-memory subject IDs if snapshot read is unavailable
   }
+  const baselinePrevIds = hasFirestoreSnapshot ? firestorePrevIds : prevIds;
   const nextIds = new Set(nextSubjects.map((s) => toFirestoreDocId(s.id, 'sub')));
 
   const normalizedSubjects: Subject[] = nextSubjects.map((s, idx) => ({
@@ -1820,6 +1825,10 @@ export async function saveSubjectsListFirestore(
     order: idx + 1,
     teacherEmail: cleanEmail(s.teacherEmail),
   }));
+
+  const addedIds = normalizedSubjects
+    .map((s) => s.id)
+    .filter((id) => !baselinePrevIds.has(id));
 
   const ops: BatchOp[] = [];
   for (const prevId of prevIds) {
@@ -1847,7 +1856,26 @@ export async function saveSubjectsListFirestore(
 
   // Re-sync student enrolledSubjectIds & allowedTeacherEmails
   for (const st of currentDb.students) {
-    const stPayload = buildStudentPayload(st, normalizedSubjects, waliMap, currentDb.school.kelas);
+    const baseEnrolled =
+      Array.isArray(st.enrolledSubjectIds) && st.enrolledSubjectIds.length > 0
+        ? st.enrolledSubjectIds.map((id) => toFirestoreDocId(id, 'sub')).filter((id) => nextIds.has(id))
+        : normalizedSubjects.map((s) => s.id);
+    const mergedSet = new Set(baseEnrolled);
+    for (const addedId of addedIds) {
+      mergedSet.add(addedId);
+    }
+    const syncedStudent: Student = {
+      ...st,
+      enrolledSubjectIds: normalizedSubjects
+        .map((s) => s.id)
+        .filter((id) => mergedSet.has(id)),
+    };
+    const stPayload = buildStudentPayload(
+      syncedStudent,
+      normalizedSubjects,
+      waliMap,
+      currentDb.school.kelas
+    );
     ops.push((batch) =>
       batch.set(doc(db, 'students', toFirestoreDocId(st.id, 'stu')), stPayload)
     );
