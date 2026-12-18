@@ -301,6 +301,40 @@
         "semester": { "type": "string", "maxLength": 10 },
         "tahunPelajaran": { "type": "string", "maxLength": 20 },
         "filledSubjectsCount": { "type": "number" },
+        "averageFinalScore": { "type": "number" },
+        "enrolledSubjectIds": {
+          "type": "array",
+          "maxItems": 40,
+          "items": { "type": "string", "maxLength": 128 }
+        },
+        "subjectEntries": {
+          "type": "array",
+          "maxItems": 40,
+          "items": {
+            "type": "object",
+            "properties": {
+              "subjectId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+              "subjectName": { "type": "string", "minLength": 1, "maxLength": 120 },
+              "finalScore": { "type": "number" },
+              "competencyNote": { "type": "string", "maxLength": 1000 }
+            },
+            "required": ["subjectId", "subjectName", "competencyNote"]
+          }
+        },
+        "kokurikuler": { "type": "string", "maxLength": 1500 },
+        "ekstrakurikuler": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string", "maxLength": 120 },
+              "description": { "type": "string", "maxLength": 300 }
+            },
+            "required": ["name", "description"]
+          }
+        },
+        "tanggapanOrangTua": { "type": "string", "maxLength": 500 },
         "sakit": { "type": "number" },
         "izin": { "type": "number" },
         "tanpaKeterangan": { "type": "number" },

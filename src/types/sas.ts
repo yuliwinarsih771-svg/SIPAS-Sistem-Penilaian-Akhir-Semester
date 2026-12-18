@@ -92,6 +92,13 @@ export interface PrintOptions {
   fontSize?: number;
 }
 
+export interface InputRaporSubjectScoreEntry {
+  subjectId: string;
+  subjectName: string;
+  finalScore?: number;
+  competencyNote?: string;
+}
+
 export interface InputRaporEntry {
   id: string;
   accountId: string;
@@ -105,6 +112,12 @@ export interface InputRaporEntry {
   semester?: string;
   tahunPelajaran?: string;
   filledSubjectsCount: number;
+  averageFinalScore?: number;
+  enrolledSubjectIds?: string[];
+  subjectEntries?: InputRaporSubjectScoreEntry[];
+  kokurikuler?: string;
+  ekstrakurikuler?: EkstrakurikulerItem[];
+  tanggapanOrangTua?: string;
   sakit: number;
   izin: number;
   tanpaKeterangan: number;

@@ -210,6 +210,7 @@ export default function App() {
   const hasCheckedSheetMigrationRef = useRef(false);
   const hasFlushedPendingScoresRef = useRef(false);
   const flushInFlightRef = useRef(false);
+  const flushPendingNowRef = useRef<(() => Promise<void>) | null>(null);
   const lastServerSyncSigRef = useRef('');
 
   const appName = getAppName(database.school.appName);
@@ -710,14 +711,13 @@ export default function App() {
                 (item.username && acc.username.toLowerCase() === item.username.toLowerCase()) ||
                 (item.student.lastInputByAccountId && acc.id === item.student.lastInputByAccountId)
             );
-            const opAccountId = matchedAcc?.id || item.accountId || item.student.lastInputByAccountId;
-            const opUsername =
-              matchedAcc?.username || item.username || item.student.lastInputByUsername || '';
-            const opFullName = matchedAcc?.fullName || item.displayName || opUsername;
-            const operatorAccount =
-              opAccountId && opUsername
-                ? { id: opAccountId, username: opUsername, fullName: opFullName }
-                : undefined;
+            const operatorAccount = matchedAcc
+              ? {
+                  id: matchedAcc.id,
+                  username: matchedAcc.username,
+                  fullName: matchedAcc.fullName || item.displayName || matchedAcc.username,
+                }
+              : undefined;
 
             const normalizedRaporSubjects = resolveRaporAkhirSubjects(currentDb.subjects);
             const seenSubIds = new Set(currentDb.subjects.map((s) => s.id));
@@ -756,6 +756,7 @@ export default function App() {
       }
     }
 
+    flushPendingNowRef.current = flushPendingTeacherScores;
     void flushPendingTeacherScores();
     const intervalId = window.setInterval(() => {
       void flushPendingTeacherScores();
@@ -767,10 +768,26 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      flushPendingNowRef.current = null;
       window.clearInterval(intervalId);
       window.removeEventListener('focus', onFocus);
     };
   }, [isCloudMode, authUser?.role, dataReady]);
+
+  useEffect(() => {
+    if (!isCloudMode || authUser?.role !== 'admin' || !dataReady) return;
+    if (
+      activeTab === 'cetak' ||
+      activeTab === 'rekap' ||
+      activeTab === 'input_rapor' ||
+      activeTab === 'rapor' ||
+      activeTab === 'akun_input_rapor' ||
+      activeTab === 'kelas' ||
+      activeTab === 'siswa'
+    ) {
+      void flushPendingNowRef.current?.();
+    }
+  }, [activeTab, isCloudMode, authUser?.role, dataReady]);
 
   useEffect(() => {
     if (!isCloudMode || authUser?.role !== 'admin' || !dataReady || !pendingScoresFlushed) {
@@ -784,6 +801,7 @@ export default function App() {
       students: database.students,
       waliKelasAccounts: database.waliKelasAccounts ?? [],
       inputRaporAccounts: database.inputRaporAccounts ?? [],
+      inputRaporEntries: database.inputRaporEntries ?? [],
     });
     if (sig === lastServerSyncSigRef.current) return;
 
@@ -2421,11 +2439,20 @@ export default function App() {
               <InputRaporAccountsView
                 appName={appName}
                 accounts={database.inputRaporAccounts ?? []}
+                entries={database.inputRaporEntries ?? []}
                 subjects={database.subjects}
                 waliAccounts={database.waliKelasAccounts ?? []}
                 isCloudMode={isCloudMode}
                 onSaveAccount={handleSaveInputRaporAccount}
                 onDeleteAccount={handleDeleteInputRaporAccount}
+                onOpenPrintPreview={(studentId) => {
+                  setSelectedStudentId(studentId);
+                  handleUpdatePrintOptions({
+                    ...database.printOptions,
+                    reportFormat: 'rapor_akhir',
+                  });
+                  setActiveTab('cetak');
+                }}
               />
             )}
 

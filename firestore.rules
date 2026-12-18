@@ -369,7 +369,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'accountId', 'accountUsername', 'accountName', 'studentId', 'studentName',
           'nis', 'nisn', 'kelas', 'semester', 'tahunPelajaran',
-          'filledSubjectsCount', 'sakit', 'izin', 'tanpaKeterangan', 'catatan',
+          'filledSubjectsCount', 'averageFinalScore', 'enrolledSubjectIds',
+          'subjectEntries', 'kokurikuler', 'ekstrakurikuler', 'tanggapanOrangTua',
+          'sakit', 'izin', 'tanpaKeterangan', 'catatan',
           'source', 'createdByUid', 'updatedByUid', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.accountId)
@@ -384,6 +386,49 @@ service cloud.firestore {
         && (!data.keys().hasAny(['semester']) || (data.semester is string && data.semester.size() <= 10))
         && (!data.keys().hasAny(['tahunPelajaran']) || (data.tahunPelajaran is string && data.tahunPelajaran.size() <= 20))
         && data.filledSubjectsCount is number && data.filledSubjectsCount >= 0 && data.filledSubjectsCount <= 40
+        && (!data.keys().hasAny(['averageFinalScore']) || (data.averageFinalScore is number && data.averageFinalScore >= 0 && data.averageFinalScore <= 100))
+        && (!data.keys().hasAny(['enrolledSubjectIds']) || (
+          data.enrolledSubjectIds is list
+          && data.enrolledSubjectIds.size() <= 40
+          && (data.enrolledSubjectIds.size() == 0 || data.enrolledSubjectIds[0] is string)
+        ))
+        && (!data.keys().hasAny(['subjectEntries']) || (
+          data.subjectEntries is list
+          && data.subjectEntries.size() <= 40
+          && (
+            data.subjectEntries.size() == 0
+            || (
+              data.subjectEntries[0] is map
+              && data.subjectEntries[0].keys().hasAll(['subjectId', 'subjectName', 'competencyNote'])
+              && data.subjectEntries[0].keys().hasOnly(['subjectId', 'subjectName', 'finalScore', 'competencyNote'])
+              && isValidId(data.subjectEntries[0].subjectId)
+              && data.subjectEntries[0].subjectName is string
+              && data.subjectEntries[0].subjectName.size() >= 1
+              && data.subjectEntries[0].subjectName.size() <= 120
+              && (!data.subjectEntries[0].keys().hasAny(['finalScore']) || (data.subjectEntries[0].finalScore is number && data.subjectEntries[0].finalScore >= 0 && data.subjectEntries[0].finalScore <= 100))
+              && data.subjectEntries[0].competencyNote is string
+              && data.subjectEntries[0].competencyNote.size() <= 1000
+            )
+          )
+        ))
+        && (!data.keys().hasAny(['kokurikuler']) || (data.kokurikuler is string && data.kokurikuler.size() <= 1500))
+        && (!data.keys().hasAny(['ekstrakurikuler']) || (
+          data.ekstrakurikuler is list
+          && data.ekstrakurikuler.size() <= 10
+          && (
+            data.ekstrakurikuler.size() == 0
+            || (
+              data.ekstrakurikuler[0] is map
+              && data.ekstrakurikuler[0].keys().hasAll(['name', 'description'])
+              && data.ekstrakurikuler[0].keys().hasOnly(['name', 'description'])
+              && data.ekstrakurikuler[0].name is string
+              && data.ekstrakurikuler[0].name.size() <= 120
+              && data.ekstrakurikuler[0].description is string
+              && data.ekstrakurikuler[0].description.size() <= 300
+            )
+          )
+        ))
+        && (!data.keys().hasAny(['tanggapanOrangTua']) || (data.tanggapanOrangTua is string && data.tanggapanOrangTua.size() <= 500))
         && data.sakit is number && data.sakit >= 0 && data.sakit <= 365
         && data.izin is number && data.izin >= 0 && data.izin <= 365
         && data.tanpaKeterangan is number && data.tanpaKeterangan >= 0 && data.tanpaKeterangan <= 365
@@ -498,6 +543,8 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'accountUsername', 'accountName', 'studentName', 'nis', 'nisn',
                 'kelas', 'semester', 'tahunPelajaran', 'filledSubjectsCount',
+                'averageFinalScore', 'enrolledSubjectIds', 'subjectEntries',
+                'kokurikuler', 'ekstrakurikuler', 'tanggapanOrangTua',
                 'sakit', 'izin', 'tanpaKeterangan', 'catatan', 'source',
                 'updatedByUid', 'updatedAt'
               ])

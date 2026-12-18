@@ -127,6 +127,7 @@ interface PrintOptions {
   showParentSignLine: boolean;
   paperSize: 'A4' | 'F4';
   reportFormat?: 'sumatif' | 'rapor_akhir';
+  fontSize?: number;
 }
 
 interface SubjectRecord {
@@ -195,6 +196,13 @@ interface InputRaporAccountRecord {
   active: boolean;
 }
 
+interface InputRaporSubjectScoreEntryRecord {
+  subjectId: string;
+  subjectName: string;
+  finalScore?: number;
+  competencyNote?: string;
+}
+
 interface InputRaporEntryRecord {
   id: string;
   accountId: string;
@@ -208,6 +216,12 @@ interface InputRaporEntryRecord {
   semester?: string;
   tahunPelajaran?: string;
   filledSubjectsCount: number;
+  averageFinalScore?: number;
+  enrolledSubjectIds?: string[];
+  subjectEntries?: InputRaporSubjectScoreEntryRecord[];
+  kokurikuler?: string;
+  ekstrakurikuler?: Array<{ name: string; description: string }>;
+  tanggapanOrangTua?: string;
   sakit: number;
   izin: number;
   tanpaKeterangan: number;
@@ -565,8 +579,10 @@ function createInitialStore(): StoreData {
     printOptions: {
       showOverallAverageRow: false,
       showQrSignatures: true,
-      showParentSignLine: false,
+      showParentSignLine: true,
       paperSize: 'A4',
+      reportFormat: 'rapor_akhir',
+      fontSize: 10.5,
     },
     subjects: [
       { id: 'pai', name: 'Pendidikan Agama Islam dan Budi Pekerti', group: DEFAULT_GROUP, order: 1, teacherUsername: 'guru_pai', teacherPasswordHash: '', teacherName: 'Guru PAI & Budi Pekerti', teacherNip: '' },
@@ -816,6 +832,61 @@ function sanitizeEkstrakurikuler(raw: unknown): Array<{ name: string; descriptio
     .slice(0, 10);
 }
 
+function sanitizeFontSize(val: unknown): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 10.5;
+  const clamped = Math.max(8.5, Math.min(13, num));
+  return Math.round(clamped * 2) / 2;
+}
+
+const KNOWN_RAPOR_SUBJECT_NAMES: Record<string, string> = {
+  pai: 'Pendidikan Agama Islam dan Budi Pekerti',
+  pancasila: 'Pendidikan Pancasila',
+  bindo: 'Bahasa Indonesia',
+  mtk: 'Matematika',
+  bing: 'Bahasa Inggris',
+  pjok: 'Pendidikan Jasmani, Olahraga, dan Kesehatan',
+  sejarah: 'Sejarah',
+  seni_budaya: 'Seni dan Budaya',
+  mulok: 'Muatan Lokal Bahasa Daerah',
+  sosiologi: 'Sosiologi',
+  ekonomi: 'Ekonomi',
+  bindo_lanjut: 'Bahasa Indonesia Tingkat Lanjut',
+  bing_lanjut: 'Bahasa Inggris Tingkat Lanjut',
+  pkwu: 'Prakarya dan Kewirausahaan',
+  bio: 'Biologi',
+  fisika: 'Fisika',
+  kimia: 'Kimia',
+  geo: 'Geografi',
+  informatika: 'Informatika',
+  sejarah_lanjut: 'Sejarah Tingkat Lanjut',
+};
+
+function sanitizeSubjectEntriesList(raw: unknown): InputRaporSubjectScoreEntryRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: InputRaporSubjectScoreEntryRecord[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const subjectId = sanitizeStr(obj.subjectId, 128, '');
+    const subjectName = sanitizeStr(obj.subjectName, 120, '');
+    if (!subjectId || !subjectName) continue;
+    const finalVal =
+      typeof obj.finalScore === 'number' && !Number.isNaN(obj.finalScore) && Number.isFinite(obj.finalScore)
+        ? Number(Math.max(0, Math.min(100, obj.finalScore)).toFixed(2))
+        : undefined;
+    const competencyNote = sanitizeStr(obj.competencyNote, 1000, '');
+    out.push({
+      subjectId,
+      subjectName,
+      ...(finalVal !== undefined ? { finalScore: finalVal } : {}),
+      competencyNote,
+    });
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
 function safeDecodeParam(raw: unknown): string {
   const s = String(raw || '');
   try {
@@ -950,6 +1021,68 @@ function resolveOperatorAccountMeta(
   };
 }
 
+function buildServerSubjectEntries(
+  store: StoreData,
+  student: StudentRecord
+): { subjectEntries: InputRaporSubjectScoreEntryRecord[]; averageFinalScore?: number } {
+  const nameMap = new Map<string, string>(Object.entries(KNOWN_RAPOR_SUBJECT_NAMES));
+  for (const subj of store.subjects) {
+    nameMap.set(subj.id, subj.name);
+  }
+  const orderedIds: string[] = [];
+  const seen = new Set<string>();
+  for (const subj of store.subjects) {
+    if (!seen.has(subj.id)) {
+      seen.add(subj.id);
+      orderedIds.push(subj.id);
+    }
+  }
+  for (const id of Object.keys(KNOWN_RAPOR_SUBJECT_NAMES)) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      orderedIds.push(id);
+    }
+  }
+  for (const id of [
+    ...Object.keys(student.finalScores ?? {}),
+    ...Object.keys(student.competencyNotes ?? {}),
+  ]) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      orderedIds.push(id);
+    }
+  }
+
+  const subjectEntries: InputRaporSubjectScoreEntryRecord[] = [];
+  let sum = 0;
+  let count = 0;
+  for (const subId of orderedIds) {
+    const rawScore = student.finalScores?.[subId];
+    const finalScore =
+      typeof rawScore === 'number' && !Number.isNaN(rawScore) && Number.isFinite(rawScore)
+        ? Number(Math.max(0, Math.min(100, rawScore)).toFixed(2))
+        : undefined;
+    const note = sanitizeStr(student.competencyNotes?.[subId], 1000, '');
+    if (finalScore === undefined && !note) continue;
+    if (finalScore !== undefined) {
+      sum += finalScore;
+      count += 1;
+    }
+    subjectEntries.push({
+      subjectId: subId,
+      subjectName: sanitizeStr(nameMap.get(subId), 120, subId),
+      ...(finalScore !== undefined ? { finalScore } : {}),
+      competencyNote: note,
+    });
+    if (subjectEntries.length >= 40) break;
+  }
+
+  return {
+    subjectEntries,
+    averageFinalScore: count > 0 ? Number((sum / count).toFixed(2)) : undefined,
+  };
+}
+
 function upsertServerInputRaporEntry(
   store: StoreData,
   accountMeta: { id: string; username: string; fullName: string },
@@ -961,6 +1094,14 @@ function upsertServerInputRaporEntry(
   const filtered = entries.filter(
     (e) => !(e.accountId === accountMeta.id && e.studentId === student.id)
   );
+  const { subjectEntries, averageFinalScore } = buildServerSubjectEntries(store, student);
+  const enrolledSubjectIds = Array.isArray(student.enrolledSubjectIds)
+    ? student.enrolledSubjectIds.map(String).filter(Boolean).slice(0, 40)
+    : [];
+  const kokurikuler = sanitizeStr(student.kokurikuler, 1500, '');
+  const ekstrakurikuler = sanitizeEkstrakurikuler(student.ekstrakurikuler);
+  const tanggapanOrangTua = sanitizeStr(student.tanggapanOrangTua, 500, '');
+
   filtered.unshift({
     id: `${accountMeta.id}__${student.id}`,
     accountId: accountMeta.id,
@@ -978,6 +1119,12 @@ function upsertServerInputRaporEntry(
       ? { tahunPelajaran: student.tahunPelajaran || store.school.tahunPelajaran }
       : {}),
     filledSubjectsCount: countFilledStudentSubjects(student),
+    ...(averageFinalScore !== undefined ? { averageFinalScore } : {}),
+    ...(enrolledSubjectIds.length > 0 ? { enrolledSubjectIds } : {}),
+    ...(subjectEntries.length > 0 ? { subjectEntries } : {}),
+    ...(kokurikuler ? { kokurikuler } : {}),
+    ...(ekstrakurikuler.length > 0 ? { ekstrakurikuler } : {}),
+    ...(tanggapanOrangTua ? { tanggapanOrangTua } : {}),
     sakit: student.attendance?.sakit ?? 0,
     izin: student.attendance?.izin ?? 0,
     tanpaKeterangan: student.attendance?.tanpaKeterangan ?? 0,
@@ -2073,6 +2220,7 @@ export function createApiApp(): Express {
           showParentSignLine: Boolean(p.showParentSignLine),
           paperSize: p.paperSize === 'F4' ? 'F4' : 'A4',
           reportFormat: p.reportFormat === 'rapor_akhir' ? 'rapor_akhir' : 'sumatif',
+          fontSize: sanitizeFontSize(p.fontSize ?? store.printOptions.fontSize),
         };
       }
 
@@ -3084,6 +3232,7 @@ export function createApiApp(): Express {
           showParentSignLine: Boolean(payload.printOptions.showParentSignLine),
           paperSize: payload.printOptions.paperSize === 'F4' ? 'F4' : 'A4',
           reportFormat: payload.printOptions.reportFormat === 'rapor_akhir' ? 'rapor_akhir' : 'sumatif',
+          fontSize: sanitizeFontSize(payload.printOptions.fontSize ?? store.printOptions.fontSize),
         };
       }
 
@@ -3218,6 +3367,19 @@ export function createApiApp(): Express {
           const srcRaw = sanitizeStr(raw.source, 20, 'manual');
           const source: InputRaporEntryRecord['source'] =
             srcRaw === 'import' || srcRaw === 'sync' ? srcRaw : 'manual';
+          const avgRaw =
+            typeof raw.averageFinalScore === 'number' &&
+            !Number.isNaN(raw.averageFinalScore) &&
+            Number.isFinite(raw.averageFinalScore)
+              ? Number(Math.max(0, Math.min(100, raw.averageFinalScore)).toFixed(2))
+              : undefined;
+          const enrolledIds = Array.isArray(raw.enrolledSubjectIds)
+            ? raw.enrolledSubjectIds.map((v) => sanitizeStr(v, 128, '')).filter(Boolean).slice(0, 40)
+            : [];
+          const subjectEntries = sanitizeSubjectEntriesList(raw.subjectEntries);
+          const kokurikuler = sanitizeStr(raw.kokurikuler, 1500, '');
+          const ekstrakurikuler = sanitizeEkstrakurikuler(raw.ekstrakurikuler);
+          const tanggapanOrangTua = sanitizeStr(raw.tanggapanOrangTua, 500, '');
           restoredEntries.push({
             id: sanitizeStr(raw.id, 128, `${accountId}__${studentId}`),
             accountId,
@@ -3233,6 +3395,12 @@ export function createApiApp(): Express {
               ? { tahunPelajaran: sanitizeStr(raw.tahunPelajaran, 20, '') }
               : {}),
             filledSubjectsCount: Math.max(0, Math.min(40, Number(raw.filledSubjectsCount) || 0)),
+            ...(avgRaw !== undefined ? { averageFinalScore: avgRaw } : {}),
+            ...(enrolledIds.length > 0 ? { enrolledSubjectIds: enrolledIds } : {}),
+            ...(subjectEntries.length > 0 ? { subjectEntries } : {}),
+            ...(kokurikuler ? { kokurikuler } : {}),
+            ...(ekstrakurikuler.length > 0 ? { ekstrakurikuler } : {}),
+            ...(tanggapanOrangTua ? { tanggapanOrangTua } : {}),
             sakit: Math.max(0, Math.min(365, Math.floor(Number(raw.sakit) || 0))),
             izin: Math.max(0, Math.min(365, Math.floor(Number(raw.izin) || 0))),
             tanpaKeterangan: Math.max(
@@ -3245,6 +3413,43 @@ export function createApiApp(): Express {
           });
         }
         store.inputRaporEntries = restoredEntries;
+      }
+
+      // Preserve any un-flushed pending personal-account or teacher/wali updates so concurrent
+      // mirror restores from Admin never clobber freshly submitted entries.
+      for (const pendingItem of store.pendingInputRaporStudents ?? []) {
+        const idx = store.students.findIndex((s) => s.id === pendingItem.student.id);
+        if (idx >= 0) {
+          store.students[idx] = pendingItem.student;
+        } else {
+          store.students.push(pendingItem.student);
+        }
+        if (pendingItem.accountId && pendingItem.username) {
+          upsertServerInputRaporEntry(
+            store,
+            {
+              id: pendingItem.accountId,
+              username: pendingItem.username,
+              fullName: pendingItem.displayName || pendingItem.username,
+            },
+            pendingItem.student,
+            'sync',
+            pendingItem.updatedAt
+          );
+        }
+      }
+      for (const pt of store.pendingTeacherScores ?? []) {
+        const st = store.students.find((s) => s.id === pt.studentId);
+        if (st) {
+          st.scores[pt.subjectId] = pt.scores;
+        }
+      }
+      for (const pw of store.pendingWaliNotes ?? []) {
+        const st = store.students.find((s) => s.id === pw.studentId);
+        if (st) {
+          st.attendance = pw.attendance;
+          st.catatan = pw.catatan;
+        }
       }
 
       writeStore(store);

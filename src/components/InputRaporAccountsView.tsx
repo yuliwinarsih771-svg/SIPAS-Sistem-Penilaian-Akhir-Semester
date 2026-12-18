@@ -2,13 +2,17 @@ import { useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  Database,
   Edit3,
   Eye,
   EyeOff,
   FilePlus2,
   KeyRound,
   Plus,
+  Printer,
   RefreshCw,
   Save,
   Trash2,
@@ -16,7 +20,7 @@ import {
   UserX,
   X,
 } from 'lucide-react';
-import { InputRaporAccount, Subject, WaliKelasAccount } from '../types/sas';
+import { InputRaporAccount, InputRaporEntry, Subject, WaliKelasAccount } from '../types/sas';
 import {
   generateReadablePasswordClient,
   isValidCredentialUsername,
@@ -35,11 +39,13 @@ export interface SaveInputRaporAccountInput {
 interface InputRaporAccountsViewProps {
   appName: string;
   accounts: InputRaporAccount[];
+  entries?: InputRaporEntry[];
   subjects: Subject[];
   waliAccounts: WaliKelasAccount[];
   isCloudMode?: boolean;
   onSaveAccount: (payload: SaveInputRaporAccountInput) => Promise<InputRaporAccount>;
   onDeleteAccount: (account: InputRaporAccount) => Promise<void>;
+  onOpenPrintPreview?: (studentId: string) => void;
 }
 
 interface LastIssuedCredential {
@@ -68,11 +74,13 @@ function suggestUsernameFromName(fullName: string, existingSet: Set<string>): st
 export function InputRaporAccountsView({
   appName,
   accounts,
+  entries = [],
   subjects,
   waliAccounts,
   isCloudMode = false,
   onSaveAccount,
   onDeleteAccount,
+  onOpenPrintPreview,
 }: InputRaporAccountsViewProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [fullName, setFullName] = useState('');
@@ -90,6 +98,16 @@ export function InputRaporAccountsView({
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [issuedCred, setIssuedCred] = useState<LastIssuedCredential | null>(null);
   const [copiedCred, setCopiedCred] = useState(false);
+  const [expandedEntryId, setExpandedEntryId] = useState<string | null>(null);
+  const [filterAccountId, setFilterAccountId] = useState<string>('ALL');
+
+  const filteredEntries = useMemo(
+    () =>
+      filterAccountId === 'ALL'
+        ? entries
+        : entries.filter((e) => e.accountId === filterAccountId),
+    [entries, filterAccountId]
+  );
 
   const usedUsernames = useMemo(() => {
     const set = new Set<string>(['admin']);
@@ -652,6 +670,209 @@ export function InputRaporAccountsView({
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+      </div>
+
+      {/* Database of Final Report Entries Submitted by Personal Accounts */}
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Database className="w-4 h-4 text-blue-800 shrink-0" />
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Database Input &amp; Nilai Akun Personal ({filteredEntries.length})
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Setiap data siswa dan nilai akhir yang diinput akun personal tersimpan otomatis dan sinkron ke menu Pratinjau &amp; Cetak.
+              </p>
+            </div>
+          </div>
+
+          {accounts.length > 0 && (
+            <select
+              value={filterAccountId}
+              onChange={(e) => setFilterAccountId(e.target.value)}
+              aria-label="Filter Akun Penginput"
+              className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+            >
+              <option value="ALL">Semua Akun ({entries.length})</option>
+              {accounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.fullName} (@{acc.username})
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        {filteredEntries.length === 0 ? (
+          <div className="p-8 text-center space-y-1">
+            <p className="text-sm font-medium text-slate-700">
+              Belum ada data rapor yang diinput oleh akun personal.
+            </p>
+            <p className="text-xs text-slate-500">
+              Saat akun personal menyimpan siswa atau nilai akhir rapor, rekaman lengkapnya akan tampil di sini dan siap dicetak di Pratinjau &amp; Cetak.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200">
+            {filteredEntries.map((entry) => {
+              const isExpanded = expandedEntryId === entry.id;
+              const subEntries = entry.subjectEntries ?? [];
+              const formattedDate = entry.updatedAt
+                ? new Date(entry.updatedAt).toLocaleString('id-ID', {
+                    dateStyle: 'medium',
+                    timeStyle: 'short',
+                  })
+                : '-';
+
+              return (
+                <div key={entry.id} className="p-4 space-y-3 hover:bg-slate-50/40">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-sm text-slate-900">
+                          {entry.studentName}
+                        </span>
+                        <span className="text-xs font-mono-num text-slate-500">
+                          NIS {entry.nis}
+                          {entry.nisn ? ` / NISN ${entry.nisn}` : ''}
+                        </span>
+                        <span className="px-2 py-0.5 text-[11px] font-medium bg-slate-100 text-slate-700 rounded">
+                          Kelas {entry.kelas}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500">
+                        Diinput oleh <span className="font-medium text-slate-800">{entry.accountName}</span>{' '}
+                        (<span className="font-mono-num">@{entry.accountUsername}</span>) ·{' '}
+                        <span className="font-semibold text-blue-900">
+                          {entry.filledSubjectsCount} mapel terisi
+                        </span>
+                        {entry.averageFinalScore !== undefined && (
+                          <>
+                            {' '}
+                            · Rata-rata{' '}
+                            <span className="font-mono-num font-semibold text-emerald-800">
+                              {entry.averageFinalScore.toFixed(2)}
+                            </span>
+                          </>
+                        )}
+                        {' '}· {formattedDate}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedEntryId(isExpanded ? null : entry.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        {isExpanded ? (
+                          <>
+                            <ChevronUp className="w-3.5 h-3.5" />
+                            Tutup Rincian
+                          </>
+                        ) : (
+                          <>
+                            <ChevronDown className="w-3.5 h-3.5" />
+                            Lihat Nilai ({subEntries.length || entry.filledSubjectsCount})
+                          </>
+                        )}
+                      </button>
+
+                      {onOpenPrintPreview && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPrintPreview(entry.studentId)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 whitespace-nowrap"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          Pratinjau &amp; Cetak
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-3 text-xs">
+                      {subEntries.length > 0 ? (
+                        <div className="overflow-x-auto bg-white border border-slate-200 rounded">
+                          <table className="w-full text-left border-collapse text-xs">
+                            <thead>
+                              <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 font-semibold">
+                                <th className="py-2 px-3 w-10 text-center">No</th>
+                                <th className="py-2 px-3">Mata Pelajaran</th>
+                                <th className="py-2 px-3 w-24 text-center">Nilai Akhir</th>
+                                <th className="py-2 px-3">Capaian Kompetensi</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {subEntries.map((sub, sIdx) => (
+                                <tr key={sub.subjectId}>
+                                  <td className="py-2 px-3 text-center font-mono-num text-slate-500">
+                                    {sIdx + 1}
+                                  </td>
+                                  <td className="py-2 px-3 font-medium text-slate-900">
+                                    {sub.subjectName}
+                                  </td>
+                                  <td className="py-2 px-3 text-center font-mono-num font-semibold text-blue-900">
+                                    {sub.finalScore !== undefined ? sub.finalScore : '-'}
+                                  </td>
+                                  <td className="py-2 px-3 text-slate-700 whitespace-pre-line">
+                                    {sub.competencyNote || '-'}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-slate-500">
+                          Rincian per mata pelajaran tersedia langsung pada menu Pratinjau &amp; Cetak.
+                        </p>
+                      )}
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div className="bg-white border border-slate-200 rounded p-2.5 space-y-1">
+                          <p className="font-semibold text-slate-700">Ketidakhadiran &amp; Catatan</p>
+                          <p className="text-slate-600">
+                            Sakit: <span className="font-mono-num font-semibold">{entry.sakit}</span> hari ·
+                            Izin: <span className="font-mono-num font-semibold">{entry.izin}</span> hari ·
+                            Tanpa Keterangan:{' '}
+                            <span className="font-mono-num font-semibold">{entry.tanpaKeterangan}</span> hari
+                          </p>
+                          {entry.catatan && (
+                            <p className="text-slate-700 pt-1 border-t border-slate-100">
+                              Catatan: {entry.catatan}
+                            </p>
+                          )}
+                        </div>
+
+                        {(entry.kokurikuler || (entry.ekstrakurikuler?.length ?? 0) > 0) && (
+                          <div className="bg-white border border-slate-200 rounded p-2.5 space-y-1">
+                            <p className="font-semibold text-slate-700">Kokurikuler &amp; Ekstrakurikuler</p>
+                            {entry.kokurikuler && (
+                              <p className="text-slate-700 whitespace-pre-line">{entry.kokurikuler}</p>
+                            )}
+                            {entry.ekstrakurikuler && entry.ekstrakurikuler.length > 0 && (
+                              <ul className="list-disc list-inside text-slate-700 pt-1">
+                                {entry.ekstrakurikuler.map((ek, idxEk) => (
+                                  <li key={`${ek.name}_${idxEk}`}>
+                                    <span className="font-medium">{ek.name}</span>
+                                    {ek.description ? `: ${ek.description}` : ''}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

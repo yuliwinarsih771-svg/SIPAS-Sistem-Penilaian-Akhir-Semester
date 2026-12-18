@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Loader2, Minus, Plus, Printer, Type } from 'lucide-react';
 import {
   DEFAULT_REPORT_FONT_SIZE,
   REPORT_FONT_SIZE_OPTIONS,
   normalizeReportFontSize,
+  normalizeStudentEnrollmentForRapor,
+  resolveRaporAkhirSubjects,
 } from '../constants/defaultData';
 import {
   PrintOptions,
@@ -15,6 +17,19 @@ import {
 } from '../types/sas';
 import { PrintableFinalReportSheet } from './PrintableFinalReportSheet';
 import { PrintableReportSheet } from './PrintableReportSheet';
+
+function hasFinalReportInputsOnly(st: Student): boolean {
+  const hasFinal =
+    Boolean(st.lastInputByAccountId) ||
+    Object.values(st.finalScores ?? {}).some((v) => typeof v === 'number' && Number.isFinite(v)) ||
+    Object.values(st.competencyNotes ?? {}).some(
+      (v) => typeof v === 'string' && v.trim().length > 0
+    );
+  const hasSumatif = Object.values(st.scores ?? {}).some(
+    (arr) => Array.isArray(arr) && arr.length > 0
+  );
+  return hasFinal && !hasSumatif;
+}
 
 interface PrintPreviewViewProps {
   students: Student[];
@@ -57,8 +72,9 @@ export function PrintPreviewView({
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [printBlockedHint, setPrintBlockedHint] = useState(false);
+  const explicitSumatifChoiceRef = useRef<boolean>(false);
 
-  const reportFormat: ReportFormat =
+  const rawReportFormat: ReportFormat =
     printOptions.reportFormat === 'rapor_akhir' ? 'rapor_akhir' : 'sumatif';
   const currentFontSize = normalizeReportFontSize(printOptions.fontSize);
 
@@ -69,10 +85,58 @@ export function PrintPreviewView({
     });
   }
 
-  const classStudents =
+  const rawClassStudents =
     selectedClass === 'ALL'
       ? students
       : students.filter((s) => (s.kelas || school.kelas || '').trim() === selectedClass);
+
+  const rawSelectedStudent =
+    rawClassStudents.find((s) => s.id === selectedStudentId) ?? rawClassStudents[0];
+
+  const shouldAutoRaporAkhir = useMemo(() => {
+    if (rawReportFormat === 'rapor_akhir' || explicitSumatifChoiceRef.current) return false;
+    if (printScope === 'single' && rawSelectedStudent) {
+      return hasFinalReportInputsOnly(rawSelectedStudent);
+    }
+    return (
+      rawClassStudents.length > 0 &&
+      rawClassStudents.some((s) => hasFinalReportInputsOnly(s)) &&
+      !rawClassStudents.some((s) =>
+        Object.values(s.scores ?? {}).some((arr) => Array.isArray(arr) && arr.length > 0)
+      )
+    );
+  }, [rawReportFormat, printScope, rawSelectedStudent, rawClassStudents]);
+
+  const reportFormat: ReportFormat = shouldAutoRaporAkhir ? 'rapor_akhir' : rawReportFormat;
+
+  useEffect(() => {
+    if (shouldAutoRaporAkhir) {
+      onUpdatePrintOptions({
+        ...printOptions,
+        reportFormat: 'rapor_akhir',
+      });
+    }
+  }, [shouldAutoRaporAkhir]);
+
+  const effectiveSubjects = useMemo(
+    () => (reportFormat === 'rapor_akhir' ? resolveRaporAkhirSubjects(subjects) : subjects),
+    [reportFormat, subjects]
+  );
+
+  const effectiveStudents = useMemo(
+    () =>
+      reportFormat === 'rapor_akhir'
+        ? students.map((s) =>
+            normalizeStudentEnrollmentForRapor(s, subjects, effectiveSubjects)
+          )
+        : students,
+    [reportFormat, students, subjects, effectiveSubjects]
+  );
+
+  const classStudents =
+    selectedClass === 'ALL'
+      ? effectiveStudents
+      : effectiveStudents.filter((s) => (s.kelas || school.kelas || '').trim() === selectedClass);
 
   const selectedStudent =
     classStudents.find((s) => s.id === selectedStudentId) ?? classStudents[0];
@@ -155,8 +219,8 @@ export function PrintPreviewView({
       const totalPages = exportVectorReportPdf({
         students: sheetsToRender,
         school,
-        subjects,
-        printOptions,
+        subjects: effectiveSubjects,
+        printOptions: { ...printOptions, reportFormat },
         waliKelasAccounts,
         startPageNumber: startPageNo,
         fileName,
@@ -244,17 +308,27 @@ export function PrintPreviewView({
             </div>
 
             {printScope === 'single' && selectedStudent && (
-              <select
-                value={selectedStudent.id}
-                onChange={(e) => onSelectStudent(e.target.value)}
-                className="px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700 min-w-[230px]"
-              >
-                {classStudents.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.kelas} · {s.nis})
-                  </option>
-                ))}
-              </select>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={selectedStudent.id}
+                  onChange={(e) => {
+                    explicitSumatifChoiceRef.current = false;
+                    onSelectStudent(e.target.value);
+                  }}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700 min-w-[230px]"
+                >
+                  {classStudents.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.kelas} · {s.nis})
+                    </option>
+                  ))}
+                </select>
+                {selectedStudent.lastInputByUsername && (
+                  <span className="text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded px-2 py-1">
+                    Inputan Akun Personal: @{selectedStudent.lastInputByUsername}
+                  </span>
+                )}
+              </div>
             )}
           </div>
 
@@ -262,9 +336,10 @@ export function PrintPreviewView({
             <div className="inline-flex items-center p-1 bg-slate-100 rounded-md">
               <button
                 type="button"
-                onClick={() =>
-                  onUpdatePrintOptions({ ...printOptions, reportFormat: 'sumatif' })
-                }
+                onClick={() => {
+                  explicitSumatifChoiceRef.current = true;
+                  onUpdatePrintOptions({ ...printOptions, reportFormat: 'sumatif' });
+                }}
                 className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
                   reportFormat === 'sumatif'
                     ? 'bg-white text-slate-900 shadow-xs'
@@ -275,9 +350,10 @@ export function PrintPreviewView({
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  onUpdatePrintOptions({ ...printOptions, reportFormat: 'rapor_akhir' })
-                }
+                onClick={() => {
+                  explicitSumatifChoiceRef.current = false;
+                  onUpdatePrintOptions({ ...printOptions, reportFormat: 'rapor_akhir' });
+                }}
                 className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
                   reportFormat === 'rapor_akhir'
                     ? 'bg-white text-slate-900 shadow-xs'
@@ -482,8 +558,8 @@ export function PrintPreviewView({
               key={student.id}
               student={student}
               school={effectiveSchool}
-              subjects={subjects}
-              printOptions={printOptions}
+              subjects={effectiveSubjects}
+              printOptions={{ ...printOptions, reportFormat }}
               startPageNumber={startPageNo}
             />
           ) : (
@@ -491,8 +567,8 @@ export function PrintPreviewView({
               key={student.id}
               student={student}
               school={effectiveSchool}
-              subjects={subjects}
-              printOptions={printOptions}
+              subjects={effectiveSubjects}
+              printOptions={{ ...printOptions, reportFormat }}
               pageNumber={1}
             />
           );
