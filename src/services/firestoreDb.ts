@@ -407,16 +407,23 @@ function buildInputRaporSubjectEntries(
   return { entries, averageFinalScore };
 }
 
-function buildSchoolPayload(school: SchoolConfig, printOptions: PrintOptions) {
-  const classes = Array.from(
-    new Set(
-      [school.kelas, ...(school.classes ?? [])]
-        .map((c) => clampStr(c, 30, ''))
-        .filter(Boolean)
-    )
-  )
+function collectUniqueClassNames(sources: Array<string | undefined | null>): string[] {
+  const byLower = new Map<string, string>();
+  for (const raw of sources) {
+    const cleaned = clampStr(raw, 30, '');
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (!byLower.has(key)) {
+      byLower.set(key, cleaned);
+    }
+  }
+  return Array.from(byLower.values())
     .sort((a, b) => a.localeCompare(b))
     .slice(0, 60);
+}
+
+function buildSchoolPayload(school: SchoolConfig, printOptions: PrintOptions) {
+  const classes = collectUniqueClassNames([school.kelas, ...(school.classes ?? [])]);
 
   return {
     appName: clampStr(school.appName, 60, 'RaporSAS'),
@@ -1728,12 +1735,12 @@ export function subscribeAdminDatabase(
       inputRaporEntries,
       studentUpdatedMsById
     );
-    const allClassNames = Array.from(
-      new Set([
-        ...mergedClassNames,
-        ...students.map((s) => s.kelas.trim()).filter(Boolean),
-      ])
-    ).sort((a, b) => a.localeCompare(b));
+    const allClassNames = collectUniqueClassNames([
+      ...mergedClassNames,
+      ...waliKelasAccounts.map((w) => w.className),
+      ...students.map((s) => s.kelas),
+      ...inputRaporEntries.map((e) => e.kelas),
+    ]);
 
     onData({
       school: { ...school, classes: allClassNames },
@@ -1952,8 +1959,13 @@ export function subscribeInputRaporDatabase(
       inputRaporEntries,
       studentUpdatedMsById
     );
+    const allClassNames = collectUniqueClassNames([
+      ...mergedClassNames,
+      ...students.map((s) => s.kelas),
+      ...inputRaporEntries.map((e) => e.kelas),
+    ]);
     onData({
-      school: { ...school, classes: mergedClassNames },
+      school: { ...school, classes: allClassNames },
       classes,
       printOptions,
       subjects,
@@ -2142,8 +2154,13 @@ export async function pullInputRaporDatabaseOnce(
     inputRaporEntries,
     studentUpdatedMsById
   );
+  const allClassNames = collectUniqueClassNames([
+    ...mergedClassNames,
+    ...students.map((s) => s.kelas),
+    ...inputRaporEntries.map((e) => e.kelas),
+  ]);
   return {
-    school: { ...school, classes: mergedClassNames },
+    school: { ...school, classes: allClassNames },
     classes,
     printOptions,
     subjects,
@@ -2431,12 +2448,43 @@ export function subscribeWaliKelasDatabase(
 
 export async function saveSchoolConfigFirestore(
   school: SchoolConfig,
-  printOptions: PrintOptions
+  printOptions: PrintOptions,
+  options?: {
+    students?: Student[];
+    waliKelasAccounts?: WaliKelasAccount[];
+    existingClasses?: SchoolClass[];
+  }
 ): Promise<void> {
   try {
     await setDoc(doc(db, 'settings', 'school'), buildSchoolPayload(school, printOptions));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'settings/school');
+  }
+
+  // Keep /classes/{classId} in sync with settings/school.classes so personal accounts
+  // always receive every class created/managed in the main Admin account.
+  const classNames = collectUniqueClassNames([school.kelas, ...(school.classes ?? [])]);
+  if (classNames.length === 0 || !options) return;
+  const existingById = new Map((options.existingClasses ?? []).map((c) => [c.id, c]));
+  const waliByClass = collectWaliByClassMap(options.waliKelasAccounts ?? []);
+  const countByClass = new Map<string, number>();
+  for (const st of options.students ?? []) {
+    const k = clampStr(st.kelas, 30, school.kelas || 'X-1').toLowerCase();
+    if (k) countByClass.set(k, (countByClass.get(k) ?? 0) + 1);
+  }
+
+  const classOps: BatchOp[] = [];
+  for (const className of classNames) {
+    const classId = makeClassDocId(className);
+    if (existingById.has(classId)) continue;
+    const matchedWali = waliByClass.get(className.toLowerCase());
+    const count = countByClass.get(className.toLowerCase()) ?? 0;
+    classOps.push((batch) =>
+      batch.set(doc(db, 'classes', classId), buildSchoolClassPayload(className, count, matchedWali))
+    );
+  }
+  if (classOps.length > 0) {
+    await commitInChunks(classOps, 'classes', { chunkSize: 10, concurrency: 3 });
   }
 }
 
@@ -5074,37 +5122,22 @@ export async function syncAndBackfillOneToManyFirestore(
   }
 
   // Compute complete class list across all sources so master settings/school.classes stays complete
-  const discoveredClassNames = new Set<string>();
   const existingSchoolData = schoolSnap?.exists()
     ? (schoolSnap.data() as Record<string, unknown>)
     : null;
   const existingSchoolClasses = Array.isArray(existingSchoolData?.classes)
     ? existingSchoolData.classes.map((c) => clampStr(c, 30, '')).filter(Boolean)
     : [];
-  for (const cls of [
+  const mergedSchoolClassesList = collectUniqueClassNames([
     currentDb.school.kelas,
     ...(currentDb.school.classes ?? []),
     ...existingSchoolClasses,
+    ...Array.from(existingClassDocs.values()).map((c) => clampStr(c.name, 30, '')),
     ...(serverSnapshot?.school?.classes ?? []),
-  ]) {
-    const c = clampStr(cls, 30, '');
-    if (c) discoveredClassNames.add(c);
-  }
-  for (const w of mergedWaliAccounts) {
-    const c = clampStr(w.className, 30, '');
-    if (c) discoveredClassNames.add(c);
-  }
-  for (const st of mergedStudentsList) {
-    const c = clampStr(st.kelas, 30, currentDb.school.kelas || 'X-1');
-    if (c) discoveredClassNames.add(c);
-  }
-  for (const entry of allCandidateEntries) {
-    const c = clampStr(entry.kelas, 30, '');
-    if (c) discoveredClassNames.add(c);
-  }
-  const mergedSchoolClassesList = Array.from(discoveredClassNames)
-    .sort((a, b) => a.localeCompare(b))
-    .slice(0, 60);
+    ...mergedWaliAccounts.map((w) => w.className),
+    ...mergedStudentsList.map((st) => st.kelas),
+    ...allCandidateEntries.map((entry) => entry.kelas),
+  ]);
   const existingSchoolClassSet = new Set(existingSchoolClasses.map((c) => c.toLowerCase()));
   const schoolMissingClasses = mergedSchoolClassesList.some(
     (c) => !existingSchoolClassSet.has(c.toLowerCase())
@@ -5207,16 +5240,8 @@ export async function syncAndBackfillOneToManyFirestore(
   // Stage 2: Collect all classes & student counts, backfill /classes/{classId}
   const studentCountsByClass = new Map<string, number>();
   const allClassNames = new Set<string>();
-  for (const cls of [
-    currentDb.school.kelas,
-    ...(currentDb.school.classes ?? []),
-    ...(serverSnapshot?.school?.classes ?? []),
-  ]) {
+  for (const cls of mergedSchoolClassesList) {
     const c = clampStr(cls, 30, '');
-    if (c) allClassNames.add(c);
-  }
-  for (const w of mergedWaliAccounts) {
-    const c = clampStr(w.className, 30, '');
     if (c) allClassNames.add(c);
   }
   for (const st of mergedStudentsList) {
@@ -5658,7 +5683,10 @@ export async function syncAndBackfillOneToManyFirestore(
   await commitInChunks(waliSubLinkOps, 'waliSubjectLinks', { chunkSize: 8, concurrency: 3 });
   await commitInChunks(accStuLinkOps, 'accountStudentLinks', { chunkSize: 8, concurrency: 3 });
 
-  const mergedClassesList = Array.from(allClassNames).sort((a, b) => a.localeCompare(b));
+  const mergedClassesList = collectUniqueClassNames([
+    ...mergedSchoolClassesList,
+    ...Array.from(allClassNames),
+  ]);
   const mergedDb: SasDatabase = {
     school: {
       ...currentDb.school,

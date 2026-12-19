@@ -23,7 +23,9 @@ import {
   resolveRaporAkhirSubjects,
 } from '../constants/defaultData';
 import {
+  InputRaporEntry,
   PrintOptions,
+  SchoolClass,
   SchoolConfig,
   Student,
   Subject,
@@ -38,10 +40,12 @@ interface InputRaporPortalViewProps {
   email?: string;
   displayName: string;
   school: SchoolConfig;
+  classes?: SchoolClass[];
   printOptions: PrintOptions;
   subjects: Subject[];
   students: Student[];
   waliKelasAccounts?: WaliKelasAccount[];
+  inputRaporEntries?: InputRaporEntry[];
   onCreateStudentReport: (studentData: Omit<Student, 'id'>) => Promise<Student>;
   onSaveExistingStudent: (updated: Student) => Promise<void>;
   onSyncNow?: () => Promise<string>;
@@ -61,10 +65,12 @@ export function InputRaporPortalView({
   email,
   displayName,
   school,
+  classes = [],
   printOptions,
   subjects,
   students,
   waliKelasAccounts = [],
+  inputRaporEntries = [],
   onCreateStudentReport,
   onSaveExistingStudent,
   onSyncNow,
@@ -118,24 +124,29 @@ export function InputRaporPortalView({
   );
 
   const availableClasses = useMemo(() => {
-    const set = new Set<string>();
-    if (school.kelas?.trim()) set.add(school.kelas.trim());
-    for (const c of school.classes ?? []) {
-      if (c.trim()) set.add(c.trim());
-    }
-    for (const st of effectiveStudents) {
-      if (st.kelas?.trim()) set.add(st.kelas.trim());
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [school.kelas, school.classes, effectiveStudents]);
+    const byLower = new Map<string, string>();
+    const add = (raw?: string) => {
+      const cleaned = (raw ?? '').trim();
+      if (!cleaned) return;
+      const key = cleaned.toLowerCase();
+      if (!byLower.has(key)) byLower.set(key, cleaned);
+    };
+    add(school.kelas);
+    for (const c of school.classes ?? []) add(c);
+    for (const cls of classes) add(cls.name);
+    for (const st of effectiveStudents) add(st.kelas);
+    for (const w of waliKelasAccounts) add(w.className);
+    for (const e of inputRaporEntries) add(e.kelas);
+    return Array.from(byLower.values()).sort((a, b) => a.localeCompare(b));
+  }, [school.kelas, school.classes, classes, effectiveStudents, waliKelasAccounts, inputRaporEntries]);
 
-  const classStudents = useMemo(
-    () =>
-      selectedClass === 'ALL'
-        ? effectiveStudents
-        : effectiveStudents.filter((s) => (s.kelas || school.kelas || '').trim() === selectedClass),
-    [effectiveStudents, selectedClass, school.kelas]
-  );
+  const classStudents = useMemo(() => {
+    if (selectedClass === 'ALL') return effectiveStudents;
+    const targetCls = selectedClass.trim().toLowerCase();
+    return effectiveStudents.filter(
+      (s) => (s.kelas || school.kelas || '').trim().toLowerCase() === targetCls
+    );
+  }, [effectiveStudents, selectedClass, school.kelas]);
 
   useEffect(() => {
     if (classStudents.length === 0) return;

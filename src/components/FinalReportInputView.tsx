@@ -365,13 +365,11 @@ export function FinalReportInputView({
     [subjects]
   );
 
-  const classStudents = useMemo(
-    () =>
-      selectedClass === 'ALL'
-        ? students
-        : students.filter((s) => (s.kelas || school.kelas || '').trim() === selectedClass),
-    [students, selectedClass, school.kelas]
-  );
+  const classStudents = useMemo(() => {
+    if (selectedClass === 'ALL') return students;
+    const targetCls = selectedClass.trim().toLowerCase();
+    return students.filter((s) => (s.kelas || school.kelas || '').trim().toLowerCase() === targetCls);
+  }, [students, selectedClass, school.kelas]);
 
   useEffect(() => {
     if (!externalTarget) return;
@@ -1487,6 +1485,7 @@ export function FinalReportInputView({
                   <input
                     type="text"
                     maxLength={30}
+                    list="final-report-class-options"
                     value={draft.kelas}
                     placeholder="Contoh: XI-5"
                     onChange={(e) =>
@@ -1494,6 +1493,11 @@ export function FinalReportInputView({
                     }
                     className="px-3 py-1.5 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
                   />
+                  <datalist id="final-report-class-options">
+                    {availableClasses.map((cls) => (
+                      <option key={cls} value={cls} />
+                    ))}
+                  </datalist>
                 </div>
                 <div className="grid grid-cols-[120px_1fr] items-center gap-2">
                   <label className="text-xs font-medium text-slate-600">Fase</label>

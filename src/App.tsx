@@ -286,16 +286,28 @@ export default function App() {
   }, []);
 
   const availableClasses = useMemo(() => {
-    const set = new Set<string>();
-    if (database.school.kelas?.trim()) set.add(database.school.kelas.trim());
-    for (const c of database.school.classes ?? []) {
-      if (c.trim()) set.add(c.trim());
-    }
-    for (const st of database.students) {
-      if (st.kelas?.trim()) set.add(st.kelas.trim());
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [database.school.kelas, database.school.classes, database.students]);
+    const byLower = new Map<string, string>();
+    const add = (raw?: string) => {
+      const cleaned = (raw ?? '').trim();
+      if (!cleaned) return;
+      const key = cleaned.toLowerCase();
+      if (!byLower.has(key)) byLower.set(key, cleaned);
+    };
+    add(database.school.kelas);
+    for (const c of database.school.classes ?? []) add(c);
+    for (const cls of database.classes ?? []) add(cls.name);
+    for (const st of database.students) add(st.kelas);
+    for (const w of database.waliKelasAccounts ?? []) add(w.className);
+    for (const e of database.inputRaporEntries ?? []) add(e.kelas);
+    return Array.from(byLower.values()).sort((a, b) => a.localeCompare(b));
+  }, [
+    database.school.kelas,
+    database.school.classes,
+    database.classes,
+    database.students,
+    database.waliKelasAccounts,
+    database.inputRaporEntries,
+  ]);
 
   const debounceTimersRef = useRef<Record<string, number>>({});
   const pendingSubjectListRef = useRef<Subject[] | null>(null);
@@ -1093,7 +1105,12 @@ export default function App() {
     scheduleDebouncedTask('school_settings', async () => {
       if (isCloudMode) {
         const { saveSchoolConfigFirestore } = await loadFirestoreDb();
-        await saveSchoolConfigFirestore(nextSchool, databaseRef.current.printOptions);
+        const curr = databaseRef.current;
+        await saveSchoolConfigFirestore(nextSchool, curr.printOptions, {
+          students: curr.students,
+          waliKelasAccounts: curr.waliKelasAccounts,
+          existingClasses: curr.classes,
+        });
       } else {
         await saveSchoolConfigApi(nextSchool, databaseRef.current.printOptions);
       }
@@ -1122,7 +1139,12 @@ export default function App() {
     });
     if (isCloudMode) {
       const { saveSchoolConfigFirestore } = await loadFirestoreDb();
-      await saveSchoolConfigFirestore(cleanedSchool, databaseRef.current.printOptions);
+      const curr = databaseRef.current;
+      await saveSchoolConfigFirestore(cleanedSchool, curr.printOptions, {
+        students: curr.students,
+        waliKelasAccounts: curr.waliKelasAccounts,
+        existingClasses: curr.classes,
+      });
     } else {
       await saveSchoolConfigApi(cleanedSchool, databaseRef.current.printOptions);
     }
@@ -1184,9 +1206,27 @@ export default function App() {
     scheduleDebouncedTask('school_settings', async () => {
       if (isCloudMode) {
         const { saveSchoolConfigFirestore } = await loadFirestoreDb();
-        await saveSchoolConfigFirestore(databaseRef.current.school, nextPrint);
+        const curr = databaseRef.current;
+        const mergedSchool = {
+          ...curr.school,
+          classes: Array.from(
+            new Set([
+              curr.school.kelas,
+              ...(curr.school.classes ?? []),
+              ...(curr.classes ?? []).map((c) => c.name),
+              ...curr.students.map((s) => s.kelas),
+              ...(curr.waliKelasAccounts ?? []).map((w) => w.className),
+              ...(curr.inputRaporEntries ?? []).map((e) => e.kelas),
+            ].map((c) => (c || '').trim()).filter(Boolean))
+          ).sort((a, b) => a.localeCompare(b)),
+        };
+        await saveSchoolConfigFirestore(mergedSchool, nextPrint, {
+          students: curr.students,
+          waliKelasAccounts: curr.waliKelasAccounts,
+          existingClasses: curr.classes,
+        });
       } else {
-        await saveSchoolConfigApi(database.school, nextPrint);
+        await saveSchoolConfigApi(databaseRef.current.school, nextPrint);
       }
     });
   }
@@ -2291,10 +2331,12 @@ export default function App() {
           email={authUser.email}
           displayName={authUser.displayName}
           school={database.school}
+          classes={database.classes ?? []}
           printOptions={database.printOptions}
           subjects={database.subjects}
           students={database.students}
           waliKelasAccounts={database.waliKelasAccounts}
+          inputRaporEntries={database.inputRaporEntries ?? []}
           onCreateStudentReport={handleOperatorCreateStudentReport}
           onSaveExistingStudent={handleOperatorSaveStudentNow}
           onSyncNow={handleOperatorSyncDatabase}

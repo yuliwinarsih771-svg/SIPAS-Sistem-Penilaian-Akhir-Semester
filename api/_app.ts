@@ -911,18 +911,21 @@ function toClientSubject(s: SubjectRecord) {
 }
 
 function getAllKnownClasses(store: StoreData): string[] {
-  const clsSet = new Set<string>();
-  if (store.school.kelas?.trim()) clsSet.add(store.school.kelas.trim());
-  for (const c of store.school.classes ?? []) {
-    if (c.trim()) clsSet.add(c.trim());
-  }
-  for (const st of store.students) {
-    if (st.kelas?.trim()) clsSet.add(st.kelas.trim());
-  }
-  for (const w of store.waliKelasAccounts ?? []) {
-    if (w.className?.trim()) clsSet.add(w.className.trim());
-  }
-  return Array.from(clsSet).sort((a, b) => a.localeCompare(b));
+  const byLower = new Map<string, string>();
+  const add = (raw?: string) => {
+    const cleaned = (raw ?? '').trim();
+    if (!cleaned) return;
+    const key = cleaned.toLowerCase();
+    if (!byLower.has(key)) byLower.set(key, cleaned);
+  };
+  add(store.school.kelas);
+  for (const c of store.school.classes ?? []) add(c);
+  for (const st of store.students) add(st.kelas);
+  for (const w of store.waliKelasAccounts ?? []) add(w.className);
+  for (const e of store.inputRaporEntries ?? []) add(e.kelas);
+  return Array.from(byLower.values())
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, 60);
 }
 
 function defaultWaliUsername(className: string): string {
@@ -1834,8 +1837,9 @@ export function createApiApp(): Express {
         fullName: w.fullName,
         nip: w.nip,
       }));
+      const allKnownClasses = getAllKnownClasses(store);
       res.json({
-        school: store.school,
+        school: { ...store.school, classes: allKnownClasses },
         printOptions: store.printOptions,
         subjects: store.subjects.map(toClientSubject),
         students: store.students,
@@ -2247,15 +2251,12 @@ export function createApiApp(): Express {
       }
 
       const existingClasses = store.school.classes ?? [];
-      const classSet = new Set(existingClasses);
-      for (const st of store.students) {
-        if (st.kelas?.trim()) classSet.add(st.kelas.trim());
-      }
-      for (const w of store.waliKelasAccounts ?? []) {
-        if (w.className?.trim()) classSet.add(w.className.trim());
-      }
-      const nextClasses = Array.from(classSet).sort((a, b) => a.localeCompare(b)).slice(0, 60);
-      if (nextClasses.length !== existingClasses.length) {
+      const nextClasses = getAllKnownClasses(store);
+      const existingLower = new Set(existingClasses.map((c) => c.trim().toLowerCase()));
+      if (
+        nextClasses.length !== existingClasses.length ||
+        nextClasses.some((c) => !existingLower.has(c.toLowerCase()))
+      ) {
         store.school.classes = nextClasses;
         dirty = true;
       }
