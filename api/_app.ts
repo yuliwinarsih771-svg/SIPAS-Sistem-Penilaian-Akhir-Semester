@@ -3255,6 +3255,8 @@ export function createApiApp(): Express {
         };
       });
 
+      const prevStudentsById = new Map(store.students.map((st) => [st.id, st]));
+      const prevInputEntries = [...(store.inputRaporEntries ?? [])];
       const subjIds = store.subjects.map((s) => s.id);
       store.students = payload.students.map((st: Record<string, unknown>, idx: number) => {
         const cleanScores: Record<string, number[]> = {};
@@ -3263,14 +3265,20 @@ export function createApiApp(): Express {
             cleanScores[k] = sanitizeScores(v);
           }
         }
+        const stuId = sanitizeStr(st.id, 120, `stu_${idx + 1}`);
+        const prevStu = prevStudentsById.get(stuId);
         const att = (st.attendance ?? {}) as Record<string, unknown>;
         const cleanFinalScores = sanitizeFinalScores(st.finalScores);
         const cleanCompetencyNotes = sanitizeCompetencyNotes(st.competencyNotes);
         const cleanEkskul = sanitizeEkstrakurikuler(st.ekstrakurikuler);
         const cleanKokurikuler = sanitizeStr(st.kokurikuler, 1500, '');
         const cleanTanggapan = sanitizeStr(st.tanggapanOrangTua, 500, '');
+        const lastInputByAccountId =
+          sanitizeStr(st.lastInputByAccountId, 128, '') || prevStu?.lastInputByAccountId || '';
+        const lastInputByUsername =
+          sanitizeUsername(st.lastInputByUsername) ?? prevStu?.lastInputByUsername;
         return {
-          id: sanitizeStr(st.id, 120, `stu_${idx + 1}`),
+          id: stuId,
           name: sanitizeStr(st.name, 120, 'SISWA').toUpperCase(),
           nis: sanitizeStr(st.nis, 30, '-'),
           nisn: sanitizeStr(st.nisn, 30, ''),
@@ -3297,6 +3305,8 @@ export function createApiApp(): Express {
           ...(cleanKokurikuler ? { kokurikuler: cleanKokurikuler } : {}),
           ...(cleanEkskul.length > 0 ? { ekstrakurikuler: cleanEkskul } : {}),
           ...(cleanTanggapan ? { tanggapanOrangTua: cleanTanggapan } : {}),
+          ...(lastInputByAccountId ? { lastInputByAccountId } : {}),
+          ...(lastInputByUsername ? { lastInputByUsername } : {}),
         };
       });
 
@@ -3356,8 +3366,11 @@ export function createApiApp(): Express {
         store.inputRaporAccounts = restoredInput;
       }
 
+      const mergedEntriesMap = new Map<string, InputRaporEntryRecord>();
+      for (const existing of prevInputEntries) {
+        mergedEntriesMap.set(`${existing.accountId}__${existing.studentId}`, existing);
+      }
       if (Array.isArray(payload.inputRaporEntries)) {
-        const restoredEntries: InputRaporEntryRecord[] = [];
         for (const raw of payload.inputRaporEntries as Array<Record<string, unknown>>) {
           if (!raw || typeof raw !== 'object') continue;
           const accountId = sanitizeStr(raw.accountId, 128, '');
@@ -3380,7 +3393,7 @@ export function createApiApp(): Express {
           const kokurikuler = sanitizeStr(raw.kokurikuler, 1500, '');
           const ekstrakurikuler = sanitizeEkstrakurikuler(raw.ekstrakurikuler);
           const tanggapanOrangTua = sanitizeStr(raw.tanggapanOrangTua, 500, '');
-          restoredEntries.push({
+          const nextEntry: InputRaporEntryRecord = {
             id: sanitizeStr(raw.id, 128, `${accountId}__${studentId}`),
             accountId,
             accountUsername: sanitizeUsername(raw.accountUsername) ?? 'operator',
@@ -3410,9 +3423,34 @@ export function createApiApp(): Express {
             catatan: sanitizeStr(raw.catatan, 500, ''),
             source,
             updatedAt: sanitizeStr(raw.updatedAt, 64, new Date().toISOString()),
-          });
+          };
+          const key = `${accountId}__${studentId}`;
+          const prev = mergedEntriesMap.get(key);
+          const prevMs = prev ? Date.parse(prev.updatedAt) || 0 : -1;
+          const nextMs = Date.parse(nextEntry.updatedAt) || 0;
+          if (!prev || nextMs >= prevMs) {
+            mergedEntriesMap.set(key, nextEntry);
+          }
         }
-        store.inputRaporEntries = restoredEntries;
+      }
+      store.inputRaporEntries = Array.from(mergedEntriesMap.values()).sort((a, b) =>
+        b.updatedAt.localeCompare(a.updatedAt)
+      );
+
+      // Keep any server-only personal-account students referenced by retained inputRaporEntries
+      // so Admin mirror restores never drop un-synced personal inputs.
+      const restoredStudentIds = new Set(store.students.map((st) => st.id));
+      for (const entry of store.inputRaporEntries) {
+        if (restoredStudentIds.has(entry.studentId)) continue;
+        const prevStu = prevStudentsById.get(entry.studentId);
+        if (prevStu) {
+          store.students.push({
+            ...prevStu,
+            lastInputByAccountId: prevStu.lastInputByAccountId || entry.accountId,
+            lastInputByUsername: prevStu.lastInputByUsername || entry.accountUsername,
+          });
+          restoredStudentIds.add(prevStu.id);
+        }
       }
 
       // Preserve any un-flushed pending personal-account or teacher/wali updates so concurrent

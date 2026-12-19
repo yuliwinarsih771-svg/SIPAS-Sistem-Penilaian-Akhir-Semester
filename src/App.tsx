@@ -209,6 +209,7 @@ export default function App() {
   const [renameError, setRenameError] = useState<string | null>(null);
   const hasCheckedSheetMigrationRef = useRef(false);
   const hasFlushedPendingScoresRef = useRef(false);
+  const hasRunOneToManyBackfillRef = useRef(false);
   const flushInFlightRef = useRef(false);
   const flushPendingNowRef = useRef<(() => Promise<void>) | null>(null);
   const lastServerSyncSigRef = useRef('');
@@ -572,28 +573,54 @@ export default function App() {
     let refreshIntervalId: number | undefined;
     let onFocusRefresh: (() => void) | undefined;
 
-    if (authUser?.authProvider !== 'firebase' && authUser?.role === 'input_rapor') {
-      const refreshInputRaporWorkspace = async () => {
+    if (authUser?.authProvider !== 'firebase' && authUser) {
+      const refreshServerWorkspace = async () => {
         try {
-          const data = await fetchInputRaporWorkspace();
-          if (cancelled) return;
-          setDatabase({
-            school: data.school,
-            subjects: data.subjects,
-            students: data.students,
-            printOptions: data.printOptions ?? DEFAULT_DATABASE.printOptions,
-            waliKelasAccounts: data.waliKelasAccounts,
-            inputRaporEntries: data.inputRaporEntries ?? [],
-          });
+          if (authUser.role === 'admin') {
+            const data = await fetchAdminBootstrap();
+            if (cancelled) return;
+            setDatabase(data);
+          } else if (authUser.role === 'walikelas') {
+            const data = await fetchWaliKelasWorkspace();
+            if (cancelled) return;
+            setDatabase({
+              school: data.school,
+              subjects: data.subjects,
+              students: data.students,
+              printOptions: data.printOptions,
+            });
+            setWaliManagedClasses(data.managedClasses);
+            setWaliProfiles(data.waliProfiles);
+          } else if (authUser.role === 'input_rapor') {
+            const data = await fetchInputRaporWorkspace();
+            if (cancelled) return;
+            setDatabase({
+              school: data.school,
+              subjects: data.subjects,
+              students: data.students,
+              printOptions: data.printOptions ?? DEFAULT_DATABASE.printOptions,
+              waliKelasAccounts: data.waliKelasAccounts,
+              inputRaporEntries: data.inputRaporEntries ?? [],
+            });
+          } else {
+            const data = await fetchTeacherWorkspace();
+            if (cancelled) return;
+            setDatabase({
+              school: data.school,
+              subjects: data.subjects,
+              students: data.students,
+              printOptions: DEFAULT_DATABASE.printOptions,
+            });
+          }
         } catch {
           // Ignore transient polling failures
         }
       };
       refreshIntervalId = window.setInterval(() => {
-        void refreshInputRaporWorkspace();
+        void refreshServerWorkspace();
       }, 20000);
       onFocusRefresh = () => {
-        void refreshInputRaporWorkspace();
+        void refreshServerWorkspace();
       };
       window.addEventListener('focus', onFocusRefresh);
     }
@@ -717,7 +744,13 @@ export default function App() {
                   username: matchedAcc.username,
                   fullName: matchedAcc.fullName || item.displayName || matchedAcc.username,
                 }
-              : undefined;
+              : item.accountId && item.username
+                ? {
+                    id: item.accountId,
+                    username: item.username,
+                    fullName: item.displayName || item.username,
+                  }
+                : undefined;
 
             const normalizedRaporSubjects = resolveRaporAkhirSubjects(currentDb.subjects);
             const seenSubIds = new Set(currentDb.subjects.map((s) => s.id));
@@ -745,12 +778,28 @@ export default function App() {
           }
         }
 
+        // Before allowing Admin's Cloud->Server mirror restore to run, backfill all one-to-many
+        // collections/subcollections and merge any pre-existing server personal entries into Cloud.
+        if (!cancelled && !hasRunOneToManyBackfillRef.current) {
+          hasRunOneToManyBackfillRef.current = true;
+          try {
+            const serverSnapshot = await fetchAdminBootstrap().catch(() => null);
+            if (!cancelled) {
+              const { syncAndBackfillOneToManyFirestore } = await loadFirestoreDb();
+              await syncAndBackfillOneToManyFirestore(databaseRef.current, serverSnapshot ?? undefined);
+            }
+          } catch (err) {
+            hasRunOneToManyBackfillRef.current = false;
+            console.warn('Backfill one-to-many Firestore gagal:', err);
+          }
+        }
+
         if (!cancelled && !hasFlushedPendingScoresRef.current) {
           hasFlushedPendingScoresRef.current = true;
           setPendingScoresFlushed(true);
         }
-      } catch {
-        // Retry cleanly on next cycle if transient network/auth error occurred
+      } catch (err) {
+        console.warn('Sinkronisasi antrean nilai gagal:', err);
       } finally {
         flushInFlightRef.current = false;
       }
@@ -1900,6 +1949,40 @@ export default function App() {
     setSelectedStudentId(res.students[0]?.id ?? '');
   }
 
+  async function handleSyncAllDatabases(): Promise<string> {
+    if (isCloudMode) {
+      await flushPendingNowRef.current?.();
+      const serverSnapshot = await fetchAdminBootstrap().catch(() => null);
+      const { syncAndBackfillOneToManyFirestore } = await loadFirestoreDb();
+      const summary = await syncAndBackfillOneToManyFirestore(
+        databaseRef.current,
+        serverSnapshot ?? undefined
+      );
+      const total =
+        summary.classesSynced +
+        summary.waliLinksSynced +
+        summary.accountsSynced +
+        summary.studentsSynced +
+        summary.scoresSynced +
+        summary.entriesSynced;
+      if (total === 0) {
+        return 'Semua database one-to-many sudah tersinkron dan terhubung di semua perangkat.';
+      }
+      const parts: string[] = [];
+      if (summary.classesSynced > 0) parts.push(`${summary.classesSynced} kelas`);
+      if (summary.waliLinksSynced > 0) parts.push(`${summary.waliLinksSynced} tautan wali`);
+      if (summary.accountsSynced > 0) parts.push(`${summary.accountsSynced} akun`);
+      if (summary.studentsSynced > 0) parts.push(`${summary.studentsSynced} siswa`);
+      if (summary.scoresSynced > 0) parts.push(`${summary.scoresSynced} nilai`);
+      if (summary.entriesSynced > 0) parts.push(`${summary.entriesSynced} entri rapor`);
+      return `Sinkronisasi selesai (${parts.join(', ')} diperbarui).`;
+    }
+
+    const latest = await fetchAdminBootstrap();
+    setDatabase(latest);
+    return `Data terbaru dimuat (${latest.students.length} siswa, ${(latest.inputRaporEntries ?? []).length} entri akun personal).`;
+  }
+
   async function handleSaveGoogleSheetConfig(nextConfig: GoogleSheetLinkConfig | null) {
     setGoogleSheetConfig(nextConfig);
     const { saveGoogleSheetConfig } = await loadGoogleSheetsDb();
@@ -2445,6 +2528,7 @@ export default function App() {
                 isCloudMode={isCloudMode}
                 onSaveAccount={handleSaveInputRaporAccount}
                 onDeleteAccount={handleDeleteInputRaporAccount}
+                onSyncAllDatabases={handleSyncAllDatabases}
                 onOpenPrintPreview={(studentId) => {
                   setSelectedStudentId(studentId);
                   handleUpdatePrintOptions({

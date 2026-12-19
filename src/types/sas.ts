@@ -34,8 +34,29 @@ export interface SchoolConfig {
   classes?: string[];
 }
 
+export interface SchoolClass {
+  id: string;
+  schoolId: string;
+  name: string;
+  waliKelasId?: string;
+  waliKelasUsername?: string;
+  waliEmail: string;
+  studentCount: number;
+  updatedAt?: string;
+}
+
+export interface WaliClassLink {
+  waliKelasId: string;
+  classId: string;
+  className: string;
+  waliEmail: string;
+  fullName: string;
+  updatedAt?: string;
+}
+
 export interface Subject {
   id: string;
+  schoolId?: string;
   name: string;
   group: string;
   order: number;
@@ -59,6 +80,8 @@ export interface EkstrakurikulerItem {
 
 export interface Student {
   id: string;
+  classId?: string;
+  waliKelasId?: string;
   name: string;
   nis: string;
   nisn: string;
@@ -109,6 +132,7 @@ export interface InputRaporEntry {
   nis: string;
   nisn?: string;
   kelas: string;
+  classId?: string;
   semester?: string;
   tahunPelajaran?: string;
   filledSubjectsCount: number;
@@ -128,6 +152,7 @@ export interface InputRaporEntry {
 
 export interface SasDatabase {
   school: SchoolConfig;
+  classes?: SchoolClass[];
   subjects: Subject[];
   students: Student[];
   printOptions: PrintOptions;
@@ -167,6 +192,8 @@ export interface AuthUser {
 
 export interface WaliKelasAccount {
   id: string;
+  schoolId?: string;
+  classId?: string;
   className: string;
   username: string;
   waliEmail?: string;
@@ -177,6 +204,7 @@ export interface WaliKelasAccount {
 
 export interface InputRaporAccount {
   id: string;
+  schoolId?: string;
   username: string;
   email?: string;
   fullName: string;

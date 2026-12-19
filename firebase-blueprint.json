@@ -44,11 +44,27 @@
         "updatedAt"
       ]
     },
+    "SchoolClass": {
+      "title": "SchoolClass",
+      "description": "One-to-many class record belonging to the school (/settings/school) and linked to a homeroom teacher and students.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "waliKelasId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "waliKelasUsername": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9._-]+$" },
+        "waliEmail": { "type": "string", "maxLength": 120 },
+        "studentCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "name", "waliEmail", "studentCount", "updatedAt"]
+    },
     "Subject": {
       "title": "Subject",
       "description": "A school subject with assigned teacher metadata and authorized viewer emails.",
       "type": "object",
       "properties": {
+        "schoolId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "group": { "type": "string", "minLength": 1, "maxLength": 120 },
         "order": { "type": "number" },
@@ -75,6 +91,8 @@
       "description": "Homeroom teacher profile mapped to a class and optional verified Google email.",
       "type": "object",
       "properties": {
+        "schoolId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "classId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "className": { "type": "string", "minLength": 1, "maxLength": 30 },
         "username": { "type": "string", "minLength": 1, "maxLength": 40 },
         "waliEmail": { "type": "string", "maxLength": 120 },
@@ -85,11 +103,27 @@
       },
       "required": ["className", "username", "waliEmail", "fullName", "updatedAt"]
     },
+    "WaliClassLink": {
+      "title": "WaliClassLink",
+      "description": "One-to-many link record from a WaliKelasAccount to a managed class.",
+      "type": "object",
+      "properties": {
+        "waliKelasId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "classId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "className": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "waliEmail": { "type": "string", "maxLength": 120 },
+        "fullName": { "type": "string", "maxLength": 100 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["waliKelasId", "classId", "className", "waliEmail", "fullName", "updatedAt"]
+    },
     "Student": {
       "title": "Student",
       "description": "Student profile, attendance, homeroom note, and authorized teacher/wali lists.",
       "type": "object",
       "properties": {
+        "classId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "waliKelasId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "nis": { "type": "string", "minLength": 1, "maxLength": 30 },
         "nisn": { "type": "string", "maxLength": 30 },
@@ -127,6 +161,32 @@
         "updatedAt"
       ]
     },
+    "StudentSubjectRecord": {
+      "title": "StudentSubjectRecord",
+      "description": "One-to-many subject score, final score, and competency note record owned by a parent Student and linked to a Subject and SchoolClass.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "subjectId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "classId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "teacherEmail": { "type": "string", "maxLength": 120 },
+        "allowedWaliEmails": { "type": "array" },
+        "scores": { "type": "array" },
+        "finalScore": { "type": "number" },
+        "competencyNote": { "type": "string", "maxLength": 1000 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "studentId",
+        "subjectId",
+        "teacherEmail",
+        "allowedWaliEmails",
+        "scores",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
     "SubjectScore": {
       "title": "SubjectScore",
       "description": "Sumatif scores for a single student and subject, editable by assigned teacher or admin and readable by assigned wali kelas.",
@@ -134,6 +194,7 @@
       "properties": {
         "studentId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "subjectId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "classId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "teacherEmail": { "type": "string", "maxLength": 120 },
         "allowedWaliEmails": { "type": "array" },
         "scores": { "type": "array" },
@@ -243,6 +304,7 @@
       "description": "Personal account strictly limited to accessing the Input Data Rapor Jadi workflow.",
       "type": "object",
       "properties": {
+        "schoolId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9._-]+$" },
         "email": { "type": "string", "maxLength": 120 },
         "fullName": { "type": "string", "minLength": 1, "maxLength": 100 },
@@ -298,6 +360,7 @@
         "nis": { "type": "string", "minLength": 1, "maxLength": 30 },
         "nisn": { "type": "string", "maxLength": 30 },
         "kelas": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "classId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "semester": { "type": "string", "maxLength": 10 },
         "tahunPelajaran": { "type": "string", "maxLength": 20 },
         "filledSubjectsCount": { "type": "number" },
@@ -371,6 +434,10 @@
       "schema": { "$ref": "#/entities/SchoolSettings" },
       "description": "Singleton school configuration document (/settings/school)."
     },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/SchoolClass" },
+      "description": "One-to-many school classes connected to /settings/school, WaliKelasAccount, and Students."
+    },
     "/subjects/{subjectId}": {
       "schema": { "$ref": "#/entities/Subject" },
       "description": "Subject definitions and assigned teacher accounts."
@@ -378,6 +445,10 @@
     "/waliKelasAccounts/{waliId}": {
       "schema": { "$ref": "#/entities/WaliKelasAccount" },
       "description": "Per-class homeroom teacher (Wali Kelas) mappings."
+    },
+    "/waliKelasAccounts/{waliId}/classLinks/{classId}": {
+      "schema": { "$ref": "#/entities/WaliClassLink" },
+      "description": "One-to-many managed class links owned by a WaliKelasAccount."
     },
     "/waliKelasCredentials/{username}": {
       "schema": { "$ref": "#/entities/WaliKelasCredential" },
@@ -389,11 +460,15 @@
     },
     "/students/{studentId}": {
       "schema": { "$ref": "#/entities/Student" },
-      "description": "Student records with attendance, homeroom note, and teacher/wali access lists."
+      "description": "Student records with attendance, homeroom note, class/wali links, and teacher/wali access lists."
+    },
+    "/students/{studentId}/subjectRecords/{subjectId}": {
+      "schema": { "$ref": "#/entities/StudentSubjectRecord" },
+      "description": "One-to-many per-subject scores, final grades, and competency notes owned by a parent Student."
     },
     "/subjectScores/{scoreId}": {
       "schema": { "$ref": "#/entities/SubjectScore" },
-      "description": "Per-student, per-subject sumatif scores keyed as {studentId}__{subjectId}."
+      "description": "Legacy mirror of per-student, per-subject sumatif scores keyed as {studentId}__{subjectId}."
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminMarker" },

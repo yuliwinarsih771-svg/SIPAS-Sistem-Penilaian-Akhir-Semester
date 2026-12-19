@@ -25,6 +25,7 @@ import {
   InputRaporSubjectScoreEntry,
   PrintOptions,
   SasDatabase,
+  SchoolClass,
   SchoolConfig,
   Student,
   Subject,
@@ -52,6 +53,15 @@ export function toFirestoreDocId(raw: string, fallbackPrefix = 'doc'): string {
   return cleaned || `${fallbackPrefix}_${Date.now()}`;
 }
 
+export function makeClassDocId(className: string): string {
+  const slug = String(className || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return toFirestoreDocId(`cls_${slug || 'kelas'}`, 'cls');
+}
+
 export function makeWaliAccountDocId(className: string): string {
   const slug = className
     .trim()
@@ -64,6 +74,48 @@ export function makeScoreDocId(studentId: string, subjectId: string): string {
   const sid = toFirestoreDocId(studentId, 'stu').slice(0, 60);
   const sub = toFirestoreDocId(subjectId, 'sub').slice(0, 60);
   return `${sid}__${sub}`;
+}
+
+function collectWaliByClassMap(
+  waliAccounts: WaliKelasAccount[]
+): Map<string, WaliKelasAccount> {
+  const map = new Map<string, WaliKelasAccount>();
+  for (const w of waliAccounts) {
+    const key = clampStr(w.className, 30, '').toLowerCase();
+    if (!key) continue;
+    if (!map.has(key)) map.set(key, w);
+  }
+  return map;
+}
+
+function buildSchoolClassPayload(
+  className: string,
+  studentCount: number,
+  wali?: WaliKelasAccount
+) {
+  const name = clampStr(className, 30, 'X-1');
+  const waliId = wali?.id ? toFirestoreDocId(wali.id, 'wali') : '';
+  const waliUsername = wali?.username ? clampStr(wali.username, 40, '').toLowerCase() : '';
+  return {
+    schoolId: 'school',
+    name,
+    ...(isValidSafeDocId(waliId) ? { waliKelasId: waliId } : {}),
+    ...(isValidCredentialUsername(waliUsername) ? { waliKelasUsername: waliUsername } : {}),
+    waliEmail: cleanEmail(wali?.waliEmail),
+    studentCount: Math.max(0, Math.min(5000, Math.floor(studentCount))),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildWaliClassLinkPayload(wali: WaliKelasAccount, waliId: string, classId: string) {
+  return {
+    waliKelasId: toFirestoreDocId(waliId, 'wali'),
+    classId: toFirestoreDocId(classId, 'cls'),
+    className: clampStr(wali.className, 30, 'X-1'),
+    waliEmail: cleanEmail(wali.waliEmail),
+    fullName: clampStr(wali.fullName, 100, `Wali Kelas ${wali.className}`),
+    updatedAt: serverTimestamp(),
+  };
 }
 
 function clampStr(val: unknown, maxLen: number, fallback = ''): string {
@@ -108,14 +160,21 @@ function buildSubjectScoreDocData(
   subj: Subject,
   allowedWaliEmails: string[],
   st: Student,
-  uid: string
+  uid: string,
+  classId?: string
 ) {
   const cleanScores = clampScoreArray(st.scores?.[subjectId]);
   const finalVal = clampFinalScore(st.finalScores?.[subjectId]);
   const compNote = clampStr(st.competencyNotes?.[subjectId], 1000, '');
+  const resolvedClassId = classId && isValidSafeDocId(classId)
+    ? classId
+    : st.kelas
+      ? makeClassDocId(st.kelas)
+      : '';
   return {
     studentId,
     subjectId: toFirestoreDocId(subjectId, 'sub'),
+    ...(isValidSafeDocId(resolvedClassId) ? { classId: resolvedClassId } : {}),
     teacherEmail: cleanEmail(subj.teacherEmail),
     allowedWaliEmails,
     scores: cleanScores,
@@ -371,6 +430,9 @@ function buildInputRaporEntryFields(
   const ekstrakurikuler = clampEkstrakurikuler(st.ekstrakurikuler);
   const tanggapanOrangTua = clampStr(st.tanggapanOrangTua, 500, '');
 
+  const rawClassName = clampStr(st.kelas, 30, school.kelas || 'X-1');
+  const classId = makeClassDocId(rawClassName);
+
   return {
     accountId: safeAccountId,
     accountUsername,
@@ -379,7 +441,8 @@ function buildInputRaporEntryFields(
     studentName: clampStr(String(st.name || '').toUpperCase(), 120, 'SISWA'),
     nis: clampStr(st.nis, 30, '-'),
     nisn: clampStr(st.nisn, 30, ''),
-    kelas: clampStr(st.kelas, 30, school.kelas || 'X-1'),
+    kelas: rawClassName,
+    classId,
     semester: clampStr(st.semester, 10, clampStr(school.semester, 10, '')),
     tahunPelajaran: clampStr(st.tahunPelajaran, 20, clampStr(school.tahunPelajaran, 20, '')),
     filledSubjectsCount: countFilledReportSubjects(st),
@@ -407,9 +470,17 @@ function buildStudentPayload(
   subjects: Subject[],
   waliMap: Map<string, string[]>,
   defaultKelas: string,
-  operatorAccount?: OperatorAccountMeta
+  operatorAccount?: OperatorAccountMeta,
+  waliByClass?: Map<string, WaliKelasAccount>
 ) {
   const kelas = clampStr(st.kelas, 30, defaultKelas || 'X-1');
+  const classId = makeClassDocId(kelas);
+  const matchedWali = waliByClass?.get(kelas.toLowerCase());
+  const rawWaliId = matchedWali?.id
+    ? toFirestoreDocId(matchedWali.id, 'wali')
+    : st.waliKelasId && isValidSafeDocId(st.waliKelasId)
+      ? st.waliKelasId
+      : '';
   const resolvedSubjectsList = Array.from(buildResolvedSubjectMap(subjects).values());
   const enrolledSubjectIds = (
     Array.isArray(st.enrolledSubjectIds) && st.enrolledSubjectIds.length > 0
@@ -438,6 +509,8 @@ function buildStudentPayload(
   ).toLowerCase();
 
   return {
+    classId,
+    ...(isValidSafeDocId(rawWaliId) ? { waliKelasId: rawWaliId } : {}),
     name: clampStr(String(st.name || '').toUpperCase(), 120, 'SISWA'),
     nis: clampStr(st.nis, 30, '-'),
     nisn: clampStr(st.nisn, 30, ''),
@@ -675,6 +748,7 @@ export async function writeEntireDatabaseToFirestore(sourceDb: SasDatabase): Pro
   const uid = auth.currentUser?.uid || 'system';
   const waliAccounts = sourceDb.waliKelasAccounts ?? [];
   const waliMap = collectWaliEmailsByClass(waliAccounts);
+  const waliByClass = collectWaliByClassMap(waliAccounts);
   const allowedViewerEmails = collectAllViewerEmails(waliAccounts);
 
   const normalizedSubjects: Subject[] = sourceDb.subjects.map((s, idx) => ({
@@ -684,18 +758,55 @@ export async function writeEntireDatabaseToFirestore(sourceDb: SasDatabase): Pro
   }));
   const subjectById = buildResolvedSubjectMap(normalizedSubjects);
 
+  const studentCountsByClass = new Map<string, number>();
+  const allClassNames = new Set<string>();
+  for (const cls of [sourceDb.school.kelas, ...(sourceDb.school.classes ?? [])]) {
+    const clean = clampStr(cls, 30, '');
+    if (clean) allClassNames.add(clean);
+  }
+  for (const wali of waliAccounts) {
+    const clean = clampStr(wali.className, 30, '');
+    if (clean) allClassNames.add(clean);
+  }
+  for (const st of sourceDb.students) {
+    const clean = clampStr(st.kelas, 30, sourceDb.school.kelas || 'X-1');
+    if (clean) {
+      allClassNames.add(clean);
+      const key = clean.toLowerCase();
+      studentCountsByClass.set(key, (studentCountsByClass.get(key) ?? 0) + 1);
+    }
+  }
+
   const ops: BatchOp[] = [];
 
   ops.push((batch) => {
     batch.set(
       doc(db, 'settings', 'school'),
-      buildSchoolPayload(sourceDb.school, sourceDb.printOptions)
+      buildSchoolPayload(
+        {
+          ...sourceDb.school,
+          classes: Array.from(allClassNames).sort((a, b) => a.localeCompare(b)),
+        },
+        sourceDb.printOptions
+      )
     );
   });
 
+  // 1 School -> Many Classes
+  for (const className of allClassNames) {
+    const classId = makeClassDocId(className);
+    const matchedWali = waliByClass.get(className.toLowerCase());
+    const count = studentCountsByClass.get(className.toLowerCase()) ?? 0;
+    ops.push((batch) => {
+      batch.set(doc(db, 'classes', classId), buildSchoolClassPayload(className, count, matchedWali));
+    });
+  }
+
+  // 1 School -> Many Subjects
   for (const subj of normalizedSubjects) {
     ops.push((batch) => {
       batch.set(doc(db, 'subjects', subj.id), {
+        schoolId: 'school',
         name: clampStr(subj.name, 120, 'Mata Pelajaran'),
         group: clampStr(subj.group, 120, 'A. Kelompok Mata Pelajaran Umum'),
         order: Math.max(0, Math.min(500, Number(subj.order) || 1)),
@@ -710,21 +821,33 @@ export async function writeEntireDatabaseToFirestore(sourceDb: SasDatabase): Pro
     });
   }
 
+  // 1 School -> Many Wali Kelas Accounts -> Many Class Links
   for (const wali of waliAccounts) {
     const waliId = toFirestoreDocId(wali.id || `wali_${wali.className}`, 'wali');
+    const cleanClass = clampStr(wali.className, 30, sourceDb.school.kelas);
+    const classId = makeClassDocId(cleanClass);
     ops.push((batch) => {
       batch.set(doc(db, 'waliKelasAccounts', waliId), {
-        className: clampStr(wali.className, 30, sourceDb.school.kelas),
+        schoolId: 'school',
+        classId,
+        className: cleanClass,
         username: clampStr(wali.username, 40, waliId).toLowerCase(),
         waliEmail: cleanEmail(wali.waliEmail),
-        fullName: clampStr(wali.fullName, 100, `Wali Kelas ${wali.className}`),
+        fullName: clampStr(wali.fullName, 100, `Wali Kelas ${cleanClass}`),
         nip: clampStr(wali.nip, 40, ''),
         hasPassword: Boolean(wali.hasPassword),
         updatedAt: serverTimestamp(),
       });
     });
+    ops.push((batch) => {
+      batch.set(
+        doc(db, 'waliKelasAccounts', waliId, 'classLinks', classId),
+        buildWaliClassLinkPayload({ ...wali, className: cleanClass }, waliId, classId)
+      );
+    });
   }
 
+  // 1 School -> Many Input Rapor Accounts
   for (const acc of sourceDb.inputRaporAccounts ?? []) {
     const accId = toFirestoreDocId(acc.id || `irap_${acc.username}`, 'irap');
     const uname = clampStr(acc.username, 40, accId).toLowerCase();
@@ -735,6 +858,7 @@ export async function writeEntireDatabaseToFirestore(sourceDb: SasDatabase): Pro
     const active = acc.active !== false;
     ops.push((batch) =>
       batch.set(doc(db, 'inputRaporAccounts', accId), {
+        schoolId: 'school',
         username: uname,
         email: nextEmail,
         fullName,
@@ -757,13 +881,16 @@ export async function writeEntireDatabaseToFirestore(sourceDb: SasDatabase): Pro
     }
   }
 
+  // 1 Class -> Many Students -> Many Subject Records (+ legacy subjectScores mirror)
   for (const st of sourceDb.students) {
     const studentId = toFirestoreDocId(st.id, 'stu');
     const studentPayload = buildStudentPayload(
       { ...st, id: studentId },
       normalizedSubjects,
       waliMap,
-      sourceDb.school.kelas
+      sourceDb.school.kelas,
+      undefined,
+      waliByClass
     );
     ops.push((batch) => {
       batch.set(doc(db, 'students', studentId), studentPayload);
@@ -778,12 +905,16 @@ export async function writeEntireDatabaseToFirestore(sourceDb: SasDatabase): Pro
         subj,
         studentPayload.allowedWaliEmails,
         st,
-        uid
+        uid,
+        studentPayload.classId
       );
       if (docData.scores.length === 0 && docData.finalScore === undefined && !docData.competencyNote) {
         continue;
       }
       const scoreId = makeScoreDocId(studentId, subjectId);
+      ops.push((batch) => {
+        batch.set(doc(db, 'students', studentId, 'subjectRecords', subjectId), docData);
+      });
       ops.push((batch) => {
         batch.set(doc(db, 'subjectScores', scoreId), docData);
       });
@@ -846,9 +977,33 @@ function parseSchoolDoc(data: Record<string, unknown> | undefined, fallback: Sas
   };
 }
 
-function parseSubjectDoc(id: string, data: Record<string, unknown>): Subject {
+function parseClassDoc(id: string, data: Record<string, unknown>): SchoolClass {
+  let updatedAtIso: string | undefined;
+  const rawUpdatedAt = data.updatedAt as { toDate?: () => Date } | string | undefined;
+  if (rawUpdatedAt && typeof rawUpdatedAt === 'object' && typeof rawUpdatedAt.toDate === 'function') {
+    updatedAtIso = rawUpdatedAt.toDate().toISOString();
+  } else if (typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim()) {
+    updatedAtIso = rawUpdatedAt.trim();
+  }
+  const waliKelasId = clampStr(data.waliKelasId, 128, '');
+  const waliKelasUsername = clampStr(data.waliKelasUsername, 40, '');
   return {
     id,
+    schoolId: clampStr(data.schoolId, 128, 'school'),
+    name: clampStr(data.name, 30, id),
+    ...(waliKelasId ? { waliKelasId } : {}),
+    ...(waliKelasUsername ? { waliKelasUsername } : {}),
+    waliEmail: cleanEmail(data.waliEmail),
+    studentCount: Math.max(0, Number(data.studentCount) || 0),
+    ...(updatedAtIso ? { updatedAt: updatedAtIso } : {}),
+  };
+}
+
+function parseSubjectDoc(id: string, data: Record<string, unknown>): Subject {
+  const schoolId = clampStr(data.schoolId, 128, '');
+  return {
+    id,
+    ...(schoolId ? { schoolId } : {}),
     name: clampStr(data.name, 120, 'Mata Pelajaran'),
     group: clampStr(data.group, 120, 'A. Kelompok Mata Pelajaran Umum'),
     order: Number(data.order) || 1,
@@ -861,8 +1016,12 @@ function parseSubjectDoc(id: string, data: Record<string, unknown>): Subject {
 }
 
 function parseWaliDoc(id: string, data: Record<string, unknown>): WaliKelasAccount {
+  const schoolId = clampStr(data.schoolId, 128, '');
+  const classId = clampStr(data.classId, 128, '');
   return {
     id,
+    ...(schoolId ? { schoolId } : {}),
+    ...(classId ? { classId } : {}),
     className: clampStr(data.className, 30, ''),
     username: clampStr(data.username, 40, id),
     waliEmail: cleanEmail(data.waliEmail),
@@ -873,8 +1032,10 @@ function parseWaliDoc(id: string, data: Record<string, unknown>): WaliKelasAccou
 }
 
 function parseInputRaporAccountDoc(id: string, data: Record<string, unknown>): InputRaporAccount {
+  const schoolId = clampStr(data.schoolId, 128, '');
   return {
     id,
+    ...(schoolId ? { schoolId } : {}),
     username: clampStr(data.username, 40, id).toLowerCase(),
     email: cleanEmail(data.email),
     fullName: clampStr(data.fullName, 100, ''),
@@ -906,6 +1067,7 @@ function parseInputRaporEntryDoc(id: string, data: Record<string, unknown>): Inp
   const kokurikuler = clampStr(data.kokurikuler, 1500, '');
   const ekstrakurikuler = clampEkstrakurikuler(data.ekstrakurikuler);
   const tanggapanOrangTua = clampStr(data.tanggapanOrangTua, 500, '');
+  const classId = clampStr(data.classId, 128, '');
 
   return {
     id,
@@ -917,6 +1079,7 @@ function parseInputRaporEntryDoc(id: string, data: Record<string, unknown>): Inp
     nis: clampStr(data.nis, 30, '-'),
     ...(data.nisn ? { nisn: clampStr(data.nisn, 30, '') } : {}),
     kelas: clampStr(data.kelas, 30, ''),
+    ...(classId ? { classId } : {}),
     ...(data.semester ? { semester: clampStr(data.semester, 10, '') } : {}),
     ...(data.tahunPelajaran ? { tahunPelajaran: clampStr(data.tahunPelajaran, 20, '') } : {}),
     filledSubjectsCount: Math.max(0, Number(data.filledSubjectsCount) || 0),
@@ -940,17 +1103,21 @@ function hydrateStudentsFromInputRaporEntries(
   entries: InputRaporEntry[]
 ): Student[] {
   if (entries.length === 0) return students;
+  // Entries are expected sorted newest-first; keep newest entry per studentId
   const entryByStudentId = new Map<string, InputRaporEntry>();
   for (const entry of entries) {
-    if (!entryByStudentId.has(entry.studentId)) {
+    const existing = entryByStudentId.get(entry.studentId);
+    if (!existing || (entry.updatedAt ?? '') > (existing.updatedAt ?? '')) {
       entryByStudentId.set(entry.studentId, entry);
     }
   }
-  return students.map((st) => {
+
+  const seenStudentIds = new Set<string>();
+  const hydrated = students.map((st) => {
+    seenStudentIds.add(st.id);
     const entry = entryByStudentId.get(st.id);
-    if (!entry || !entry.subjectEntries || entry.subjectEntries.length === 0) {
-      return st;
-    }
+    if (!entry) return st;
+
     let nextFinalScores: Record<string, number> | undefined = st.finalScores
       ? { ...st.finalScores }
       : undefined;
@@ -959,7 +1126,7 @@ function hydrateStudentsFromInputRaporEntries(
       : undefined;
     let changed = false;
 
-    for (const subEntry of entry.subjectEntries) {
+    for (const subEntry of entry.subjectEntries ?? []) {
       if (
         subEntry.finalScore !== undefined &&
         (nextFinalScores?.[subEntry.subjectId] === undefined ||
@@ -976,22 +1143,144 @@ function hydrateStudentsFromInputRaporEntries(
       }
     }
 
+    const stuAttZero =
+      (st.attendance?.sakit ?? 0) === 0 &&
+      (st.attendance?.izin ?? 0) === 0 &&
+      (st.attendance?.tanpaKeterangan ?? 0) === 0;
+    const entryHasAtt = entry.sakit > 0 || entry.izin > 0 || entry.tanpaKeterangan > 0;
+    const nextAttendance = stuAttZero && entryHasAtt
+      ? { sakit: entry.sakit, izin: entry.izin, tanpaKeterangan: entry.tanpaKeterangan }
+      : st.attendance;
+    if (nextAttendance !== st.attendance) changed = true;
+
+    const nextCatatan = !st.catatan?.trim() && entry.catatan?.trim() ? entry.catatan : st.catatan;
+    if (nextCatatan !== st.catatan) changed = true;
+
+    const nextKokurikuler =
+      !st.kokurikuler?.trim() && entry.kokurikuler?.trim() ? entry.kokurikuler : st.kokurikuler;
+    if (nextKokurikuler !== st.kokurikuler) changed = true;
+
+    const nextEkskul =
+      (!st.ekstrakurikuler || st.ekstrakurikuler.length === 0) && entry.ekstrakurikuler?.length
+        ? entry.ekstrakurikuler
+        : st.ekstrakurikuler;
+    if (nextEkskul !== st.ekstrakurikuler) changed = true;
+
+    const nextTanggapan =
+      !st.tanggapanOrangTua?.trim() && entry.tanggapanOrangTua?.trim()
+        ? entry.tanggapanOrangTua
+        : st.tanggapanOrangTua;
+    if (nextTanggapan !== st.tanggapanOrangTua) changed = true;
+
+    const nextSemester = !st.semester && entry.semester ? entry.semester : st.semester;
+    if (nextSemester !== st.semester) changed = true;
+
+    const nextTahun =
+      !st.tahunPelajaran && entry.tahunPelajaran ? entry.tahunPelajaran : st.tahunPelajaran;
+    if (nextTahun !== st.tahunPelajaran) changed = true;
+
+    const nextEnrolled =
+      st.enrolledSubjectIds.length === 0 && entry.enrolledSubjectIds?.length
+        ? entry.enrolledSubjectIds
+        : st.enrolledSubjectIds;
+    if (nextEnrolled !== st.enrolledSubjectIds) changed = true;
+
+    const nextLastAccId = st.lastInputByAccountId || entry.accountId;
+    const nextLastUsername = st.lastInputByUsername || entry.accountUsername;
+    if (nextLastAccId !== st.lastInputByAccountId || nextLastUsername !== st.lastInputByUsername) {
+      changed = true;
+    }
+
+    const nextClassId = st.classId || entry.classId || (st.kelas ? makeClassDocId(st.kelas) : undefined);
+    if (nextClassId !== st.classId) changed = true;
+
     if (!changed) return st;
     return {
       ...st,
+      ...(nextClassId ? { classId: nextClassId } : {}),
       ...(nextFinalScores ? { finalScores: nextFinalScores } : {}),
       ...(nextNotes ? { competencyNotes: nextNotes } : {}),
-      ...(st.enrolledSubjectIds.length === 0 && entry.enrolledSubjectIds?.length
-        ? { enrolledSubjectIds: entry.enrolledSubjectIds }
-        : {}),
+      ...(nextSemester ? { semester: nextSemester } : {}),
+      ...(nextTahun ? { tahunPelajaran: nextTahun } : {}),
+      enrolledSubjectIds: nextEnrolled,
+      attendance: nextAttendance,
+      catatan: nextCatatan,
+      ...(nextKokurikuler ? { kokurikuler: nextKokurikuler } : {}),
+      ...(nextEkskul && nextEkskul.length > 0 ? { ekstrakurikuler: nextEkskul } : {}),
+      ...(nextTanggapan ? { tanggapanOrangTua: nextTanggapan } : {}),
+      ...(nextLastAccId ? { lastInputByAccountId: nextLastAccId } : {}),
+      ...(nextLastUsername ? { lastInputByUsername: nextLastUsername } : {}),
     };
   });
+
+  // Synthesize Student records for any raporEntries whose parent student doc is missing
+  // so personal inputs always remain visible & printable in Pratinjau & Cetak.
+  const recovered: Student[] = [];
+  for (const [stuId, entry] of entryByStudentId.entries()) {
+    if (seenStudentIds.has(stuId)) continue;
+    const finalScores: Record<string, number> = {};
+    const competencyNotes: Record<string, string> = {};
+    for (const subEntry of entry.subjectEntries ?? []) {
+      if (subEntry.finalScore !== undefined && Number.isFinite(subEntry.finalScore)) {
+        finalScores[subEntry.subjectId] = subEntry.finalScore;
+      }
+      if (subEntry.competencyNote) {
+        competencyNotes[subEntry.subjectId] = subEntry.competencyNote;
+      }
+    }
+    recovered.push({
+      id: stuId,
+      classId: entry.classId || (entry.kelas ? makeClassDocId(entry.kelas) : undefined),
+      name: entry.studentName,
+      nis: entry.nis || '-',
+      nisn: entry.nisn || '',
+      kelas: entry.kelas || 'X-1',
+      ...(entry.semester ? { semester: entry.semester } : {}),
+      ...(entry.tahunPelajaran ? { tahunPelajaran: entry.tahunPelajaran } : {}),
+      enrolledSubjectIds:
+        entry.enrolledSubjectIds && entry.enrolledSubjectIds.length > 0
+          ? entry.enrolledSubjectIds
+          : Object.keys({ ...finalScores, ...competencyNotes }),
+      scores: {},
+      ...(Object.keys(finalScores).length > 0 ? { finalScores } : {}),
+      ...(Object.keys(competencyNotes).length > 0 ? { competencyNotes } : {}),
+      attendance: {
+        sakit: entry.sakit,
+        izin: entry.izin,
+        tanpaKeterangan: entry.tanpaKeterangan,
+      },
+      catatan: entry.catatan || '',
+      ...(entry.kokurikuler ? { kokurikuler: entry.kokurikuler } : {}),
+      ...(entry.ekstrakurikuler && entry.ekstrakurikuler.length > 0
+        ? { ekstrakurikuler: entry.ekstrakurikuler }
+        : {}),
+      ...(entry.tanggapanOrangTua ? { tanggapanOrangTua: entry.tanggapanOrangTua } : {}),
+      lastInputByAccountId: entry.accountId,
+      lastInputByUsername: entry.accountUsername,
+    });
+  }
+
+  if (recovered.length === 0) return hydrated;
+  return [...hydrated, ...recovered].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 interface StudentSubjectDataMaps {
   scores: Map<string, Record<string, number[]>>;
   finalScores: Map<string, Record<string, number>>;
   competencyNotes: Map<string, Record<string, string>>;
+}
+
+function getDocUpdatedAtMs(data: Record<string, unknown>): number {
+  const raw = data.updatedAt as { toMillis?: () => number; toDate?: () => Date } | string | undefined;
+  if (raw && typeof raw === 'object') {
+    if (typeof raw.toMillis === 'function') return raw.toMillis();
+    if (typeof raw.toDate === 'function') return raw.toDate().getTime();
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Date.parse(raw);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return 0;
 }
 
 function parseStudentDoc(
@@ -1010,14 +1299,18 @@ function parseStudentDoc(
       cachedClassWaliEmails.set(kelas.toLowerCase(), waliEmails);
     }
   }
+  const classId = clampStr(data.classId, 128, '') || (kelas ? makeClassDocId(kelas) : '');
+  const waliKelasId = clampStr(data.waliKelasId, 128, '');
   const lastInputByAccountId = clampStr(data.lastInputByAccountId, 128, '');
   const lastInputByUsername = clampStr(data.lastInputByUsername, 40, '');
   return {
     id,
+    ...(classId ? { classId } : {}),
+    ...(waliKelasId ? { waliKelasId } : {}),
     name: clampStr(data.name, 120, 'SISWA'),
     nis: clampStr(data.nis, 30, '-'),
     nisn: clampStr(data.nisn, 30, ''),
-    kelas: clampStr(data.kelas, 30, ''),
+    kelas,
     ...(data.namaSekolah ? { namaSekolah: clampStr(data.namaSekolah, 120, '') } : {}),
     ...(data.alamatSekolah ? { alamatSekolah: clampStr(data.alamatSekolah, 200, '') } : {}),
     ...(data.fase ? { fase: clampStr(data.fase, 10, '') } : {}),
@@ -1048,31 +1341,59 @@ function parseStudentDoc(
 }
 
 function buildScoresByStudentMap(
-  docs: Array<{ data: () => Record<string, unknown> }>
+  legacyDocs: Array<{ data: () => Record<string, unknown> }>,
+  nestedSubjectRecordDocs: Array<{ data: () => Record<string, unknown> }> = []
 ): StudentSubjectDataMaps {
   const scores = new Map<string, Record<string, number[]>>();
   const finalScores = new Map<string, Record<string, number>>();
   const competencyNotes = new Map<string, Record<string, string>>();
-  for (const d of docs) {
-    const data = d.data();
+  const latestTsByKey = new Map<string, number>();
+
+  const applyDoc = (data: Record<string, unknown>, isNestedCanonical: boolean) => {
     const studentId = clampStr(data.studentId, 128, '');
     const subjectId = clampStr(data.subjectId, 128, '');
-    if (!studentId || !subjectId) continue;
-    if (!scores.has(studentId)) scores.set(studentId, {});
-    scores.get(studentId)![subjectId] = clampScoreArray(data.scores);
+    if (!studentId || !subjectId) return;
+    const key = `${studentId}__${subjectId}`;
+    const ts = getDocUpdatedAtMs(data);
+    const prevTs = latestTsByKey.get(key) ?? -1;
 
+    const cleanArr = clampScoreArray(data.scores);
     const finalVal = clampFinalScore(data.finalScore);
-    if (finalVal !== undefined) {
-      if (!finalScores.has(studentId)) finalScores.set(studentId, {});
-      finalScores.get(studentId)![subjectId] = finalVal;
-    }
-
     const compNote = clampStr(data.competencyNote, 1000, '');
-    if (compNote) {
-      if (!competencyNotes.has(studentId)) competencyNotes.set(studentId, {});
-      competencyNotes.get(studentId)![subjectId] = compNote;
+
+    if (prevTs < 0 || ts > prevTs || (ts === prevTs && isNestedCanonical)) {
+      latestTsByKey.set(key, Math.max(prevTs, ts));
+      if (!scores.has(studentId)) scores.set(studentId, {});
+      const prevArr = scores.get(studentId)![subjectId] ?? [];
+      scores.get(studentId)![subjectId] = cleanArr.length > 0 ? cleanArr : prevArr;
+
+      if (finalVal !== undefined) {
+        if (!finalScores.has(studentId)) finalScores.set(studentId, {});
+        finalScores.get(studentId)![subjectId] = finalVal;
+      }
+      if (compNote) {
+        if (!competencyNotes.has(studentId)) competencyNotes.set(studentId, {});
+        competencyNotes.get(studentId)![subjectId] = compNote;
+      }
+    } else {
+      // Fill missing fields from the older record without overwriting newer data
+      if (!scores.has(studentId)) scores.set(studentId, {});
+      if ((scores.get(studentId)![subjectId]?.length ?? 0) === 0 && cleanArr.length > 0) {
+        scores.get(studentId)![subjectId] = cleanArr;
+      }
+      if (finalVal !== undefined && finalScores.get(studentId)?.[subjectId] === undefined) {
+        if (!finalScores.has(studentId)) finalScores.set(studentId, {});
+        finalScores.get(studentId)![subjectId] = finalVal;
+      }
+      if (compNote && !competencyNotes.get(studentId)?.[subjectId]) {
+        if (!competencyNotes.has(studentId)) competencyNotes.set(studentId, {});
+        competencyNotes.get(studentId)![subjectId] = compNote;
+      }
     }
-  }
+  };
+
+  for (const d of legacyDocs) applyDoc(d.data(), false);
+  for (const d of nestedSubjectRecordDocs) applyDoc(d.data(), true);
   return { scores, finalScores, competencyNotes };
 }
 
@@ -1082,36 +1403,103 @@ export function subscribeAdminDatabase(
   onError: (err: unknown) => void
 ): Unsubscribe {
   let schoolData: Record<string, unknown> | undefined;
+  let classDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let subjectDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let waliDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let inputRaporDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let inputRaporEntryDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+  let fallbackEntryDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let studentDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let scoreDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+  let subjectRecordDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+
+  let disposed = false;
+  let fallbackEntriesRequested = false;
 
   const ready = {
     school: false,
+    classes: false,
     subjects: false,
     wali: false,
     inputRapor: false,
     inputRaporEntries: false,
     students: false,
     scores: false,
+    subjectRecords: false,
   };
+
+  async function tryFallbackFetchEntriesByAccount() {
+    if (fallbackEntriesRequested || disposed || inputRaporDocs.length === 0) return;
+    fallbackEntriesRequested = true;
+    const collected: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+    await Promise.all(
+      inputRaporDocs.map(async (accDoc) => {
+        if (!isValidSafeDocId(accDoc.id)) return;
+        try {
+          const snap = await getDocs(
+            query(collection(db, 'inputRaporAccounts', accDoc.id, 'raporEntries'), limit(500))
+          );
+          for (const d of snap.docs) {
+            collected.push({
+              id: d.id,
+              data: () => d.data() as Record<string, unknown>,
+            });
+          }
+        } catch {
+          // Ignore individual account subcollection read errors
+        }
+      })
+    );
+    if (disposed) return;
+    if (collected.length > 0) {
+      fallbackEntryDocs = collected;
+      emitIfReady();
+    }
+  }
+
+  function mergeRaporEntryDocs(): InputRaporEntry[] {
+    const byKey = new Map<string, InputRaporEntry>();
+    const addEntry = (e: InputRaporEntry) => {
+      const key = `${e.accountId}__${e.studentId}`;
+      const existing = byKey.get(key);
+      if (!existing || (e.updatedAt ?? '') >= (existing.updatedAt ?? '')) {
+        byKey.set(key, e);
+      }
+    };
+    for (const d of fallbackEntryDocs) {
+      const parsed = parseInputRaporEntryDoc(d.id, d.data());
+      if (parsed) addEntry(parsed);
+    }
+    for (const d of inputRaporEntryDocs) {
+      const parsed = parseInputRaporEntryDoc(d.id, d.data());
+      if (parsed) addEntry(parsed);
+    }
+    return Array.from(byKey.values()).sort((a, b) =>
+      (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
+    );
+  }
 
   function emitIfReady() {
     if (
       !ready.school ||
+      !ready.classes ||
       !ready.subjects ||
       !ready.wali ||
       !ready.inputRapor ||
       !ready.inputRaporEntries ||
       !ready.students ||
-      !ready.scores
+      !ready.scores ||
+      !ready.subjectRecords
     ) {
       return;
     }
     const { school, printOptions } = parseSchoolDoc(schoolData, fallback);
+    const classes = classDocs
+      .map((d) => parseClassDoc(d.id, d.data()))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const mergedClassNames = Array.from(
+      new Set([...(school.classes ?? [school.kelas]), ...classes.map((c) => c.name)].filter(Boolean))
+    ).sort((a, b) => a.localeCompare(b));
     const subjects = subjectDocs
       .map((d) => parseSubjectDoc(d.id, d.data()))
       .sort((a, b) => a.order - b.order);
@@ -1121,18 +1509,16 @@ export function subscribeAdminDatabase(
     const inputRaporAccounts = inputRaporDocs
       .map((d) => parseInputRaporAccountDoc(d.id, d.data()))
       .sort((a, b) => a.fullName.localeCompare(b.fullName));
-    const inputRaporEntries = inputRaporEntryDocs
-      .map((d) => parseInputRaporEntryDoc(d.id, d.data()))
-      .filter((e): e is InputRaporEntry => Boolean(e))
-      .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
-    const subjectMaps = buildScoresByStudentMap(scoreDocs);
+    const inputRaporEntries = mergeRaporEntryDocs();
+    const subjectMaps = buildScoresByStudentMap(scoreDocs, subjectRecordDocs);
     const rawStudents = studentDocs
       .map((d) => parseStudentDoc(d.id, d.data(), subjectMaps))
       .sort((a, b) => a.name.localeCompare(b.name));
     const students = hydrateStudentsFromInputRaporEntries(rawStudents, inputRaporEntries);
 
     onData({
-      school,
+      school: { ...school, classes: mergedClassNames },
+      classes,
       printOptions,
       subjects,
       students,
@@ -1156,6 +1542,18 @@ export function subscribeAdminDatabase(
         } catch (wrapped) {
           onError(wrapped);
         }
+      }
+    ),
+    onSnapshot(
+      query(collection(db, 'classes'), limit(200)),
+      (snap) => {
+        classDocs = snap.docs as Array<{ id: string; data: () => Record<string, unknown> }>;
+        ready.classes = true;
+        emitIfReady();
+      },
+      () => {
+        ready.classes = true;
+        emitIfReady();
       }
     ),
     onSnapshot(
@@ -1193,6 +1591,9 @@ export function subscribeAdminDatabase(
       (snap) => {
         inputRaporDocs = snap.docs as Array<{ id: string; data: () => Record<string, unknown> }>;
         ready.inputRapor = true;
+        if (ready.inputRaporEntries && inputRaporEntryDocs.length === 0 && inputRaporDocs.length > 0) {
+          void tryFallbackFetchEntriesByAccount();
+        }
         emitIfReady();
       },
       (err) => {
@@ -1208,11 +1609,15 @@ export function subscribeAdminDatabase(
       (snap) => {
         inputRaporEntryDocs = snap.docs as Array<{ id: string; data: () => Record<string, unknown> }>;
         ready.inputRaporEntries = true;
+        if (inputRaporEntryDocs.length === 0 && inputRaporDocs.length > 0) {
+          void tryFallbackFetchEntriesByAccount();
+        }
         emitIfReady();
       },
       () => {
-        // Non-fatal fallback if collectionGroup listener hits transient permission/index state
+        // Fallback to direct per-account subcollection reads when collectionGroup fails
         ready.inputRaporEntries = true;
+        void tryFallbackFetchEntriesByAccount();
         emitIfReady();
       }
     ),
@@ -1246,9 +1651,22 @@ export function subscribeAdminDatabase(
         }
       }
     ),
+    onSnapshot(
+      query(collectionGroup(db, 'subjectRecords'), limit(2000)),
+      (snap) => {
+        subjectRecordDocs = snap.docs as Array<{ id: string; data: () => Record<string, unknown> }>;
+        ready.subjectRecords = true;
+        emitIfReady();
+      },
+      () => {
+        ready.subjectRecords = true;
+        emitIfReady();
+      }
+    ),
   ];
 
   return () => {
+    disposed = true;
     for (const u of unsubs) u();
   };
 }
@@ -1260,29 +1678,47 @@ export function subscribeInputRaporDatabase(
   accountId?: string
 ): Unsubscribe {
   let schoolData: Record<string, unknown> | undefined;
+  let classDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let subjectDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let studentDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let scoreDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+  let subjectRecordDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let entryDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
 
   const hasAccountScope = Boolean(accountId && isValidSafeDocId(accountId));
   const ready = {
     school: false,
+    classes: false,
     subjects: false,
     students: false,
     scores: false,
+    subjectRecords: false,
     entries: !hasAccountScope,
   };
 
   function emitIfReady() {
-    if (!ready.school || !ready.subjects || !ready.students || !ready.scores || !ready.entries) {
+    if (
+      !ready.school ||
+      !ready.classes ||
+      !ready.subjects ||
+      !ready.students ||
+      !ready.scores ||
+      !ready.subjectRecords ||
+      !ready.entries
+    ) {
       return;
     }
     const { school, printOptions } = parseSchoolDoc(schoolData, fallback);
+    const classes = classDocs
+      .map((d) => parseClassDoc(d.id, d.data()))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const mergedClassNames = Array.from(
+      new Set([...(school.classes ?? [school.kelas]), ...classes.map((c) => c.name)].filter(Boolean))
+    ).sort((a, b) => a.localeCompare(b));
     const subjects = subjectDocs
       .map((d) => parseSubjectDoc(d.id, d.data()))
       .sort((a, b) => a.order - b.order);
-    const subjectMaps = buildScoresByStudentMap(scoreDocs);
+    const subjectMaps = buildScoresByStudentMap(scoreDocs, subjectRecordDocs);
     const inputRaporEntries = entryDocs
       .map((d) => parseInputRaporEntryDoc(d.id, d.data()))
       .filter((e): e is InputRaporEntry => Boolean(e))
@@ -1291,7 +1727,14 @@ export function subscribeInputRaporDatabase(
       .map((d) => parseStudentDoc(d.id, d.data(), subjectMaps))
       .sort((a, b) => a.name.localeCompare(b.name));
     const students = hydrateStudentsFromInputRaporEntries(rawStudents, inputRaporEntries);
-    onData({ school, printOptions, subjects, students, inputRaporEntries });
+    onData({
+      school: { ...school, classes: mergedClassNames },
+      classes,
+      printOptions,
+      subjects,
+      students,
+      inputRaporEntries,
+    });
   }
 
   const unsubs: Unsubscribe[] = [
@@ -1308,6 +1751,18 @@ export function subscribeInputRaporDatabase(
         } catch (wrapped) {
           onError(wrapped);
         }
+      }
+    ),
+    onSnapshot(
+      query(collection(db, 'classes'), limit(200)),
+      (snap) => {
+        classDocs = snap.docs as Array<{ id: string; data: () => Record<string, unknown> }>;
+        ready.classes = true;
+        emitIfReady();
+      },
+      () => {
+        ready.classes = true;
+        emitIfReady();
       }
     ),
     onSnapshot(
@@ -1355,6 +1810,18 @@ export function subscribeInputRaporDatabase(
         }
       }
     ),
+    onSnapshot(
+      query(collectionGroup(db, 'subjectRecords'), limit(2000)),
+      (snap) => {
+        subjectRecordDocs = snap.docs as Array<{ id: string; data: () => Record<string, unknown> }>;
+        ready.subjectRecords = true;
+        emitIfReady();
+      },
+      () => {
+        ready.subjectRecords = true;
+        emitIfReady();
+      }
+    ),
   ];
 
   if (hasAccountScope && accountId) {
@@ -1390,16 +1857,25 @@ export function subscribeTeacherDatabase(
   let subjectDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let studentDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let scoreDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+  let subjectRecordDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
 
-  const ready = { school: false, subjects: false, students: false, scores: false };
+  const ready = {
+    school: false,
+    subjects: false,
+    students: false,
+    scores: false,
+    subjectRecords: false,
+  };
 
   function emitIfReady() {
-    if (!ready.school || !ready.subjects || !ready.students || !ready.scores) return;
+    if (!ready.school || !ready.subjects || !ready.students || !ready.scores || !ready.subjectRecords) {
+      return;
+    }
     const { school, printOptions } = parseSchoolDoc(schoolData, fallback);
     const subjects = subjectDocs
       .map((d) => parseSubjectDoc(d.id, d.data()))
       .sort((a, b) => a.order - b.order);
-    const subjectMaps = buildScoresByStudentMap(scoreDocs);
+    const subjectMaps = buildScoresByStudentMap(scoreDocs, subjectRecordDocs);
     const students = studentDocs
       .map((d) => parseStudentDoc(d.id, d.data(), subjectMaps))
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -1467,6 +1943,18 @@ export function subscribeTeacherDatabase(
         }
       }
     ),
+    onSnapshot(
+      query(collectionGroup(db, 'subjectRecords'), where('teacherEmail', '==', email), limit(1500)),
+      (snap) => {
+        subjectRecordDocs = snap.docs as Array<{ id: string; data: () => Record<string, unknown> }>;
+        ready.subjectRecords = true;
+        emitIfReady();
+      },
+      () => {
+        ready.subjectRecords = true;
+        emitIfReady();
+      }
+    ),
   ];
 
   return () => {
@@ -1490,6 +1978,7 @@ export function subscribeWaliKelasDatabase(
   let waliDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let studentDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let scoreDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+  let subjectRecordDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
 
   const ready = {
     school: false,
@@ -1497,10 +1986,18 @@ export function subscribeWaliKelasDatabase(
     wali: false,
     students: false,
     scores: false,
+    subjectRecords: false,
   };
 
   function emitIfReady() {
-    if (!ready.school || !ready.subjects || !ready.wali || !ready.students || !ready.scores) {
+    if (
+      !ready.school ||
+      !ready.subjects ||
+      !ready.wali ||
+      !ready.students ||
+      !ready.scores ||
+      !ready.subjectRecords
+    ) {
       return;
     }
     const { school, printOptions } = parseSchoolDoc(schoolData, fallback);
@@ -1513,7 +2010,7 @@ export function subscribeWaliKelasDatabase(
     const managedClasses = Array.from(
       new Set(waliProfiles.map((w) => w.className.trim()).filter(Boolean))
     ).sort((a, b) => a.localeCompare(b));
-    const subjectMaps = buildScoresByStudentMap(scoreDocs);
+    const subjectMaps = buildScoresByStudentMap(scoreDocs, subjectRecordDocs);
     const students = studentDocs
       .map((d) => parseStudentDoc(d.id, d.data(), subjectMaps))
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -1601,6 +2098,22 @@ export function subscribeWaliKelasDatabase(
         }
       }
     ),
+    onSnapshot(
+      query(
+        collectionGroup(db, 'subjectRecords'),
+        where('allowedWaliEmails', 'array-contains', email),
+        limit(1500)
+      ),
+      (snap) => {
+        subjectRecordDocs = snap.docs as Array<{ id: string; data: () => Record<string, unknown> }>;
+        ready.subjectRecords = true;
+        emitIfReady();
+      },
+      () => {
+        ready.subjectRecords = true;
+        emitIfReady();
+      }
+    ),
   ];
 
   return () => {
@@ -1636,9 +2149,18 @@ export async function addStudentFirestore(
     options?.operatorAccount && isValidSafeDocId(options.operatorAccount.id)
       ? options.operatorAccount
       : undefined;
+  const waliAccounts = currentDb.waliKelasAccounts ?? [];
+  const waliMap = collectWaliEmailsByClass(waliAccounts);
+  const waliByClass = collectWaliByClassMap(waliAccounts);
+  const className = clampStr(studentData.kelas, 30, currentDb.school.kelas || 'X-1');
+  const classId = makeClassDocId(className);
+  const matchedWali = waliByClass.get(className.toLowerCase());
+
   const student: Student = {
     ...studentData,
     id,
+    classId,
+    ...(matchedWali?.id ? { waliKelasId: toFirestoreDocId(matchedWali.id, 'wali') } : {}),
     ...(opMeta
       ? {
           lastInputByAccountId: toFirestoreDocId(opMeta.id, 'irap'),
@@ -1646,18 +2168,31 @@ export async function addStudentFirestore(
         }
       : {}),
   };
-  const waliMap = collectWaliEmailsByClass(currentDb.waliKelasAccounts ?? []);
   const payload = buildStudentPayload(
     student,
     currentDb.subjects,
     waliMap,
     currentDb.school.kelas,
-    opMeta
+    opMeta,
+    waliByClass
   );
 
   const ops: BatchOp[] = [
     (batch) => batch.set(doc(db, 'students', id), payload),
   ];
+
+  if (!options?.isLimitedOperator) {
+    const classStudentCount =
+      currentDb.students.filter(
+        (s) => (s.kelas || currentDb.school.kelas || '').trim().toLowerCase() === className.toLowerCase()
+      ).length + 1;
+    ops.push((batch) =>
+      batch.set(
+        doc(db, 'classes', classId),
+        buildSchoolClassPayload(className, classStudentCount, matchedWali)
+      )
+    );
+  }
 
   if (opMeta) {
     const safeAccountId = toFirestoreDocId(opMeta.id, 'irap');
@@ -1681,6 +2216,7 @@ export async function addStudentFirestore(
 
   const subjectById = buildResolvedSubjectMap(currentDb.subjects);
   for (const subId of collectStudentSubjectKeys(student)) {
+    const safeSubId = toFirestoreDocId(subId, 'sub');
     const subj = getSubjectOrFallback(subjectById, subId);
     const scoreId = makeScoreDocId(id, subId);
     const docData = buildSubjectScoreDocData(
@@ -1689,13 +2225,15 @@ export async function addStudentFirestore(
       subj,
       payload.allowedWaliEmails,
       student,
-      uid
+      uid,
+      classId
     );
     const hasData =
       docData.scores.length > 0 ||
       docData.finalScore !== undefined ||
       Boolean(docData.competencyNote);
     if (hasData) {
+      ops.push((batch) => batch.set(doc(db, 'students', id, 'subjectRecords', safeSubId), docData));
       ops.push((batch) => batch.set(doc(db, 'subjectScores', scoreId), docData));
     }
   }
@@ -1732,9 +2270,18 @@ export async function updateStudentFirestore(
     options?.operatorAccount && isValidSafeDocId(options.operatorAccount.id)
       ? options.operatorAccount
       : undefined;
+  const waliAccounts = currentDb.waliKelasAccounts ?? [];
+  const waliMap = collectWaliEmailsByClass(waliAccounts);
+  const waliByClass = collectWaliByClassMap(waliAccounts);
+  const className = clampStr(student.kelas, 30, currentDb.school.kelas || 'X-1');
+  const classId = makeClassDocId(className);
+  const matchedWali = waliByClass.get(className.toLowerCase());
+
   const studentWithMeta: Student = {
     ...student,
     id: studentId,
+    classId,
+    ...(matchedWali?.id ? { waliKelasId: toFirestoreDocId(matchedWali.id, 'wali') } : {}),
     ...(opMeta
       ? {
           lastInputByAccountId: toFirestoreDocId(opMeta.id, 'irap'),
@@ -1742,13 +2289,13 @@ export async function updateStudentFirestore(
         }
       : {}),
   };
-  const waliMap = collectWaliEmailsByClass(currentDb.waliKelasAccounts ?? []);
   const payload = buildStudentPayload(
     studentWithMeta,
     currentDb.subjects,
     waliMap,
     currentDb.school.kelas,
-    opMeta
+    opMeta,
+    waliByClass
   );
   const subjectById = buildResolvedSubjectMap(currentDb.subjects);
 
@@ -1762,11 +2309,52 @@ export async function updateStudentFirestore(
     (batch) => batch.set(doc(db, 'students', studentId), payload),
   ];
 
-  if (opMeta) {
-    const safeAccountId = toFirestoreDocId(opMeta.id, 'irap');
+  // Ensure /classes/{classId} exists and reflects updated counts when Admin updates student class
+  if (!options?.isLimitedOperator) {
+    const prevClassName = prevStudent?.kelas?.trim() || '';
+    const classChanged = prevClassName.toLowerCase() !== className.toLowerCase();
+    if (classChanged || !(currentDb.classes ?? []).some((c) => c.id === classId)) {
+      const nextCount = currentDb.students.filter((s) => {
+        const effectiveClass = s.id === studentId ? className : (s.kelas || currentDb.school.kelas || '');
+        return effectiveClass.trim().toLowerCase() === className.toLowerCase();
+      }).length + (prevStudent ? 0 : 1);
+      ops.push((batch) =>
+        batch.set(doc(db, 'classes', classId), buildSchoolClassPayload(className, nextCount, matchedWali))
+      );
+      if (classChanged && prevClassName) {
+        const prevClassId = makeClassDocId(prevClassName);
+        const prevWali = waliByClass.get(prevClassName.toLowerCase());
+        const prevCount = currentDb.students.filter((s) => {
+          const effectiveClass = s.id === studentId ? className : (s.kelas || currentDb.school.kelas || '');
+          return effectiveClass.trim().toLowerCase() === prevClassName.toLowerCase();
+        }).length;
+        ops.push((batch) =>
+          batch.set(doc(db, 'classes', prevClassId), buildSchoolClassPayload(prevClassName, prevCount, prevWali))
+        );
+      }
+    }
+  }
+
+  // Keep connected 1-to-Many raporEntries synchronized (for explicit operator OR attributed student edited by Admin)
+  let effectiveOpMeta: OperatorAccountMeta | undefined = opMeta;
+  if (!effectiveOpMeta && !options?.isLimitedOperator && studentWithMeta.lastInputByAccountId) {
+    const matchedAcc = (currentDb.inputRaporAccounts ?? []).find(
+      (a) => a.id === studentWithMeta.lastInputByAccountId
+    );
+    if (matchedAcc) {
+      effectiveOpMeta = {
+        id: matchedAcc.id,
+        username: matchedAcc.username,
+        fullName: matchedAcc.fullName || matchedAcc.username,
+      };
+    }
+  }
+
+  if (effectiveOpMeta) {
+    const safeAccountId = toFirestoreDocId(effectiveOpMeta.id, 'irap');
     const entryRef = doc(db, 'inputRaporAccounts', safeAccountId, 'raporEntries', studentId);
     const entryFields = buildInputRaporEntryFields(
-      opMeta,
+      effectiveOpMeta,
       studentId,
       studentWithMeta,
       currentDb.school,
@@ -1786,7 +2374,7 @@ export async function updateStudentFirestore(
           createdAt,
         })
       );
-    } else {
+    } else if (opMeta) {
       ops.push((batch) =>
         batch.set(entryRef, {
           ...entryFields,
@@ -1798,6 +2386,7 @@ export async function updateStudentFirestore(
   }
 
   for (const subId of allSubKeys) {
+    const safeSubId = toFirestoreDocId(subId, 'sub');
     const subj = getSubjectOrFallback(subjectById, subId);
     const scoreId = makeScoreDocId(studentId, subId);
     const docData = buildSubjectScoreDocData(
@@ -1806,7 +2395,8 @@ export async function updateStudentFirestore(
       subj,
       payload.allowedWaliEmails,
       student,
-      uid
+      uid,
+      classId
     );
     const hasData =
       docData.scores.length > 0 ||
@@ -1814,21 +2404,30 @@ export async function updateStudentFirestore(
       Boolean(docData.competencyNote);
 
     if (hasData) {
+      ops.push((batch) =>
+        batch.set(doc(db, 'students', studentId, 'subjectRecords', safeSubId), docData)
+      );
       ops.push((batch) => batch.set(doc(db, 'subjectScores', scoreId), docData));
     } else if (prevStudent) {
       if (options?.isLimitedOperator) {
+        const emptyData = {
+          studentId,
+          subjectId: safeSubId,
+          classId,
+          teacherEmail: cleanEmail(subj.teacherEmail),
+          allowedWaliEmails: payload.allowedWaliEmails,
+          scores: [],
+          updatedByUid: uid,
+          updatedAt: serverTimestamp(),
+        };
         ops.push((batch) =>
-          batch.set(doc(db, 'subjectScores', scoreId), {
-            studentId,
-            subjectId: toFirestoreDocId(subId, 'sub'),
-            teacherEmail: cleanEmail(subj.teacherEmail),
-            allowedWaliEmails: payload.allowedWaliEmails,
-            scores: [],
-            updatedByUid: uid,
-            updatedAt: serverTimestamp(),
-          })
+          batch.set(doc(db, 'students', studentId, 'subjectRecords', safeSubId), emptyData)
         );
+        ops.push((batch) => batch.set(doc(db, 'subjectScores', scoreId), emptyData));
       } else {
+        ops.push((batch) =>
+          batch.delete(doc(db, 'students', studentId, 'subjectRecords', safeSubId))
+        );
         ops.push((batch) => batch.delete(doc(db, 'subjectScores', scoreId)));
       }
     }
@@ -1845,6 +2444,10 @@ export async function deleteStudentFirestore(
   const safeStudentId = toFirestoreDocId(studentId, 'stu');
   const ops: BatchOp[] = [(batch) => batch.delete(doc(db, 'students', safeStudentId))];
   for (const subId of subjectIds) {
+    const safeSubId = toFirestoreDocId(subId, 'sub');
+    ops.push((batch) =>
+      batch.delete(doc(db, 'students', safeStudentId, 'subjectRecords', safeSubId))
+    );
     ops.push((batch) =>
       batch.delete(doc(db, 'subjectScores', makeScoreDocId(safeStudentId, subId)))
     );
@@ -1872,7 +2475,9 @@ export async function importStudentsFirestore(
   updatedCount: number;
   skippedCount: number;
 }> {
-  const waliMap = collectWaliEmailsByClass(currentDb.waliKelasAccounts ?? []);
+  const waliAccounts = currentDb.waliKelasAccounts ?? [];
+  const waliMap = collectWaliEmailsByClass(waliAccounts);
+  const waliByClass = collectWaliByClassMap(waliAccounts);
   const subjIds = currentDb.subjects.map((s) => s.id);
   const nextSchool: SchoolConfig = { ...currentDb.school };
   const classSet = new Set<string>(nextSchool.classes ?? [nextSchool.kelas]);
@@ -1931,6 +2536,7 @@ export async function importStudentsFirestore(
       const existing = nextStudents[existingIdx];
       const merged: Student = {
         ...existing,
+        classId: makeClassDocId(kelas),
         name,
         nis: nis !== '-' ? nis : existing.nis,
         nisn: nisn !== '-' ? nisn : existing.nisn,
@@ -1942,7 +2548,14 @@ export async function importStudentsFirestore(
         tahunPelajaran: tahunPelajaran || existing.tahunPelajaran,
       };
       nextStudents[existingIdx] = merged;
-      const docPayload = buildStudentPayload(merged, currentDb.subjects, waliMap, nextSchool.kelas);
+      const docPayload = buildStudentPayload(
+        merged,
+        currentDb.subjects,
+        waliMap,
+        nextSchool.kelas,
+        undefined,
+        waliByClass
+      );
       ops.push((batch) =>
         batch.set(doc(db, 'students', toFirestoreDocId(merged.id, 'stu')), docPayload)
       );
@@ -1952,6 +2565,7 @@ export async function importStudentsFirestore(
 
     const newStudent: Student = {
       id: `stu_${Date.now()}_${idx}`,
+      classId: makeClassDocId(kelas),
       name,
       nis,
       nisn,
@@ -1967,7 +2581,14 @@ export async function importStudentsFirestore(
       catatan: 'Tetap semangat dalam belajar dan terus tingkatkan prestasimu!',
     };
     nextStudents.push(newStudent);
-    const docPayload = buildStudentPayload(newStudent, currentDb.subjects, waliMap, nextSchool.kelas);
+    const docPayload = buildStudentPayload(
+      newStudent,
+      currentDb.subjects,
+      waliMap,
+      nextSchool.kelas,
+      undefined,
+      waliByClass
+    );
     ops.push((batch) => batch.set(doc(db, 'students', newStudent.id), docPayload));
     importedCount += 1;
   });
@@ -1976,6 +2597,17 @@ export async function importStudentsFirestore(
   ops.push((batch) =>
     batch.set(doc(db, 'settings', 'school'), buildSchoolPayload(nextSchool, currentDb.printOptions))
   );
+  // Keep 1-to-Many /classes docs updated with accurate student counts
+  for (const clsName of nextSchool.classes) {
+    const classId = makeClassDocId(clsName);
+    const count = nextStudents.filter(
+      (s) => (s.kelas || nextSchool.kelas || '').trim().toLowerCase() === clsName.toLowerCase()
+    ).length;
+    const matchedWali = waliByClass.get(clsName.toLowerCase());
+    ops.push((batch) =>
+      batch.set(doc(db, 'classes', classId), buildSchoolClassPayload(clsName, count, matchedWali))
+    );
+  }
 
   await commitInChunks(ops, 'students');
   return {
@@ -2031,6 +2663,7 @@ export async function saveSubjectsListFirestore(
   for (const subj of normalizedSubjects) {
     ops.push((batch) =>
       batch.set(doc(db, 'subjects', subj.id), {
+        schoolId: 'school',
         name: clampStr(subj.name, 120, 'Mata Pelajaran'),
         group: clampStr(subj.group, 120, 'A. Kelompok Mata Pelajaran Umum'),
         order: subj.order,
@@ -2657,8 +3290,22 @@ export async function saveWaliAccountFirestore(
     }
   }
 
+  const targetClassId = makeClassDocId(cleanClassName);
+  const classStudentCount = currentDb.students.filter(
+    (s) => (s.kelas || currentDb.school.kelas || '').trim().toLowerCase() === cleanClassName.toLowerCase()
+  ).length;
+
+  ops.push((batch) =>
+    batch.set(
+      doc(db, 'classes', targetClassId),
+      buildSchoolClassPayload(cleanClassName, classStudentCount, nextRecord)
+    )
+  );
+
   ops.push((batch) =>
     batch.set(doc(db, 'waliKelasAccounts', targetDocId), {
+      schoolId: 'school',
+      classId: targetClassId,
       className: nextRecord.className,
       username: nextRecord.username,
       waliEmail: nextEmail,
@@ -2667,6 +3314,13 @@ export async function saveWaliAccountFirestore(
       hasPassword: nextHasPassword,
       updatedAt: serverTimestamp(),
     })
+  );
+
+  ops.push((batch) =>
+    batch.set(
+      doc(db, 'waliKelasAccounts', targetDocId, 'classLinks', targetClassId),
+      buildWaliClassLinkPayload(nextRecord, targetDocId, targetClassId)
+    )
   );
 
   // Sync hashed credential record for cross-device username/password login
@@ -2747,6 +3401,7 @@ export async function saveWaliAccountFirestore(
   for (const subj of currentDb.subjects) {
     ops.push((batch) =>
       batch.set(doc(db, 'subjects', toFirestoreDocId(subj.id, 'sub')), {
+        schoolId: 'school',
         name: clampStr(subj.name, 120, 'Mata Pelajaran'),
         group: clampStr(subj.group, 120, 'A. Kelompok Mata Pelajaran Umum'),
         order: subj.order,
@@ -2761,17 +3416,26 @@ export async function saveWaliAccountFirestore(
     );
   }
 
-  // Update allowedWaliEmails on matching class students & scores
+  // Update allowedWaliEmails on matching class students & scores (both nested & legacy)
+  const waliByClass = collectWaliByClassMap(mergedAccounts);
   const subjectById = new Map(currentDb.subjects.map((s) => [s.id, s]));
   for (const st of currentDb.students) {
     if ((st.kelas || currentDb.school.kelas || '').trim().toLowerCase() !== cleanClassName.toLowerCase()) {
       continue;
     }
     const safeStudentId = toFirestoreDocId(st.id, 'stu');
-    const stPayload = buildStudentPayload(st, currentDb.subjects, waliMap, currentDb.school.kelas);
+    const stPayload = buildStudentPayload(
+      st,
+      currentDb.subjects,
+      waliMap,
+      currentDb.school.kelas,
+      undefined,
+      waliByClass
+    );
     ops.push((batch) => batch.set(doc(db, 'students', safeStudentId), stPayload));
 
     for (const subId of collectStudentSubjectKeys(st)) {
+      const safeSubId = toFirestoreDocId(subId, 'sub');
       const subj = subjectById.get(subId);
       if (!subj) continue;
       const docData = buildSubjectScoreDocData(
@@ -2780,12 +3444,16 @@ export async function saveWaliAccountFirestore(
         subj,
         stPayload.allowedWaliEmails,
         st,
-        uid
+        uid,
+        targetClassId
       );
       if (docData.scores.length === 0 && docData.finalScore === undefined && !docData.competencyNote) {
         continue;
       }
       const scoreId = makeScoreDocId(safeStudentId, subId);
+      ops.push((batch) =>
+        batch.set(doc(db, 'students', safeStudentId, 'subjectRecords', safeSubId), docData)
+      );
       ops.push((batch) => batch.set(doc(db, 'subjectScores', scoreId), docData));
     }
   }
@@ -2911,8 +3579,22 @@ export async function saveAllWaliAccountsFirestore(
     };
     mergedMap.set(key, nextRecord);
 
+    const itemClassId = makeClassDocId(cleanClass);
+    const itemStudentCount = currentDb.students.filter(
+      (s) => (s.kelas || currentDb.school.kelas || '').trim().toLowerCase() === cleanClass.toLowerCase()
+    ).length;
+
+    ops.push((batch) =>
+      batch.set(
+        doc(db, 'classes', itemClassId),
+        buildSchoolClassPayload(cleanClass, itemStudentCount, nextRecord)
+      )
+    );
+
     ops.push((batch) =>
       batch.set(doc(db, 'waliKelasAccounts', targetDocId), {
+        schoolId: 'school',
+        classId: itemClassId,
         className: nextRecord.className,
         username: nextRecord.username,
         waliEmail: nextRecord.waliEmail ?? '',
@@ -2921,6 +3603,13 @@ export async function saveAllWaliAccountsFirestore(
         hasPassword: Boolean(nextRecord.hasPassword),
         updatedAt: serverTimestamp(),
       })
+    );
+
+    ops.push((batch) =>
+      batch.set(
+        doc(db, 'waliKelasAccounts', targetDocId, 'classLinks', itemClassId),
+        buildWaliClassLinkPayload(nextRecord, targetDocId, itemClassId)
+      )
     );
   }
 
@@ -3006,14 +3695,23 @@ export async function saveAllWaliAccountsFirestore(
     );
   }
 
-  // Sync allowedWaliEmails on students & subjectScores
+  // Sync allowedWaliEmails on students & subjectScores (+ nested subjectRecords)
+  const waliByClass = collectWaliByClassMap(mergedAccounts);
   const subjectById = new Map(currentDb.subjects.map((s) => [s.id, s]));
   for (const st of currentDb.students) {
     const safeStudentId = toFirestoreDocId(st.id, 'stu');
-    const stPayload = buildStudentPayload(st, currentDb.subjects, waliMap, currentDb.school.kelas);
+    const stPayload = buildStudentPayload(
+      st,
+      currentDb.subjects,
+      waliMap,
+      currentDb.school.kelas,
+      undefined,
+      waliByClass
+    );
     ops.push((batch) => batch.set(doc(db, 'students', safeStudentId), stPayload));
 
     for (const subId of collectStudentSubjectKeys(st)) {
+      const safeSubId = toFirestoreDocId(subId, 'sub');
       const subj = subjectById.get(subId);
       if (!subj) continue;
       const docData = buildSubjectScoreDocData(
@@ -3022,12 +3720,16 @@ export async function saveAllWaliAccountsFirestore(
         subj,
         stPayload.allowedWaliEmails,
         st,
-        uid
+        uid,
+        stPayload.classId
       );
       if (docData.scores.length === 0 && docData.finalScore === undefined && !docData.competencyNote) {
         continue;
       }
       const scoreId = makeScoreDocId(safeStudentId, subId);
+      ops.push((batch) =>
+        batch.set(doc(db, 'students', safeStudentId, 'subjectRecords', safeSubId), docData)
+      );
       ops.push((batch) => batch.set(doc(db, 'subjectScores', scoreId), docData));
     }
   }
@@ -3063,17 +3765,29 @@ export async function syncBulkWaliAccountsFirestore(
     };
   });
 
-  const ops: BatchOp[] = mergedAccounts.map((acc) => (batch) => {
-    batch.set(doc(db, 'waliKelasAccounts', acc.id), {
-      className: acc.className,
-      username: acc.username,
-      waliEmail: acc.waliEmail ?? '',
-      fullName: acc.fullName,
-      nip: acc.nip,
-      hasPassword: Boolean(acc.hasPassword),
-      updatedAt: serverTimestamp(),
+  const ops: BatchOp[] = [];
+  for (const acc of mergedAccounts) {
+    const classId = makeClassDocId(acc.className);
+    ops.push((batch) => {
+      batch.set(doc(db, 'waliKelasAccounts', acc.id), {
+        schoolId: 'school',
+        classId,
+        className: acc.className,
+        username: acc.username,
+        waliEmail: acc.waliEmail ?? '',
+        fullName: acc.fullName,
+        nip: acc.nip,
+        hasPassword: Boolean(acc.hasPassword),
+        updatedAt: serverTimestamp(),
+      });
     });
-  });
+    ops.push((batch) => {
+      batch.set(
+        doc(db, 'waliKelasAccounts', acc.id, 'classLinks', classId),
+        buildWaliClassLinkPayload(acc, acc.id, classId)
+      );
+    });
+  }
 
   const groupedByUsername = new Map<string, { classNames: string[]; displayName: string }>();
   for (const acc of mergedAccounts) {
@@ -3110,6 +3824,7 @@ export async function syncBulkWaliAccountsFirestore(
 
   // Sync school classes and student/subject access lists
   const waliMap = collectWaliEmailsByClass(mergedAccounts);
+  const waliByClass = collectWaliByClassMap(mergedAccounts);
   const allowedViewerEmails = collectAllViewerEmails(mergedAccounts);
   const nextClasses = Array.from(
     new Set([
@@ -3123,9 +3838,25 @@ export async function syncBulkWaliAccountsFirestore(
       buildSchoolPayload({ ...currentDb.school, classes: nextClasses }, currentDb.printOptions)
     )
   );
+  const studentCounts = new Map<string, number>();
+  for (const st of currentDb.students) {
+    const k = clampStr(st.kelas, 30, currentDb.school.kelas || 'X-1').toLowerCase();
+    studentCounts.set(k, (studentCounts.get(k) ?? 0) + 1);
+  }
+  for (const cls of nextClasses) {
+    const classId = makeClassDocId(cls);
+    const matchedWali = waliByClass.get(cls.toLowerCase());
+    ops.push((batch) =>
+      batch.set(
+        doc(db, 'classes', classId),
+        buildSchoolClassPayload(cls, studentCounts.get(cls.toLowerCase()) ?? 0, matchedWali)
+      )
+    );
+  }
   for (const subj of currentDb.subjects) {
     ops.push((batch) =>
       batch.set(doc(db, 'subjects', toFirestoreDocId(subj.id, 'sub')), {
+        schoolId: 'school',
         name: clampStr(subj.name, 120, 'Mata Pelajaran'),
         group: clampStr(subj.group, 120, 'A. Kelompok Mata Pelajaran Umum'),
         order: subj.order,
@@ -3142,9 +3873,17 @@ export async function syncBulkWaliAccountsFirestore(
   const subjectById = buildResolvedSubjectMap(currentDb.subjects);
   for (const st of currentDb.students) {
     const safeStudentId = toFirestoreDocId(st.id, 'stu');
-    const stPayload = buildStudentPayload(st, currentDb.subjects, waliMap, currentDb.school.kelas);
+    const stPayload = buildStudentPayload(
+      st,
+      currentDb.subjects,
+      waliMap,
+      currentDb.school.kelas,
+      undefined,
+      waliByClass
+    );
     ops.push((batch) => batch.set(doc(db, 'students', safeStudentId), stPayload));
     for (const subId of collectStudentSubjectKeys(st)) {
+      const safeSubId = toFirestoreDocId(subId, 'sub');
       const subj = getSubjectOrFallback(subjectById, subId);
       const docData = buildSubjectScoreDocData(
         safeStudentId,
@@ -3152,12 +3891,16 @@ export async function syncBulkWaliAccountsFirestore(
         subj,
         stPayload.allowedWaliEmails,
         st,
-        uid
+        uid,
+        stPayload.classId
       );
       if (docData.scores.length === 0 && docData.finalScore === undefined && !docData.competencyNote) {
         continue;
       }
       const scoreId = makeScoreDocId(safeStudentId, subId);
+      ops.push((batch) =>
+        batch.set(doc(db, 'students', safeStudentId, 'subjectRecords', safeSubId), docData)
+      );
       ops.push((batch) => batch.set(doc(db, 'subjectScores', scoreId), docData));
     }
   }
@@ -3186,11 +3929,14 @@ export async function saveStudentSubjectScoreFirestore(
   const student = currentDb.students.find((s) => s.id === studentId);
   const subject = currentDb.subjects.find((s) => s.id === subjectId);
   const waliMap = collectWaliEmailsByClass(currentDb.waliKelasAccounts ?? []);
-  const studentClass = (student?.kelas || currentDb.school.kelas || '').trim().toLowerCase();
+  const studentClassRaw = student?.kelas || currentDb.school.kelas || 'X-1';
+  const studentClass = studentClassRaw.trim().toLowerCase();
+  const classId = makeClassDocId(studentClassRaw);
   const fallbackWaliEmails = waliMap.get(studentClass) ?? [];
   const teacherEmail = cleanEmail(subject?.teacherEmail) || cleanEmail(auth.currentUser?.email);
 
   const scoreRef = doc(db, 'subjectScores', scoreId);
+  const nestedRef = doc(db, 'students', safeStudentId, 'subjectRecords', safeSubjectId);
   const hasExistingDoc =
     createdScoreDocIds.has(scoreId) ||
     Boolean(student && Object.prototype.hasOwnProperty.call(student.scores ?? {}, subjectId));
@@ -3198,11 +3944,15 @@ export async function saveStudentSubjectScoreFirestore(
   try {
     if (hasExistingDoc) {
       try {
-        await updateDoc(scoreRef, {
+        const patch = {
           scores: cleanScores,
           updatedByUid: uid,
           updatedAt: serverTimestamp(),
-        });
+        };
+        const batch = writeBatch(db);
+        batch.update(scoreRef, patch);
+        batch.update(nestedRef, patch);
+        await batch.commit();
         createdScoreDocIds.add(scoreId);
         return;
       } catch (updateErr) {
@@ -3224,18 +3974,23 @@ export async function saveStudentSubjectScoreFirestore(
       resolvedWaliEmails = stuSnap.data().allowedWaliEmails.map(String).slice(0, 10);
     }
 
-    await setDoc(scoreRef, {
+    const docPayload = {
       studentId: safeStudentId,
       subjectId: safeSubjectId,
+      classId,
       teacherEmail,
       allowedWaliEmails: resolvedWaliEmails,
       scores: cleanScores,
       updatedByUid: uid,
       updatedAt: serverTimestamp(),
-    });
+    };
+    const batch = writeBatch(db);
+    batch.set(scoreRef, docPayload);
+    batch.set(nestedRef, docPayload);
+    await batch.commit();
     createdScoreDocIds.add(scoreId);
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `subjectScores/${scoreId}`);
+    handleFirestoreError(error, OperationType.WRITE, `students/${safeStudentId}/subjectRecords/${safeSubjectId}`);
   }
 }
 
@@ -3295,6 +4050,9 @@ export async function resetOrRestoreFirestore(
     for (const oldSub of currentDb.subjects) {
       const safeSubId = toFirestoreDocId(oldSub.id, 'sub');
       if (!nextIds.has(safeStuId) || !nextSubIds.has(safeSubId)) {
+        ops.push((batch) =>
+          batch.delete(doc(db, 'students', safeStuId, 'subjectRecords', safeSubId))
+        );
         ops.push((batch) =>
           batch.delete(doc(db, 'subjectScores', makeScoreDocId(safeStuId, safeSubId)))
         );
@@ -3525,6 +4283,7 @@ export async function saveInputRaporAccountFirestore(
   const ops: BatchOp[] = [
     (batch) =>
       batch.set(doc(db, 'inputRaporAccounts', docId), {
+        schoolId: 'school',
         username: nextUsername,
         email: nextEmail,
         fullName,
@@ -3603,6 +4362,486 @@ export async function deleteInputRaporAccountFirestore(
     ops.push((batch) => batch.delete(doc(db, 'inputRaporAccess', email)));
   }
   await commitInChunks(ops, `inputRaporAccounts/${docId}`);
+}
+
+export interface OneToManySyncSummary {
+  classesSynced: number;
+  waliLinksSynced: number;
+  accountsSynced: number;
+  studentsSynced: number;
+  scoresSynced: number;
+  entriesSynced: number;
+}
+
+/**
+ * Idempotent reconciliation & backfill ensuring ALL application databases are stored
+ * as a connected one-to-many hierarchy across Firestore without losing any existing
+ * Cloud or Server personal-account inputs.
+ * Skips documents that are already linked and up-to-date to minimize Firestore writes.
+ */
+export async function syncAndBackfillOneToManyFirestore(
+  currentDb: SasDatabase,
+  serverSnapshot?: Partial<SasDatabase> | null
+): Promise<OneToManySyncSummary> {
+  const uid = auth.currentUser?.uid || 'system';
+  const summary: OneToManySyncSummary = {
+    classesSynced: 0,
+    waliLinksSynced: 0,
+    accountsSynced: 0,
+    studentsSynced: 0,
+    scoresSynced: 0,
+    entriesSynced: 0,
+  };
+
+  // 1) Read lightweight existing snapshot from Cloud so we only write missing/unlinked docs
+  const [
+    classesSnap,
+    waliSnap,
+    inputAccSnap,
+    studentsSnap,
+    legacyScoresSnap,
+    nestedRecordsSnap,
+  ] = await Promise.all([
+    getDocs(query(collection(db, 'classes'), limit(200))).catch(() => null),
+    getDocs(query(collection(db, 'waliKelasAccounts'), limit(200))).catch(() => null),
+    getDocs(query(collection(db, 'inputRaporAccounts'), limit(200))).catch(() => null),
+    getDocs(query(collection(db, 'students'), limit(1500))).catch(() => null),
+    getDocs(query(collection(db, 'subjectScores'), limit(3000))).catch(() => null),
+    getDocs(query(collectionGroup(db, 'subjectRecords'), limit(3000))).catch(() => null),
+  ]);
+
+  const existingClassDocs = new Map<string, Record<string, unknown>>();
+  for (const d of classesSnap?.docs ?? []) existingClassDocs.set(d.id, d.data());
+
+  const existingWaliDocs = new Map<string, Record<string, unknown>>();
+  for (const d of waliSnap?.docs ?? []) existingWaliDocs.set(d.id, d.data());
+
+  const existingInputAccDocs = new Map<string, Record<string, unknown>>();
+  for (const d of inputAccSnap?.docs ?? []) existingInputAccDocs.set(d.id, d.data());
+
+  const existingStudentDocs = new Map<string, Record<string, unknown>>();
+  for (const d of studentsSnap?.docs ?? []) existingStudentDocs.set(d.id, d.data());
+
+  const existingLegacyScoreKeys = new Set<string>();
+  const legacyScoreDataByKey = new Map<string, Record<string, unknown>>();
+  for (const d of legacyScoresSnap?.docs ?? []) {
+    const data = d.data();
+    const sid = clampStr(data.studentId, 128, '');
+    const subId = clampStr(data.subjectId, 128, '');
+    if (sid && subId) {
+      const k = `${sid}__${subId}`;
+      existingLegacyScoreKeys.add(k);
+      legacyScoreDataByKey.set(k, data);
+    }
+  }
+
+  const existingNestedScoreKeys = new Set<string>();
+  const nestedScoreDataByKey = new Map<string, Record<string, unknown>>();
+  for (const d of nestedRecordsSnap?.docs ?? []) {
+    const data = d.data();
+    const sid = clampStr(data.studentId, 128, '');
+    const subId = clampStr(data.subjectId, 128, '');
+    if (sid && subId) {
+      const k = `${sid}__${subId}`;
+      existingNestedScoreKeys.add(k);
+      nestedScoreDataByKey.set(k, data);
+    }
+  }
+
+  // Merge accounts from Cloud + Current + Server (never overwrite existing Cloud docs)
+  const mergedInputAccountsMap = new Map<string, InputRaporAccount>();
+  for (const acc of serverSnapshot?.inputRaporAccounts ?? []) {
+    if (acc?.id) mergedInputAccountsMap.set(acc.id, acc);
+  }
+  for (const acc of currentDb.inputRaporAccounts ?? []) {
+    if (acc?.id) mergedInputAccountsMap.set(acc.id, acc);
+  }
+  for (const [id, data] of existingInputAccDocs.entries()) {
+    mergedInputAccountsMap.set(id, parseInputRaporAccountDoc(id, data));
+  }
+  const mergedInputAccounts = Array.from(mergedInputAccountsMap.values());
+
+  const mergedWaliMap = new Map<string, WaliKelasAccount>();
+  for (const w of serverSnapshot?.waliKelasAccounts ?? []) {
+    if (w?.className) mergedWaliMap.set(w.className.trim().toLowerCase(), w);
+  }
+  for (const w of currentDb.waliKelasAccounts ?? []) {
+    if (w?.className) mergedWaliMap.set(w.className.trim().toLowerCase(), w);
+  }
+  for (const [id, data] of existingWaliDocs.entries()) {
+    const parsed = parseWaliDoc(id, data);
+    if (parsed.className) mergedWaliMap.set(parsed.className.trim().toLowerCase(), parsed);
+  }
+  const mergedWaliAccounts = Array.from(mergedWaliMap.values());
+  const waliEmailsByClass = collectWaliEmailsByClass(mergedWaliAccounts);
+  const waliByClass = collectWaliByClassMap(mergedWaliAccounts);
+
+  // Build resolved subjects map
+  const subjectById = buildResolvedSubjectMap([
+    ...(serverSnapshot?.subjects ?? []),
+    ...currentDb.subjects,
+  ]);
+  const resolvedSubjectsList = Array.from(subjectById.values());
+
+  // Collect existing raporEntries per accountId directly (reliable even if collectionGroup failed)
+  const existingEntryByKey = new Map<string, Record<string, unknown>>();
+  await Promise.all(
+    mergedInputAccounts.map(async (acc) => {
+      if (!isValidSafeDocId(acc.id)) return;
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'inputRaporAccounts', acc.id, 'raporEntries'), limit(500))
+        );
+        for (const d of snap.docs) {
+          const data = d.data();
+          const stuId = clampStr(data.studentId, 128, d.id);
+          existingEntryByKey.set(`${acc.id}__${stuId}`, data);
+        }
+      } catch {
+        // Ignore if account does not exist yet
+      }
+    })
+  );
+
+  // Merge Students: Cloud state is authoritative; fill missing students or missing fields from Server & raporEntries
+  const mergedStudentsMap = new Map<string, Student>();
+  for (const st of currentDb.students) {
+    mergedStudentsMap.set(toFirestoreDocId(st.id, 'stu'), {
+      ...st,
+      id: toFirestoreDocId(st.id, 'stu'),
+    });
+  }
+  for (const srvSt of serverSnapshot?.students ?? []) {
+    const sid = toFirestoreDocId(srvSt.id, 'stu');
+    const existing = mergedStudentsMap.get(sid);
+    if (!existing) {
+      mergedStudentsMap.set(sid, { ...srvSt, id: sid });
+      continue;
+    }
+    // Non-destructive fill: merge any missing subject scores/notes/report metadata from server
+    const nextFinal = { ...(srvSt.finalScores ?? {}), ...(existing.finalScores ?? {}) };
+    const nextNotes = { ...(srvSt.competencyNotes ?? {}), ...(existing.competencyNotes ?? {}) };
+    const nextScores = { ...(srvSt.scores ?? {}), ...(existing.scores ?? {}) };
+    mergedStudentsMap.set(sid, {
+      ...srvSt,
+      ...existing,
+      scores: nextScores,
+      ...(Object.keys(nextFinal).length > 0 ? { finalScores: nextFinal } : {}),
+      ...(Object.keys(nextNotes).length > 0 ? { competencyNotes: nextNotes } : {}),
+      lastInputByAccountId: existing.lastInputByAccountId || srvSt.lastInputByAccountId,
+      lastInputByUsername: existing.lastInputByUsername || srvSt.lastInputByUsername,
+    });
+  }
+
+  // Merge raporEntries from currentDb + serverSnapshot
+  const allCandidateEntries: InputRaporEntry[] = [
+    ...(currentDb.inputRaporEntries ?? []),
+    ...(serverSnapshot?.inputRaporEntries ?? []),
+  ];
+  const mergedStudentsList = hydrateStudentsFromInputRaporEntries(
+    Array.from(mergedStudentsMap.values()),
+    allCandidateEntries
+  );
+
+  const ops: BatchOp[] = [];
+
+  // A) Backfill any missing InputRaporAccounts from server
+  for (const acc of mergedInputAccounts) {
+    const accId = toFirestoreDocId(acc.id, 'irap');
+    const uname = clampStr(acc.username, 40, accId).toLowerCase();
+    if (!isValidCredentialUsername(uname)) continue;
+    const prevDoc = existingInputAccDocs.get(accId);
+    if (!prevDoc || !prevDoc.schoolId) {
+      const nextEmail = cleanEmail(acc.email);
+      const fullName = clampStr(acc.fullName, 100, uname);
+      const note = clampStr(acc.note, 160, '');
+      const active = acc.active !== false;
+      ops.push((batch) =>
+        batch.set(doc(db, 'inputRaporAccounts', accId), {
+          schoolId: 'school',
+          username: uname,
+          email: nextEmail,
+          fullName,
+          ...(note ? { note } : {}),
+          active,
+          hasPassword: Boolean(acc.hasPassword),
+          updatedAt: serverTimestamp(),
+        })
+      );
+      if (active && nextEmail && EMAIL_ID_REGEX.test(nextEmail)) {
+        ops.push((batch) =>
+          batch.set(doc(db, 'inputRaporAccess', nextEmail), {
+            email: nextEmail,
+            accountId: accId,
+            username: uname,
+            fullName,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+      summary.accountsSynced += 1;
+    }
+  }
+
+  // B) Collect all classes & student counts, backfill /classes/{classId}
+  const studentCountsByClass = new Map<string, number>();
+  const allClassNames = new Set<string>();
+  for (const cls of [
+    currentDb.school.kelas,
+    ...(currentDb.school.classes ?? []),
+    ...(serverSnapshot?.school?.classes ?? []),
+  ]) {
+    const c = clampStr(cls, 30, '');
+    if (c) allClassNames.add(c);
+  }
+  for (const w of mergedWaliAccounts) {
+    const c = clampStr(w.className, 30, '');
+    if (c) allClassNames.add(c);
+  }
+  for (const st of mergedStudentsList) {
+    const c = clampStr(st.kelas, 30, currentDb.school.kelas || 'X-1');
+    if (c) {
+      allClassNames.add(c);
+      const k = c.toLowerCase();
+      studentCountsByClass.set(k, (studentCountsByClass.get(k) ?? 0) + 1);
+    }
+  }
+
+  for (const className of allClassNames) {
+    const classId = makeClassDocId(className);
+    const matchedWali = waliByClass.get(className.toLowerCase());
+    const count = studentCountsByClass.get(className.toLowerCase()) ?? 0;
+    const prevCls = existingClassDocs.get(classId);
+    const needsWrite =
+      !prevCls ||
+      Number(prevCls.studentCount) !== count ||
+      cleanEmail(prevCls.waliEmail) !== cleanEmail(matchedWali?.waliEmail) ||
+      clampStr(prevCls.waliKelasId, 128, '') !== clampStr(matchedWali?.id, 128, '');
+    if (needsWrite) {
+      ops.push((batch) =>
+        batch.set(doc(db, 'classes', classId), buildSchoolClassPayload(className, count, matchedWali))
+      );
+      summary.classesSynced += 1;
+    }
+  }
+
+  // C) Backfill /waliKelasAccounts relational fields + /waliKelasAccounts/{waliId}/classLinks/{classId}
+  for (const wali of mergedWaliAccounts) {
+    const waliId = toFirestoreDocId(wali.id || makeWaliAccountDocId(wali.className), 'wali');
+    const cleanClass = clampStr(wali.className, 30, currentDb.school.kelas || 'X-1');
+    const classId = makeClassDocId(cleanClass);
+    const prevWali = existingWaliDocs.get(waliId);
+    if (!prevWali || !prevWali.classId || !prevWali.schoolId) {
+      ops.push((batch) =>
+        batch.set(doc(db, 'waliKelasAccounts', waliId), {
+          schoolId: 'school',
+          classId,
+          className: cleanClass,
+          username: clampStr(wali.username, 40, waliId).toLowerCase(),
+          waliEmail: cleanEmail(wali.waliEmail),
+          fullName: clampStr(wali.fullName, 100, `Wali Kelas ${cleanClass}`),
+          nip: clampStr(wali.nip, 40, ''),
+          hasPassword: Boolean(wali.hasPassword),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+    let hasClassLink = false;
+    try {
+      const linkSnap = await getDoc(doc(db, 'waliKelasAccounts', waliId, 'classLinks', classId));
+      hasClassLink = linkSnap.exists();
+    } catch {
+      hasClassLink = false;
+    }
+    if (!hasClassLink) {
+      ops.push((batch) =>
+        batch.set(
+          doc(db, 'waliKelasAccounts', waliId, 'classLinks', classId),
+          buildWaliClassLinkPayload({ ...wali, className: cleanClass }, waliId, classId)
+        )
+      );
+      summary.waliLinksSynced += 1;
+    }
+  }
+
+  // D) Backfill /students/{studentId} + /students/{studentId}/subjectRecords/{subjectId} + /subjectScores
+  const studentById = new Map<string, Student>();
+  for (const st of mergedStudentsList) {
+    const sid = toFirestoreDocId(st.id, 'stu');
+    studentById.set(sid, { ...st, id: sid });
+    const prevStu = existingStudentDocs.get(sid);
+    const stPayload = buildStudentPayload(
+      { ...st, id: sid },
+      resolvedSubjectsList,
+      waliEmailsByClass,
+      currentDb.school.kelas,
+      undefined,
+      waliByClass
+    );
+    const needsStuWrite =
+      !prevStu ||
+      !prevStu.classId ||
+      (stPayload.waliKelasId && !prevStu.waliKelasId) ||
+      (stPayload.lastInputByAccountId && !prevStu.lastInputByAccountId);
+    if (needsStuWrite) {
+      ops.push((batch) => batch.set(doc(db, 'students', sid), stPayload));
+      summary.studentsSynced += 1;
+    }
+
+    for (const rawSubId of collectStudentSubjectKeys(st)) {
+      const safeSubId = toFirestoreDocId(rawSubId, 'sub');
+      const scoreKey = `${sid}__${safeSubId}`;
+      const subj = getSubjectOrFallback(subjectById, rawSubId);
+      const docData = buildSubjectScoreDocData(
+        sid,
+        rawSubId,
+        subj,
+        stPayload.allowedWaliEmails,
+        st,
+        uid,
+        stPayload.classId
+      );
+      const hasData =
+        docData.scores.length > 0 ||
+        docData.finalScore !== undefined ||
+        Boolean(docData.competencyNote);
+      if (!hasData) continue;
+
+      const missingNested = !existingNestedScoreKeys.has(scoreKey);
+      const missingLegacy = !existingLegacyScoreKeys.has(scoreKey);
+      if (missingNested) {
+        ops.push((batch) =>
+          batch.set(doc(db, 'students', sid, 'subjectRecords', safeSubId), docData)
+        );
+        existingNestedScoreKeys.add(scoreKey);
+        summary.scoresSynced += 1;
+      }
+      if (missingLegacy) {
+        ops.push((batch) =>
+          batch.set(doc(db, 'subjectScores', makeScoreDocId(sid, safeSubId)), docData)
+        );
+        existingLegacyScoreKeys.add(scoreKey);
+      }
+    }
+  }
+
+  // Also ensure any orphan nested subjectRecord or legacy subjectScore is mirrored both ways
+  for (const [key, data] of legacyScoreDataByKey.entries()) {
+    if (existingNestedScoreKeys.has(key)) continue;
+    const sid = clampStr(data.studentId, 128, '');
+    const subId = clampStr(data.subjectId, 128, '');
+    if (!sid || !subId || !studentById.has(sid)) continue;
+    const st = studentById.get(sid)!;
+    ops.push((batch) =>
+      batch.set(doc(db, 'students', sid, 'subjectRecords', subId), {
+        studentId: sid,
+        subjectId: subId,
+        classId: makeClassDocId(st.kelas || currentDb.school.kelas || 'X-1'),
+        teacherEmail: cleanEmail(data.teacherEmail),
+        allowedWaliEmails: Array.isArray(data.allowedWaliEmails)
+          ? data.allowedWaliEmails.map(String).slice(0, 10)
+          : [],
+        scores: clampScoreArray(data.scores),
+        ...(clampFinalScore(data.finalScore) !== undefined
+          ? { finalScore: clampFinalScore(data.finalScore) }
+          : {}),
+        ...(clampStr(data.competencyNote, 1000, '')
+          ? { competencyNote: clampStr(data.competencyNote, 1000, '') }
+          : {}),
+        updatedByUid: uid,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    summary.scoresSynced += 1;
+  }
+
+  for (const [key, data] of nestedScoreDataByKey.entries()) {
+    if (existingLegacyScoreKeys.has(key)) continue;
+    const sid = clampStr(data.studentId, 128, '');
+    const subId = clampStr(data.subjectId, 128, '');
+    if (!sid || !subId || !studentById.has(sid)) continue;
+    const st = studentById.get(sid)!;
+    ops.push((batch) =>
+      batch.set(doc(db, 'subjectScores', makeScoreDocId(sid, subId)), {
+        studentId: sid,
+        subjectId: subId,
+        classId: makeClassDocId(st.kelas || currentDb.school.kelas || 'X-1'),
+        teacherEmail: cleanEmail(data.teacherEmail),
+        allowedWaliEmails: Array.isArray(data.allowedWaliEmails)
+          ? data.allowedWaliEmails.map(String).slice(0, 10)
+          : [],
+        scores: clampScoreArray(data.scores),
+        ...(clampFinalScore(data.finalScore) !== undefined
+          ? { finalScore: clampFinalScore(data.finalScore) }
+          : {}),
+        ...(clampStr(data.competencyNote, 1000, '')
+          ? { competencyNote: clampStr(data.competencyNote, 1000, '') }
+          : {}),
+        updatedByUid: uid,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  }
+
+  // E) Backfill missing /inputRaporAccounts/{accountId}/raporEntries/{studentId}
+  const inputAccById = new Map(mergedInputAccounts.map((a) => [toFirestoreDocId(a.id, 'irap'), a]));
+  for (const entry of allCandidateEntries) {
+    const accId = toFirestoreDocId(entry.accountId, 'irap');
+    const stuId = toFirestoreDocId(entry.studentId, 'stu');
+    const key = `${accId}__${stuId}`;
+    if (existingEntryByKey.has(key) || !inputAccById.has(accId) || !studentById.has(stuId)) continue;
+    const acc = inputAccById.get(accId)!;
+    const st = studentById.get(stuId)!;
+    const entryFields = buildInputRaporEntryFields(
+      { id: accId, username: acc.username, fullName: acc.fullName || acc.username },
+      stuId,
+      st,
+      currentDb.school,
+      resolvedSubjectsList,
+      'sync',
+      uid
+    );
+    ops.push((batch) =>
+      batch.set(doc(db, 'inputRaporAccounts', accId, 'raporEntries', stuId), {
+        ...entryFields,
+        createdByUid: clampStr(uid, 128, 'system'),
+        createdAt: serverTimestamp(),
+      })
+    );
+    existingEntryByKey.set(key, entryFields as Record<string, unknown>);
+    summary.entriesSynced += 1;
+  }
+
+  for (const st of studentById.values()) {
+    if (!st.lastInputByAccountId) continue;
+    const accId = toFirestoreDocId(st.lastInputByAccountId, 'irap');
+    const key = `${accId}__${st.id}`;
+    if (existingEntryByKey.has(key) || !inputAccById.has(accId)) continue;
+    const acc = inputAccById.get(accId)!;
+    const entryFields = buildInputRaporEntryFields(
+      { id: accId, username: acc.username, fullName: acc.fullName || acc.username },
+      st.id,
+      st,
+      currentDb.school,
+      resolvedSubjectsList,
+      'sync',
+      uid
+    );
+    ops.push((batch) =>
+      batch.set(doc(db, 'inputRaporAccounts', accId, 'raporEntries', st.id), {
+        ...entryFields,
+        createdByUid: clampStr(uid, 128, 'system'),
+        createdAt: serverTimestamp(),
+      })
+    );
+    existingEntryByKey.set(key, entryFields as Record<string, unknown>);
+    summary.entriesSynced += 1;
+  }
+
+  if (ops.length > 0) {
+    await commitInChunks(ops, 'classes');
+  }
+  return summary;
 }
 
 

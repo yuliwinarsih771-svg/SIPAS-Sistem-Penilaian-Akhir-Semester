@@ -45,6 +45,7 @@ interface InputRaporAccountsViewProps {
   isCloudMode?: boolean;
   onSaveAccount: (payload: SaveInputRaporAccountInput) => Promise<InputRaporAccount>;
   onDeleteAccount: (account: InputRaporAccount) => Promise<void>;
+  onSyncAllDatabases?: () => Promise<string>;
   onOpenPrintPreview?: (studentId: string) => void;
 }
 
@@ -80,6 +81,7 @@ export function InputRaporAccountsView({
   isCloudMode = false,
   onSaveAccount,
   onDeleteAccount,
+  onSyncAllDatabases,
   onOpenPrintPreview,
 }: InputRaporAccountsViewProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -92,6 +94,7 @@ export function InputRaporAccountsView({
   const [showPassword, setShowPassword] = useState(false);
 
   const [saving, setSaving] = useState(false);
+  const [syncingAll, setSyncingAll] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -689,21 +692,48 @@ export function InputRaporAccountsView({
             </div>
           </div>
 
-          {accounts.length > 0 && (
-            <select
-              value={filterAccountId}
-              onChange={(e) => setFilterAccountId(e.target.value)}
-              aria-label="Filter Akun Penginput"
-              className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
-            >
-              <option value="ALL">Semua Akun ({entries.length})</option>
-              {accounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.fullName} (@{acc.username})
-                </option>
-              ))}
-            </select>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {onSyncAllDatabases && (
+              <button
+                type="button"
+                disabled={syncingAll}
+                onClick={async () => {
+                  setSyncingAll(true);
+                  setErrorMsg(null);
+                  setNoticeMsg(null);
+                  try {
+                    const message = await onSyncAllDatabases();
+                    setNoticeMsg(message);
+                  } catch (err) {
+                    setErrorMsg(
+                      err instanceof Error ? err.message : 'Gagal menyinkronkan database.'
+                    );
+                  } finally {
+                    setSyncingAll(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-900 bg-white border border-slate-200 hover:border-blue-300 hover:bg-blue-50/60 rounded-md transition-colors disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingAll ? 'animate-spin' : ''}`} />
+                {syncingAll ? 'Menyinkronkan...' : 'Sinkronkan Data'}
+              </button>
+            )}
+            {accounts.length > 0 && (
+              <select
+                value={filterAccountId}
+                onChange={(e) => setFilterAccountId(e.target.value)}
+                aria-label="Filter Akun Penginput"
+                className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+              >
+                <option value="ALL">Semua Akun ({entries.length})</option>
+                {accounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.fullName} (@{acc.username})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </div>
 
         {filteredEntries.length === 0 ? (

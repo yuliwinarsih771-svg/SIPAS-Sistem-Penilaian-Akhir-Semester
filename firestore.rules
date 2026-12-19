@@ -119,15 +119,32 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidSchoolClass(data) {
+      return data.keys().hasAll(['schoolId', 'name', 'waliEmail', 'studentCount', 'updatedAt'])
+        && data.keys().hasOnly([
+          'schoolId', 'name', 'waliKelasId', 'waliKelasUsername', 'waliEmail',
+          'studentCount', 'updatedAt'
+        ])
+        && isValidId(data.schoolId)
+        && data.schoolId == 'school'
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 30
+        && (!data.keys().hasAny(['waliKelasId']) || isValidId(data.waliKelasId))
+        && (!data.keys().hasAny(['waliKelasUsername']) || isValidCredentialUsername(data.waliKelasUsername))
+        && data.waliEmail is string && data.waliEmail.size() <= 120
+        && data.studentCount is number && data.studentCount >= 0 && data.studentCount <= 5000
+        && data.updatedAt == request.time;
+    }
+
     function isValidSubject(data) {
       return data.keys().hasAll([
           'name', 'group', 'order', 'teacherEmail', 'teacherName',
           'allowedViewerEmails', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'name', 'group', 'order', 'teacherUsername', 'teacherEmail',
+          'schoolId', 'name', 'group', 'order', 'teacherUsername', 'teacherEmail',
           'teacherName', 'teacherNip', 'hasPassword', 'allowedViewerEmails', 'updatedAt'
         ])
+        && (!data.keys().hasAny(['schoolId']) || isValidId(data.schoolId))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.group is string && data.group.size() >= 1 && data.group.size() <= 120
         && data.order is number && data.order >= 0 && data.order <= 500
@@ -144,13 +161,31 @@ service cloud.firestore {
 
     function isValidWaliKelasAccount(data) {
       return data.keys().hasAll(['className', 'username', 'waliEmail', 'fullName', 'updatedAt'])
-        && data.keys().hasOnly(['className', 'username', 'waliEmail', 'fullName', 'nip', 'hasPassword', 'updatedAt'])
+        && data.keys().hasOnly([
+          'schoolId', 'classId', 'className', 'username', 'waliEmail',
+          'fullName', 'nip', 'hasPassword', 'updatedAt'
+        ])
+        && (!data.keys().hasAny(['schoolId']) || isValidId(data.schoolId))
+        && (!data.keys().hasAny(['classId']) || isValidId(data.classId))
         && data.className is string && data.className.size() >= 1 && data.className.size() <= 30
         && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
         && data.waliEmail is string && data.waliEmail.size() <= 120
         && data.fullName is string && data.fullName.size() <= 100
         && (!data.keys().hasAny(['nip']) || (data.nip is string && data.nip.size() <= 40))
         && (!data.keys().hasAny(['hasPassword']) || data.hasPassword is bool)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidWaliClassLink(data, waliId, classId) {
+      return data.keys().hasAll(['waliKelasId', 'classId', 'className', 'waliEmail', 'fullName', 'updatedAt'])
+        && data.keys().hasOnly(['waliKelasId', 'classId', 'className', 'waliEmail', 'fullName', 'updatedAt'])
+        && isValidId(data.waliKelasId)
+        && data.waliKelasId == waliId
+        && isValidId(data.classId)
+        && data.classId == classId
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 30
+        && data.waliEmail is string && data.waliEmail.size() <= 120
+        && data.fullName is string && data.fullName.size() <= 100
         && data.updatedAt == request.time;
     }
 
@@ -193,6 +228,7 @@ service cloud.firestore {
           'enrolledSubjectIds', 'updatedAt'
         ])
         && data.keys().hasOnly([
+          'classId', 'waliKelasId',
           'name', 'nis', 'nisn', 'kelas', 'namaSekolah', 'alamatSekolah',
           'fase', 'semester', 'tahunPelajaran', 'sakit', 'izin',
           'tanpaKeterangan', 'catatan', 'kokurikuler', 'ekstrakurikuler',
@@ -200,6 +236,8 @@ service cloud.firestore {
           'allowedWaliEmails', 'enrolledSubjectIds',
           'lastInputByAccountId', 'lastInputByUsername', 'updatedAt'
         ])
+        && (!data.keys().hasAny(['classId']) || isValidId(data.classId))
+        && (!data.keys().hasAny(['waliKelasId']) || isValidId(data.waliKelasId))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.nis is string && data.nis.size() >= 1 && data.nis.size() <= 30
         && (!data.keys().hasAny(['nisn']) || (data.nisn is string && data.nisn.size() <= 30))
@@ -251,11 +289,12 @@ service cloud.firestore {
           'scores', 'updatedByUid', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'studentId', 'subjectId', 'teacherEmail', 'allowedWaliEmails',
+          'studentId', 'subjectId', 'classId', 'teacherEmail', 'allowedWaliEmails',
           'scores', 'finalScore', 'competencyNote', 'updatedByUid', 'updatedAt'
         ])
         && isValidId(data.studentId)
         && isValidId(data.subjectId)
+        && (!data.keys().hasAny(['classId']) || isValidId(data.classId))
         && data.teacherEmail is string && data.teacherEmail.size() <= 120
         && data.allowedWaliEmails is list
         && data.allowedWaliEmails.size() <= 10
@@ -323,7 +362,8 @@ service cloud.firestore {
 
     function isValidInputRaporAccount(data) {
       return data.keys().hasAll(['username', 'email', 'fullName', 'active', 'hasPassword', 'updatedAt'])
-        && data.keys().hasOnly(['username', 'email', 'fullName', 'note', 'active', 'hasPassword', 'updatedAt'])
+        && data.keys().hasOnly(['schoolId', 'username', 'email', 'fullName', 'note', 'active', 'hasPassword', 'updatedAt'])
+        && (!data.keys().hasAny(['schoolId']) || isValidId(data.schoolId))
         && isValidCredentialUsername(data.username)
         && data.email is string && data.email.size() <= 120
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
@@ -368,7 +408,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'accountId', 'accountUsername', 'accountName', 'studentId', 'studentName',
-          'nis', 'nisn', 'kelas', 'semester', 'tahunPelajaran',
+          'nis', 'nisn', 'kelas', 'classId', 'semester', 'tahunPelajaran',
           'filledSubjectsCount', 'averageFinalScore', 'enrolledSubjectIds',
           'subjectEntries', 'kokurikuler', 'ekstrakurikuler', 'tanggapanOrangTua',
           'sakit', 'izin', 'tanpaKeterangan', 'catatan',
@@ -383,6 +423,7 @@ service cloud.firestore {
         && data.nis is string && data.nis.size() >= 1 && data.nis.size() <= 30
         && (!data.keys().hasAny(['nisn']) || (data.nisn is string && data.nisn.size() <= 30))
         && data.kelas is string && data.kelas.size() >= 1 && data.kelas.size() <= 30
+        && (!data.keys().hasAny(['classId']) || isValidId(data.classId))
         && (!data.keys().hasAny(['semester']) || (data.semester is string && data.semester.size() <= 10))
         && (!data.keys().hasAny(['tahunPelajaran']) || (data.tahunPelajaran is string && data.tahunPelajaran.size() <= 20))
         && data.filledSubjectsCount is number && data.filledSubjectsCount >= 0 && data.filledSubjectsCount <= 40
@@ -450,6 +491,23 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // One-to-many School Classes (/settings/school -> /classes/{classId})
+    match /classes/{classId} {
+      allow get: if isValidId(classId) && (
+        isAdmin()
+        || isInputRaporOperator()
+        || (isSignedIn() && existing().waliEmail == authEmail())
+      );
+      allow list: if isAdmin()
+        || isInputRaporOperator()
+        || (isSignedIn() && resource.data.waliEmail == authEmail());
+      allow create, update: if isValidId(classId)
+        && isAdmin()
+        && isValidSchoolClass(incoming())
+        && existsAfter(/databases/$(database)/documents/settings/school);
+      allow delete: if isValidId(classId) && isAdmin();
+    }
+
     // Subjects & Assigned Subject Teacher Accounts
     match /subjects/{subjectId} {
       allow get: if isValidId(subjectId) && (
@@ -474,6 +532,23 @@ service cloud.firestore {
       allow create: if isValidId(waliId) && isAdmin() && isValidWaliKelasAccount(incoming());
       allow update: if isValidId(waliId) && isAdmin() && isValidWaliKelasAccount(incoming());
       allow delete: if isValidId(waliId) && isAdmin();
+
+      // One-to-many class links owned by this Wali Kelas account
+      match /classLinks/{classId} {
+        allow get: if isValidId(waliId) && isValidId(classId) && (
+          isAdmin() || (isSignedIn() && existing().waliEmail == authEmail())
+        );
+        allow list: if isValidId(waliId) && (
+          isAdmin() || (isSignedIn() && resource.data.waliEmail == authEmail())
+        );
+        allow create, update: if isValidId(waliId)
+          && isValidId(classId)
+          && isAdmin()
+          && isValidWaliClassLink(incoming(), waliId, classId)
+          && existsAfter(/databases/$(database)/documents/waliKelasAccounts/$(waliId))
+          && existsAfter(/databases/$(database)/documents/classes/$(classId));
+        allow delete: if isValidId(waliId) && isValidId(classId) && isAdmin();
+      }
     }
 
     // Wali Kelas Credentials (Hashed username/password lookup only, no PII, no list)
@@ -541,12 +616,12 @@ service cloud.firestore {
             || (
               isInputRaporAccountActiveOwner(accountId)
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'accountUsername', 'accountName', 'studentName', 'nis', 'nisn',
-                'kelas', 'semester', 'tahunPelajaran', 'filledSubjectsCount',
-                'averageFinalScore', 'enrolledSubjectIds', 'subjectEntries',
-                'kokurikuler', 'ekstrakurikuler', 'tanggapanOrangTua',
-                'sakit', 'izin', 'tanpaKeterangan', 'catatan', 'source',
-                'updatedByUid', 'updatedAt'
+              'accountUsername', 'accountName', 'studentName', 'nis', 'nisn',
+              'kelas', 'classId', 'semester', 'tahunPelajaran', 'filledSubjectsCount',
+              'averageFinalScore', 'enrolledSubjectIds', 'subjectEntries',
+              'kokurikuler', 'ekstrakurikuler', 'tanggapanOrangTua',
+              'sakit', 'izin', 'tanpaKeterangan', 'catatan', 'source',
+              'updatedByUid', 'updatedAt'
               ])
             )
           );
@@ -608,6 +683,63 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(studentId) && isAdmin();
+
+      // One-to-many child collection: per-subject scores, final scores, and competency notes owned by Student
+      match /subjectRecords/{subjectId} {
+        allow get: if isValidId(studentId) && isValidId(subjectId) && (
+          isAdmin()
+          || isInputRaporOperator()
+          || (isSignedIn() && (existing().teacherEmail == authEmail() || authEmail() in existing().allowedWaliEmails))
+        );
+        allow list: if isValidId(studentId) && (
+          isAdmin()
+          || isInputRaporOperator()
+          || (isSignedIn() && (resource.data.teacherEmail == authEmail() || authEmail() in resource.data.allowedWaliEmails))
+        );
+        allow create: if isSignedIn()
+          && isValidId(studentId)
+          && isValidId(subjectId)
+          && isValidSubjectScore(incoming())
+          && incoming().studentId == studentId
+          && incoming().subjectId == subjectId
+          && existsAfter(/databases/$(database)/documents/students/$(studentId))
+          && (
+            isAdmin()
+            || isInputRaporOperator()
+            || (
+              existsAfter(/databases/$(database)/documents/subjects/$(subjectId))
+              && incoming().teacherEmail == authEmail()
+              && get(/databases/$(database)/documents/subjects/$(subjectId)).data.teacherEmail == authEmail()
+              && incoming().allowedWaliEmails == get(/databases/$(database)/documents/students/$(studentId)).data.allowedWaliEmails
+            )
+          );
+        allow update: if isSignedIn()
+          && isValidId(studentId)
+          && isValidId(subjectId)
+          && isValidSubjectScore(incoming())
+          && incoming().studentId == studentId
+          && incoming().subjectId == subjectId
+          && incoming().studentId == existing().studentId
+          && incoming().subjectId == existing().subjectId
+          && (
+            isAdmin()
+            || isInputRaporOperator()
+            || (
+              existing().teacherEmail == authEmail()
+              && incoming().teacherEmail == existing().teacherEmail
+              && incoming().diff(existing()).affectedKeys().hasOnly(['scores', 'updatedByUid', 'updatedAt'])
+              && get(/databases/$(database)/documents/subjects/$(subjectId)).data.teacherEmail == authEmail()
+            )
+          );
+        allow delete: if isValidId(studentId) && isValidId(subjectId) && isAdmin();
+      }
+    }
+
+    // Collection group read access for connected one-to-many Student -> SubjectRecords queries
+    match /{path=**}/subjectRecords/{subjectId} {
+      allow list: if isAdmin()
+        || isInputRaporOperator()
+        || (isSignedIn() && (resource.data.teacherEmail == authEmail() || authEmail() in resource.data.allowedWaliEmails));
     }
 
     // Subject Scores (1 doc per student + subject, scoped to teacher, wali kelas, input rapor operator, or admin)
