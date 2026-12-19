@@ -1217,14 +1217,15 @@ function parseInputRaporEntryDoc(id: string, data: Record<string, unknown>): Inp
 
 function hydrateStudentsFromInputRaporEntries(
   students: Student[],
-  entries: InputRaporEntry[]
+  entries: InputRaporEntry[],
+  studentUpdatedMsById?: Map<string, number>
 ): Student[] {
   if (entries.length === 0) return students;
   // Entries are expected sorted newest-first; keep newest entry per studentId
   const entryByStudentId = new Map<string, InputRaporEntry>();
   for (const entry of entries) {
     const existing = entryByStudentId.get(entry.studentId);
-    if (!existing || (entry.updatedAt ?? '') > (existing.updatedAt ?? '')) {
+    if (!existing || (entry.updatedAt ?? '') >= (existing.updatedAt ?? '')) {
       entryByStudentId.set(entry.studentId, entry);
     }
   }
@@ -1235,6 +1236,11 @@ function hydrateStudentsFromInputRaporEntries(
     const entry = entryByStudentId.get(st.id);
     if (!entry) return st;
 
+    const entryUpdatedMs = entry.updatedAt ? Date.parse(entry.updatedAt) || 0 : 0;
+    const studentUpdatedMs = studentUpdatedMsById?.get(st.id) ?? 0;
+    const preferEntry =
+      Boolean(studentUpdatedMsById) && entryUpdatedMs > 0 && entryUpdatedMs >= studentUpdatedMs;
+
     let nextFinalScores: Record<string, number> | undefined = st.finalScores
       ? { ...st.finalScores }
       : undefined;
@@ -1244,16 +1250,15 @@ function hydrateStudentsFromInputRaporEntries(
     let changed = false;
 
     for (const subEntry of entry.subjectEntries ?? []) {
-      if (
-        subEntry.finalScore !== undefined &&
-        (nextFinalScores?.[subEntry.subjectId] === undefined ||
-          !Number.isFinite(nextFinalScores[subEntry.subjectId]))
-      ) {
+      const currentScore = nextFinalScores?.[subEntry.subjectId];
+      const missingScore = currentScore === undefined || !Number.isFinite(currentScore);
+      if (subEntry.finalScore !== undefined && (missingScore || (preferEntry && currentScore !== subEntry.finalScore))) {
         if (!nextFinalScores) nextFinalScores = {};
         nextFinalScores[subEntry.subjectId] = subEntry.finalScore;
         changed = true;
       }
-      if (subEntry.competencyNote && !nextNotes?.[subEntry.subjectId]) {
+      const currentNote = nextNotes?.[subEntry.subjectId] ?? '';
+      if (subEntry.competencyNote && (!currentNote || (preferEntry && currentNote !== subEntry.competencyNote))) {
         if (!nextNotes) nextNotes = {};
         nextNotes[subEntry.subjectId] = subEntry.competencyNote;
         changed = true;
@@ -1265,55 +1270,113 @@ function hydrateStudentsFromInputRaporEntries(
       (st.attendance?.izin ?? 0) === 0 &&
       (st.attendance?.tanpaKeterangan ?? 0) === 0;
     const entryHasAtt = entry.sakit > 0 || entry.izin > 0 || entry.tanpaKeterangan > 0;
-    const nextAttendance = stuAttZero && entryHasAtt
-      ? { sakit: entry.sakit, izin: entry.izin, tanpaKeterangan: entry.tanpaKeterangan }
-      : st.attendance;
+    const attDiff =
+      (st.attendance?.sakit ?? 0) !== entry.sakit ||
+      (st.attendance?.izin ?? 0) !== entry.izin ||
+      (st.attendance?.tanpaKeterangan ?? 0) !== entry.tanpaKeterangan;
+    const nextAttendance =
+      (stuAttZero && entryHasAtt) || (preferEntry && entryHasAtt && attDiff)
+        ? { sakit: entry.sakit, izin: entry.izin, tanpaKeterangan: entry.tanpaKeterangan }
+        : st.attendance;
     if (nextAttendance !== st.attendance) changed = true;
 
-    const nextCatatan = !st.catatan?.trim() && entry.catatan?.trim() ? entry.catatan : st.catatan;
+    const nextCatatan =
+      entry.catatan?.trim() && (!st.catatan?.trim() || (preferEntry && st.catatan !== entry.catatan))
+        ? entry.catatan
+        : st.catatan;
     if (nextCatatan !== st.catatan) changed = true;
 
     const nextKokurikuler =
-      !st.kokurikuler?.trim() && entry.kokurikuler?.trim() ? entry.kokurikuler : st.kokurikuler;
+      entry.kokurikuler?.trim() &&
+      (!st.kokurikuler?.trim() || (preferEntry && st.kokurikuler !== entry.kokurikuler))
+        ? entry.kokurikuler
+        : st.kokurikuler;
     if (nextKokurikuler !== st.kokurikuler) changed = true;
 
     const nextEkskul =
-      (!st.ekstrakurikuler || st.ekstrakurikuler.length === 0) && entry.ekstrakurikuler?.length
+      entry.ekstrakurikuler?.length &&
+      (!st.ekstrakurikuler || st.ekstrakurikuler.length === 0 || preferEntry)
         ? entry.ekstrakurikuler
         : st.ekstrakurikuler;
     if (nextEkskul !== st.ekstrakurikuler) changed = true;
 
     const nextTanggapan =
-      !st.tanggapanOrangTua?.trim() && entry.tanggapanOrangTua?.trim()
+      entry.tanggapanOrangTua?.trim() &&
+      (!st.tanggapanOrangTua?.trim() || (preferEntry && st.tanggapanOrangTua !== entry.tanggapanOrangTua))
         ? entry.tanggapanOrangTua
         : st.tanggapanOrangTua;
     if (nextTanggapan !== st.tanggapanOrangTua) changed = true;
 
-    const nextSemester = !st.semester && entry.semester ? entry.semester : st.semester;
+    const nextSemester =
+      entry.semester && (!st.semester || (preferEntry && st.semester !== entry.semester))
+        ? entry.semester
+        : st.semester;
     if (nextSemester !== st.semester) changed = true;
 
     const nextTahun =
-      !st.tahunPelajaran && entry.tahunPelajaran ? entry.tahunPelajaran : st.tahunPelajaran;
+      entry.tahunPelajaran &&
+      (!st.tahunPelajaran || (preferEntry && st.tahunPelajaran !== entry.tahunPelajaran))
+        ? entry.tahunPelajaran
+        : st.tahunPelajaran;
     if (nextTahun !== st.tahunPelajaran) changed = true;
 
+    const mergedEnrolledSet = new Set(st.enrolledSubjectIds);
+    for (const sid of entry.enrolledSubjectIds ?? []) mergedEnrolledSet.add(sid);
+    for (const subEntry of entry.subjectEntries ?? []) mergedEnrolledSet.add(subEntry.subjectId);
     const nextEnrolled =
       st.enrolledSubjectIds.length === 0 && entry.enrolledSubjectIds?.length
         ? entry.enrolledSubjectIds
-        : st.enrolledSubjectIds;
+        : mergedEnrolledSet.size > st.enrolledSubjectIds.length
+          ? Array.from(mergedEnrolledSet).slice(0, 40)
+          : st.enrolledSubjectIds;
     if (nextEnrolled !== st.enrolledSubjectIds) changed = true;
 
-    const nextLastAccId = st.lastInputByAccountId || entry.accountId;
-    const nextLastUsername = st.lastInputByUsername || entry.accountUsername;
+    const nextName =
+      entry.studentName && (!st.name?.trim() || (preferEntry && st.name !== entry.studentName))
+        ? entry.studentName
+        : st.name;
+    const nextNis =
+      entry.nis && entry.nis !== '-' && (!st.nis || st.nis === '-' || (preferEntry && st.nis !== entry.nis))
+        ? entry.nis
+        : st.nis;
+    const nextNisn =
+      entry.nisn && (!st.nisn || (preferEntry && st.nisn !== entry.nisn))
+        ? entry.nisn
+        : st.nisn;
+    const nextKelas =
+      entry.kelas && (!st.kelas || (preferEntry && st.kelas !== entry.kelas))
+        ? entry.kelas
+        : st.kelas;
+    if (
+      nextName !== st.name ||
+      nextNis !== st.nis ||
+      nextNisn !== st.nisn ||
+      nextKelas !== st.kelas
+    ) {
+      changed = true;
+    }
+
+    const nextLastAccId = preferEntry
+      ? entry.accountId || st.lastInputByAccountId
+      : st.lastInputByAccountId || entry.accountId;
+    const nextLastUsername = preferEntry
+      ? entry.accountUsername || st.lastInputByUsername
+      : st.lastInputByUsername || entry.accountUsername;
     if (nextLastAccId !== st.lastInputByAccountId || nextLastUsername !== st.lastInputByUsername) {
       changed = true;
     }
 
-    const nextClassId = st.classId || entry.classId || (st.kelas ? makeClassDocId(st.kelas) : undefined);
+    const nextClassId =
+      (nextKelas ? makeClassDocId(nextKelas) : undefined) || st.classId || entry.classId;
     if (nextClassId !== st.classId) changed = true;
 
     if (!changed) return st;
     return {
       ...st,
+      name: nextName,
+      nis: nextNis,
+      nisn: nextNisn,
+      kelas: nextKelas,
       ...(nextClassId ? { classId: nextClassId } : {}),
       ...(nextFinalScores ? { finalScores: nextFinalScores } : {}),
       ...(nextNotes ? { competencyNotes: nextNotes } : {}),
@@ -1525,13 +1588,16 @@ export function subscribeAdminDatabase(
   let waliDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let inputRaporDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let inputRaporEntryDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
-  let fallbackEntryDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let studentDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let scoreDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
   let subjectRecordDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
 
   let disposed = false;
-  let fallbackEntriesRequested = false;
+  const perAccountEntryUnsubs = new Map<string, Unsubscribe>();
+  const perAccountEntryDocs = new Map<
+    string,
+    Array<{ id: string; data: () => Record<string, unknown> }>
+  >();
 
   const ready = {
     school: false,
@@ -1545,32 +1611,51 @@ export function subscribeAdminDatabase(
     subjectRecords: false,
   };
 
-  async function tryFallbackFetchEntriesByAccount() {
-    if (fallbackEntriesRequested || disposed || inputRaporDocs.length === 0) return;
-    fallbackEntriesRequested = true;
-    const collected: Array<{ id: string; data: () => Record<string, unknown> }> = [];
-    await Promise.all(
-      inputRaporDocs.map(async (accDoc) => {
-        if (!isValidSafeDocId(accDoc.id)) return;
-        try {
-          const snap = await getDocs(
-            query(collection(db, 'inputRaporAccounts', accDoc.id, 'raporEntries'), limit(500))
-          );
-          for (const d of snap.docs) {
-            collected.push({
-              id: d.id,
-              data: () => d.data() as Record<string, unknown>,
-            });
-          }
-        } catch {
-          // Ignore individual account subcollection read errors
-        }
-      })
-    );
+  function syncPerAccountEntryListeners() {
     if (disposed) return;
-    if (collected.length > 0) {
-      fallbackEntryDocs = collected;
-      emitIfReady();
+    const activeIds = new Set(
+      inputRaporDocs
+        .map((d) => d.id)
+        .filter((id) => isValidSafeDocId(id))
+        .slice(0, 25)
+    );
+    // Unsubscribe removed accounts
+    for (const [accId, unsub] of perAccountEntryUnsubs.entries()) {
+      if (!activeIds.has(accId)) {
+        unsub();
+        perAccountEntryUnsubs.delete(accId);
+        perAccountEntryDocs.delete(accId);
+      }
+    }
+    // Subscribe newly seen personal accounts directly so updates arrive immediately
+    // even if collectionGroup('raporEntries') is partial or lagging.
+    for (const accId of activeIds) {
+      if (perAccountEntryUnsubs.has(accId)) continue;
+      const unsub = onSnapshot(
+        query(collection(db, 'inputRaporAccounts', accId, 'raporEntries'), limit(500)),
+        (snap) => {
+          if (disposed) return;
+          perAccountEntryDocs.set(
+            accId,
+            snap.docs.map((d) => {
+              const raw = d.data() as Record<string, unknown>;
+              return {
+                id: d.id,
+                data: () => ({
+                  ...raw,
+                  accountId: clampStr(raw.accountId, 128, accId),
+                  studentId: clampStr(raw.studentId, 128, d.id),
+                }),
+              };
+            })
+          );
+          emitIfReady();
+        },
+        () => {
+          // Ignore individual account listener errors
+        }
+      );
+      perAccountEntryUnsubs.set(accId, unsub);
     }
   }
 
@@ -1583,9 +1668,11 @@ export function subscribeAdminDatabase(
         byKey.set(key, e);
       }
     };
-    for (const d of fallbackEntryDocs) {
-      const parsed = parseInputRaporEntryDoc(d.id, d.data());
-      if (parsed) addEntry(parsed);
+    for (const docs of perAccountEntryDocs.values()) {
+      for (const d of docs) {
+        const parsed = parseInputRaporEntryDoc(d.id, d.data());
+        if (parsed) addEntry(parsed);
+      }
     }
     for (const d of inputRaporEntryDocs) {
       const parsed = parseInputRaporEntryDoc(d.id, d.data());
@@ -1628,13 +1715,28 @@ export function subscribeAdminDatabase(
       .sort((a, b) => a.fullName.localeCompare(b.fullName));
     const inputRaporEntries = mergeRaporEntryDocs();
     const subjectMaps = buildScoresByStudentMap(scoreDocs, subjectRecordDocs);
+    const studentUpdatedMsById = new Map<string, number>();
     const rawStudents = studentDocs
-      .map((d) => parseStudentDoc(d.id, d.data(), subjectMaps))
+      .map((d) => {
+        const data = d.data();
+        studentUpdatedMsById.set(d.id, getDocUpdatedAtMs(data));
+        return parseStudentDoc(d.id, data, subjectMaps);
+      })
       .sort((a, b) => a.name.localeCompare(b.name));
-    const students = hydrateStudentsFromInputRaporEntries(rawStudents, inputRaporEntries);
+    const students = hydrateStudentsFromInputRaporEntries(
+      rawStudents,
+      inputRaporEntries,
+      studentUpdatedMsById
+    );
+    const allClassNames = Array.from(
+      new Set([
+        ...mergedClassNames,
+        ...students.map((s) => s.kelas.trim()).filter(Boolean),
+      ])
+    ).sort((a, b) => a.localeCompare(b));
 
     onData({
-      school: { ...school, classes: mergedClassNames },
+      school: { ...school, classes: allClassNames },
       classes,
       printOptions,
       subjects,
@@ -1708,9 +1810,7 @@ export function subscribeAdminDatabase(
       (snap) => {
         inputRaporDocs = snap.docs as Array<{ id: string; data: () => Record<string, unknown> }>;
         ready.inputRapor = true;
-        if (ready.inputRaporEntries && inputRaporEntryDocs.length === 0 && inputRaporDocs.length > 0) {
-          void tryFallbackFetchEntriesByAccount();
-        }
+        syncPerAccountEntryListeners();
         emitIfReady();
       },
       (err) => {
@@ -1726,15 +1826,12 @@ export function subscribeAdminDatabase(
       (snap) => {
         inputRaporEntryDocs = snap.docs as Array<{ id: string; data: () => Record<string, unknown> }>;
         ready.inputRaporEntries = true;
-        if (inputRaporEntryDocs.length === 0 && inputRaporDocs.length > 0) {
-          void tryFallbackFetchEntriesByAccount();
-        }
         emitIfReady();
       },
       () => {
-        // Fallback to direct per-account subcollection reads when collectionGroup fails
+        // Direct per-account subcollection listeners handle reads when collectionGroup fails
         ready.inputRaporEntries = true;
-        void tryFallbackFetchEntriesByAccount();
+        syncPerAccountEntryListeners();
         emitIfReady();
       }
     ),
@@ -1784,6 +1881,8 @@ export function subscribeAdminDatabase(
 
   return () => {
     disposed = true;
+    for (const u of perAccountEntryUnsubs.values()) u();
+    perAccountEntryUnsubs.clear();
     for (const u of unsubs) u();
   };
 }
@@ -1840,10 +1939,19 @@ export function subscribeInputRaporDatabase(
       .map((d) => parseInputRaporEntryDoc(d.id, d.data()))
       .filter((e): e is InputRaporEntry => Boolean(e))
       .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+    const studentUpdatedMsById = new Map<string, number>();
     const rawStudents = studentDocs
-      .map((d) => parseStudentDoc(d.id, d.data(), subjectMaps))
+      .map((d) => {
+        const data = d.data();
+        studentUpdatedMsById.set(d.id, getDocUpdatedAtMs(data));
+        return parseStudentDoc(d.id, data, subjectMaps);
+      })
       .sort((a, b) => a.name.localeCompare(b.name));
-    const students = hydrateStudentsFromInputRaporEntries(rawStudents, inputRaporEntries);
+    const students = hydrateStudentsFromInputRaporEntries(
+      rawStudents,
+      inputRaporEntries,
+      studentUpdatedMsById
+    );
     onData({
       school: { ...school, classes: mergedClassNames },
       classes,
@@ -1960,6 +2068,87 @@ export function subscribeInputRaporDatabase(
 
   return () => {
     for (const u of unsubs) u();
+  };
+}
+
+export async function pullInputRaporDatabaseOnce(
+  fallback: SasDatabase,
+  accountId?: string
+): Promise<SasDatabase> {
+  const hasAccountScope = Boolean(accountId && isValidSafeDocId(accountId));
+  const [
+    schoolSnap,
+    classesSnap,
+    subjectsSnap,
+    studentsSnap,
+    scoresSnap,
+    recordsSnap,
+    entriesSnap,
+  ] = await Promise.all([
+    getDoc(doc(db, 'settings', 'school')),
+    getDocs(query(collection(db, 'classes'), limit(200))).catch(() => null),
+    getDocs(collection(db, 'subjects')),
+    getDocs(collection(db, 'students')),
+    getDocs(collection(db, 'subjectScores')),
+    getDocs(query(collectionGroup(db, 'subjectRecords'), limit(2000))).catch(() => null),
+    hasAccountScope && accountId
+      ? getDocs(query(collection(db, 'inputRaporAccounts', accountId, 'raporEntries'), limit(500))).catch(
+          () => null
+        )
+      : Promise.resolve(null),
+  ]);
+
+  const schoolData = schoolSnap.exists() ? (schoolSnap.data() as Record<string, unknown>) : undefined;
+  const { school, printOptions } = parseSchoolDoc(schoolData, fallback);
+  const classes = (classesSnap?.docs ?? [])
+    .map((d) => parseClassDoc(d.id, d.data() as Record<string, unknown>))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const mergedClassNames = Array.from(
+    new Set([...(school.classes ?? [school.kelas]), ...classes.map((c) => c.name)].filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b));
+  const subjects = subjectsSnap.docs
+    .map((d) => parseSubjectDoc(d.id, d.data() as Record<string, unknown>))
+    .sort((a, b) => a.order - b.order);
+  const scoreDocs = scoresSnap.docs.map((d) => ({
+    id: d.id,
+    data: () => d.data() as Record<string, unknown>,
+  }));
+  const recordDocs = (recordsSnap?.docs ?? []).map((d) => ({
+    id: d.id,
+    data: () => d.data() as Record<string, unknown>,
+  }));
+  const subjectMaps = buildScoresByStudentMap(scoreDocs, recordDocs);
+  const inputRaporEntries = (entriesSnap?.docs ?? [])
+    .map((d) => {
+      const raw = d.data() as Record<string, unknown>;
+      return parseInputRaporEntryDoc(d.id, {
+        ...raw,
+        accountId: clampStr(raw.accountId, 128, accountId || ''),
+        studentId: clampStr(raw.studentId, 128, d.id),
+      });
+    })
+    .filter((e): e is InputRaporEntry => Boolean(e))
+    .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+  const studentUpdatedMsById = new Map<string, number>();
+  const rawStudents = studentsSnap.docs
+    .map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      studentUpdatedMsById.set(d.id, getDocUpdatedAtMs(data));
+      return parseStudentDoc(d.id, data, subjectMaps);
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const students = hydrateStudentsFromInputRaporEntries(
+    rawStudents,
+    inputRaporEntries,
+    studentUpdatedMsById
+  );
+  return {
+    school: { ...school, classes: mergedClassNames },
+    classes,
+    printOptions,
+    subjects,
+    students,
+    inputRaporEntries,
   };
 }
 
@@ -4545,19 +4734,22 @@ export interface OneToManySyncSummary {
   studentsSynced: number;
   scoresSynced: number;
   entriesSynced: number;
+  personalPulled: number;
   studentSubjectLinksSynced: number;
   classSubjectLinksSynced: number;
   accountStudentLinksSynced: number;
   waliSubjectLinksSynced: number;
+  mergedDb?: SasDatabase;
 }
 
 /**
  * Idempotent reconciliation & backfill ensuring ALL application databases are stored
  * as a connected one-to-many AND many-to-many hierarchy across Firestore without losing
  * any existing Cloud or Server personal-account inputs.
- * Also promotes any unsaved/orphan child or server records into master (data induk)
- * collections (/settings/school.classes, /subjects, /classes, /students).
- * Skips documents that are already linked and up-to-date to minimize Firestore writes.
+ * Pulls ALL newly synced personal-account raporEntries (direct + collectionGroup + server),
+ * promotes orphan records into master collections (/settings/school.classes, /subjects,
+ * /classes, /students), and updates stale master student/score docs when a personal
+ * entry is newer.
  */
 export async function syncAndBackfillOneToManyFirestore(
   currentDb: SasDatabase,
@@ -4572,13 +4764,15 @@ export async function syncAndBackfillOneToManyFirestore(
     studentsSynced: 0,
     scoresSynced: 0,
     entriesSynced: 0,
+    personalPulled: 0,
     studentSubjectLinksSynced: 0,
     classSubjectLinksSynced: 0,
     accountStudentLinksSynced: 0,
     waliSubjectLinksSynced: 0,
   };
 
-  // 1) Read lightweight existing snapshot from Cloud so we only write missing/unlinked docs
+  // 1) Read fresh snapshot from Cloud (including collectionGroup raporEntries) so we pull
+  //    every newly synced personal-account entry and only write missing/outdated docs.
   const [
     schoolSnap,
     subjectsSnap,
@@ -4588,6 +4782,7 @@ export async function syncAndBackfillOneToManyFirestore(
     studentsSnap,
     legacyScoresSnap,
     nestedRecordsSnap,
+    groupEntriesSnap,
     stuSubLinksSnap,
     clsSubLinksSnap,
     accStuLinksSnap,
@@ -4601,6 +4796,7 @@ export async function syncAndBackfillOneToManyFirestore(
     getDocs(query(collection(db, 'students'), limit(1500))).catch(() => null),
     getDocs(query(collection(db, 'subjectScores'), limit(3000))).catch(() => null),
     getDocs(query(collectionGroup(db, 'subjectRecords'), limit(3000))).catch(() => null),
+    getDocs(query(collectionGroup(db, 'raporEntries'), limit(1000))).catch(() => null),
     getDocs(query(collection(db, 'studentSubjectLinks'), limit(4000))).catch(() => null),
     getDocs(query(collection(db, 'classSubjectLinks'), limit(2000))).catch(() => null),
     getDocs(query(collection(db, 'accountStudentLinks'), limit(3000))).catch(() => null),
@@ -4620,7 +4816,12 @@ export async function syncAndBackfillOneToManyFirestore(
   for (const d of inputAccSnap?.docs ?? []) existingInputAccDocs.set(d.id, d.data());
 
   const existingStudentDocs = new Map<string, Record<string, unknown>>();
-  for (const d of studentsSnap?.docs ?? []) existingStudentDocs.set(d.id, d.data());
+  const studentUpdatedMsById = new Map<string, number>();
+  for (const d of studentsSnap?.docs ?? []) {
+    const data = d.data();
+    existingStudentDocs.set(d.id, data);
+    studentUpdatedMsById.set(d.id, getDocUpdatedAtMs(data));
+  }
 
   const existingLegacyScoreKeys = new Set<string>();
   const legacyScoreDataByKey = new Map<string, Record<string, unknown>>();
@@ -4676,15 +4877,27 @@ export async function syncAndBackfillOneToManyFirestore(
   const waliEmailsByClass = collectWaliEmailsByClass(mergedWaliAccounts);
   const waliByClass = collectWaliByClassMap(mergedWaliAccounts);
 
-  // Build resolved subjects map
+  // Build resolved subjects map including freshly fetched Cloud subject docs
+  const freshCloudSubjects = Array.from(existingSubjectDocs.entries()).map(([id, data]) =>
+    parseSubjectDoc(id, data)
+  );
   const subjectById = buildResolvedSubjectMap([
     ...(serverSnapshot?.subjects ?? []),
     ...currentDb.subjects,
+    ...freshCloudSubjects,
   ]);
   const resolvedSubjectsList = Array.from(subjectById.values());
 
-  // Collect existing raporEntries per accountId directly (reliable even if collectionGroup failed)
+  // Collect existing raporEntries from collectionGroup AND per-account subcollections
   const existingEntryByKey = new Map<string, Record<string, unknown>>();
+  for (const d of groupEntriesSnap?.docs ?? []) {
+    const data = d.data();
+    const accId = clampStr(data.accountId, 128, '');
+    const stuId = clampStr(data.studentId, 128, d.id);
+    if (accId && stuId) {
+      existingEntryByKey.set(`${accId}__${stuId}`, { ...data, accountId: accId, studentId: stuId });
+    }
+  }
   await Promise.all(
     mergedInputAccounts.map(async (acc) => {
       if (!isValidSafeDocId(acc.id)) return;
@@ -4695,7 +4908,11 @@ export async function syncAndBackfillOneToManyFirestore(
         for (const d of snap.docs) {
           const data = d.data();
           const stuId = clampStr(data.studentId, 128, d.id);
-          existingEntryByKey.set(`${acc.id}__${stuId}`, data);
+          const key = `${acc.id}__${stuId}`;
+          const prev = existingEntryByKey.get(key);
+          if (!prev || getDocUpdatedAtMs(data) >= getDocUpdatedAtMs(prev)) {
+            existingEntryByKey.set(key, { ...data, accountId: acc.id, studentId: stuId });
+          }
         }
       } catch {
         // Ignore if account does not exist yet
@@ -4703,12 +4920,34 @@ export async function syncAndBackfillOneToManyFirestore(
     })
   );
 
-  // Merge Students: Cloud state is authoritative; fill missing students or missing fields from Server & raporEntries
+  // Merge Students from Current + Fresh Cloud + Server (never drop freshly synced students!)
+  const freshScoreMaps = buildScoresByStudentMap(
+    Array.from(legacyScoreDataByKey.values()).map((d) => ({ data: () => d })),
+    Array.from(nestedScoreDataByKey.values()).map((d) => ({ data: () => d }))
+  );
   const mergedStudentsMap = new Map<string, Student>();
   for (const st of currentDb.students) {
-    mergedStudentsMap.set(toFirestoreDocId(st.id, 'stu'), {
-      ...st,
-      id: toFirestoreDocId(st.id, 'stu'),
+    const sid = toFirestoreDocId(st.id, 'stu');
+    mergedStudentsMap.set(sid, { ...st, id: sid });
+  }
+  for (const [sid, data] of existingStudentDocs.entries()) {
+    const parsedCloudStu = parseStudentDoc(sid, data, freshScoreMaps);
+    const prev = mergedStudentsMap.get(sid);
+    if (!prev) {
+      mergedStudentsMap.set(sid, parsedCloudStu);
+      continue;
+    }
+    const nextFinal = { ...(prev.finalScores ?? {}), ...(parsedCloudStu.finalScores ?? {}) };
+    const nextNotes = { ...(prev.competencyNotes ?? {}), ...(parsedCloudStu.competencyNotes ?? {}) };
+    const nextScores = { ...(prev.scores ?? {}), ...(parsedCloudStu.scores ?? {}) };
+    mergedStudentsMap.set(sid, {
+      ...prev,
+      ...parsedCloudStu,
+      scores: nextScores,
+      ...(Object.keys(nextFinal).length > 0 ? { finalScores: nextFinal } : {}),
+      ...(Object.keys(nextNotes).length > 0 ? { competencyNotes: nextNotes } : {}),
+      lastInputByAccountId: parsedCloudStu.lastInputByAccountId || prev.lastInputByAccountId,
+      lastInputByUsername: parsedCloudStu.lastInputByUsername || prev.lastInputByUsername,
     });
   }
   for (const srvSt of serverSnapshot?.students ?? []) {
@@ -4716,12 +4955,18 @@ export async function syncAndBackfillOneToManyFirestore(
     const existing = mergedStudentsMap.get(sid);
     if (!existing) {
       mergedStudentsMap.set(sid, { ...srvSt, id: sid });
+      summary.personalPulled += 1;
       continue;
     }
     // Non-destructive fill: merge any missing subject scores/notes/report metadata from server
     const nextFinal = { ...(srvSt.finalScores ?? {}), ...(existing.finalScores ?? {}) };
     const nextNotes = { ...(srvSt.competencyNotes ?? {}), ...(existing.competencyNotes ?? {}) };
     const nextScores = { ...(srvSt.scores ?? {}), ...(existing.scores ?? {}) };
+    const hasNewPersonalData =
+      Object.keys(srvSt.finalScores ?? {}).some((k) => existing.finalScores?.[k] === undefined) ||
+      Object.keys(srvSt.competencyNotes ?? {}).some((k) => !existing.competencyNotes?.[k]) ||
+      Boolean(srvSt.lastInputByAccountId && !existing.lastInputByAccountId);
+    if (hasNewPersonalData) summary.personalPulled += 1;
     mergedStudentsMap.set(sid, {
       ...srvSt,
       ...existing,
@@ -4733,18 +4978,28 @@ export async function syncAndBackfillOneToManyFirestore(
     });
   }
 
-  // Merge raporEntries from currentDb + serverSnapshot + direct Cloud raporEntries
-  // so orphan personal entries are promoted directly into master /students (data induk).
-  const directCloudEntries: InputRaporEntry[] = [];
+  // Merge raporEntries from currentDb + serverSnapshot + direct/collectionGroup Cloud raporEntries
+  // keeping newest updatedAt per (accountId, studentId).
+  const candidateByKey = new Map<string, InputRaporEntry>();
+  const registerEntry = (entry: InputRaporEntry) => {
+    const accId = toFirestoreDocId(entry.accountId, 'irap');
+    const stuId = toFirestoreDocId(entry.studentId, 'stu');
+    const key = `${accId}__${stuId}`;
+    const normalized: InputRaporEntry = { ...entry, accountId: accId, studentId: stuId };
+    const existing = candidateByKey.get(key);
+    if (!existing || (normalized.updatedAt ?? '') >= (existing.updatedAt ?? '')) {
+      candidateByKey.set(key, normalized);
+    }
+  };
+  for (const e of currentDb.inputRaporEntries ?? []) registerEntry(e);
+  for (const e of serverSnapshot?.inputRaporEntries ?? []) registerEntry(e);
   for (const [key, data] of existingEntryByKey.entries()) {
     const parsed = parseInputRaporEntryDoc(key, data);
-    if (parsed) directCloudEntries.push(parsed);
+    if (parsed) registerEntry(parsed);
   }
-  const allCandidateEntries: InputRaporEntry[] = [
-    ...(currentDb.inputRaporEntries ?? []),
-    ...(serverSnapshot?.inputRaporEntries ?? []),
-    ...directCloudEntries,
-  ];
+  const allCandidateEntries: InputRaporEntry[] = Array.from(candidateByKey.values()).sort((a, b) =>
+    (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
+  );
 
   // Ensure any subject scores in legacy/nested score mirrors also enrich parent students
   for (const scoreData of [...legacyScoreDataByKey.values(), ...nestedScoreDataByKey.values()]) {
@@ -4769,10 +5024,54 @@ export async function syncAndBackfillOneToManyFirestore(
     }
   }
 
+  const prevStudentsSnapshotById = new Map<string, string>();
+  for (const [sid, st] of mergedStudentsMap.entries()) {
+    prevStudentsSnapshotById.set(
+      sid,
+      JSON.stringify({
+        name: st.name,
+        nis: st.nis,
+        nisn: st.nisn,
+        kelas: st.kelas,
+        finalScores: st.finalScores ?? {},
+        competencyNotes: st.competencyNotes ?? {},
+        attendance: st.attendance,
+        catatan: st.catatan,
+        kokurikuler: st.kokurikuler ?? '',
+        ekstrakurikuler: st.ekstrakurikuler ?? [],
+        tanggapanOrangTua: st.tanggapanOrangTua ?? '',
+      })
+    );
+  }
+
   const mergedStudentsList = hydrateStudentsFromInputRaporEntries(
     Array.from(mergedStudentsMap.values()),
-    allCandidateEntries
+    allCandidateEntries,
+    studentUpdatedMsById
   );
+
+  // Detect students updated or newly pulled from personal account raporEntries
+  const personalUpdatedStudentIds = new Set<string>();
+  for (const st of mergedStudentsList) {
+    const prevSig = prevStudentsSnapshotById.get(st.id);
+    const nextSig = JSON.stringify({
+      name: st.name,
+      nis: st.nis,
+      nisn: st.nisn,
+      kelas: st.kelas,
+      finalScores: st.finalScores ?? {},
+      competencyNotes: st.competencyNotes ?? {},
+      attendance: st.attendance,
+      catatan: st.catatan,
+      kokurikuler: st.kokurikuler ?? '',
+      ekstrakurikuler: st.ekstrakurikuler ?? [],
+      tanggapanOrangTua: st.tanggapanOrangTua ?? '',
+    });
+    if (prevSig !== nextSig) {
+      personalUpdatedStudentIds.add(st.id);
+      summary.personalPulled += 1;
+    }
+  }
 
   // Compute complete class list across all sources so master settings/school.classes stays complete
   const discoveredClassNames = new Set<string>();
@@ -5026,7 +5325,8 @@ export async function syncAndBackfillOneToManyFirestore(
       (stPayload.waliKelasId && !prevStu.waliKelasId) ||
       (stPayload.lastInputByAccountId && !prevStu.lastInputByAccountId) ||
       hasMissingEnrolled ||
-      hasMissingMeta;
+      hasMissingMeta ||
+      personalUpdatedStudentIds.has(sid);
     if (needsStuWrite) {
       studentOps.push((batch) => batch.set(doc(db, 'students', sid), stPayload));
       summary.studentsSynced += 1;
@@ -5051,20 +5351,34 @@ export async function syncAndBackfillOneToManyFirestore(
         Boolean(docData.competencyNote);
       if (!hasData) continue;
 
+      const prevNested = nestedScoreDataByKey.get(scoreKey);
+      const prevLegacy = legacyScoreDataByKey.get(scoreKey);
+      const scoreChangedFromPersonal =
+        personalUpdatedStudentIds.has(sid) &&
+        ((docData.finalScore !== undefined &&
+          clampFinalScore(prevNested?.finalScore) !== docData.finalScore) ||
+          (docData.competencyNote &&
+            clampStr(prevNested?.competencyNote, 1000, '') !== docData.competencyNote) ||
+          (docData.finalScore !== undefined &&
+            clampFinalScore(prevLegacy?.finalScore) !== docData.finalScore) ||
+          (docData.competencyNote &&
+            clampStr(prevLegacy?.competencyNote, 1000, '') !== docData.competencyNote));
       const missingNested = !existingNestedScoreKeys.has(scoreKey);
       const missingLegacy = !existingLegacyScoreKeys.has(scoreKey);
-      if (missingNested) {
+      if (missingNested || scoreChangedFromPersonal) {
         scoreOps.push((batch) =>
           batch.set(doc(db, 'students', sid, 'subjectRecords', safeSubId), docData)
         );
         existingNestedScoreKeys.add(scoreKey);
+        nestedScoreDataByKey.set(scoreKey, docData as unknown as Record<string, unknown>);
         summary.scoresSynced += 1;
       }
-      if (missingLegacy) {
+      if (missingLegacy || scoreChangedFromPersonal) {
         scoreOps.push((batch) =>
           batch.set(doc(db, 'subjectScores', makeScoreDocId(sid, safeSubId)), docData)
         );
         existingLegacyScoreKeys.add(scoreKey);
+        legacyScoreDataByKey.set(scoreKey, docData as unknown as Record<string, unknown>);
       }
     }
   }
@@ -5343,6 +5657,21 @@ export async function syncAndBackfillOneToManyFirestore(
   await commitInChunks(clsSubLinkOps, 'classSubjectLinks', { chunkSize: 10, concurrency: 4 });
   await commitInChunks(waliSubLinkOps, 'waliSubjectLinks', { chunkSize: 8, concurrency: 3 });
   await commitInChunks(accStuLinkOps, 'accountStudentLinks', { chunkSize: 8, concurrency: 3 });
+
+  const mergedClassesList = Array.from(allClassNames).sort((a, b) => a.localeCompare(b));
+  const mergedDb: SasDatabase = {
+    school: {
+      ...currentDb.school,
+      classes: mergedClassesList,
+    },
+    printOptions: currentDb.printOptions,
+    subjects: resolvedSubjectsList.sort((a, b) => a.order - b.order),
+    students: mergedStudentsList.sort((a, b) => a.name.localeCompare(b.name)),
+    waliKelasAccounts: mergedWaliAccounts.sort((a, b) => a.className.localeCompare(b.className)),
+    inputRaporAccounts: mergedInputAccounts.sort((a, b) => a.fullName.localeCompare(b.fullName)),
+    inputRaporEntries: allCandidateEntries,
+  };
+  summary.mergedDb = mergedDb;
 
   return summary;
 }

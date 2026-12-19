@@ -216,6 +216,7 @@ export default function App() {
   const flushInFlightRef = useRef(false);
   const flushPendingNowRef = useRef<(() => Promise<void>) | null>(null);
   const lastServerSyncSigRef = useRef('');
+  const lastPulledServerPersonalSigRef = useRef('');
 
   const appName = getAppName(database.school.appName);
 
@@ -319,7 +320,9 @@ export default function App() {
       setWaliProfiles([]);
       setPendingScoresFlushed(false);
       hasFlushedPendingScoresRef.current = false;
+      hasRunOneToManyBackfillRef.current = false;
       lastServerSyncSigRef.current = '';
+      lastPulledServerPersonalSigRef.current = '';
       return;
     }
 
@@ -735,45 +738,49 @@ export default function App() {
 
           for (const item of pendingInputRapor) {
             if (cancelled) return;
-            const matchedAcc = (currentDb.inputRaporAccounts ?? []).find(
-              (acc) =>
-                (item.accountId && acc.id === item.accountId) ||
-                (item.username && acc.username.toLowerCase() === item.username.toLowerCase()) ||
-                (item.student.lastInputByAccountId && acc.id === item.student.lastInputByAccountId)
-            );
-            const operatorAccount = matchedAcc
-              ? {
-                  id: matchedAcc.id,
-                  username: matchedAcc.username,
-                  fullName: matchedAcc.fullName || item.displayName || matchedAcc.username,
-                }
-              : item.accountId && item.username
+            try {
+              const matchedAcc = (currentDb.inputRaporAccounts ?? []).find(
+                (acc) =>
+                  (item.accountId && acc.id === item.accountId) ||
+                  (item.username && acc.username.toLowerCase() === item.username.toLowerCase()) ||
+                  (item.student.lastInputByAccountId && acc.id === item.student.lastInputByAccountId)
+              );
+              const operatorAccount = matchedAcc
                 ? {
-                    id: item.accountId,
-                    username: item.username,
-                    fullName: item.displayName || item.username,
+                    id: matchedAcc.id,
+                    username: matchedAcc.username,
+                    fullName: matchedAcc.fullName || item.displayName || matchedAcc.username,
                   }
-                : undefined;
+                : item.accountId && item.username
+                  ? {
+                      id: item.accountId,
+                      username: item.username,
+                      fullName: item.displayName || item.username,
+                    }
+                  : undefined;
 
-            const normalizedRaporSubjects = resolveRaporAkhirSubjects(currentDb.subjects);
-            const seenSubIds = new Set(currentDb.subjects.map((s) => s.id));
-            const mergedDbForSync: SasDatabase = {
-              ...currentDb,
-              subjects: [
-                ...currentDb.subjects,
-                ...normalizedRaporSubjects.filter((s) => !seenSubIds.has(s.id)),
-              ],
-            };
+              const normalizedRaporSubjects = resolveRaporAkhirSubjects(currentDb.subjects);
+              const seenSubIds = new Set(currentDb.subjects.map((s) => s.id));
+              const mergedDbForSync: SasDatabase = {
+                ...currentDb,
+                subjects: [
+                  ...currentDb.subjects,
+                  ...normalizedRaporSubjects.filter((s) => !seenSubIds.has(s.id)),
+                ],
+              };
 
-            await updateStudentFirestore(
-              item.student,
-              mergedDbForSync,
-              operatorAccount ? { operatorAccount, source: 'sync' } : undefined
-            );
-            processedInputAck.push({
-              studentId: item.student.id,
-              updatedAt: item.updatedAt,
-            });
+              await updateStudentFirestore(
+                item.student,
+                mergedDbForSync,
+                operatorAccount ? { operatorAccount, source: 'sync' } : undefined
+              );
+              processedInputAck.push({
+                studentId: item.student.id,
+                updatedAt: item.updatedAt,
+              });
+            } catch (itemErr) {
+              console.warn(`Gagal menarik siswa akun personal (${item.student.id}):`, itemErr);
+            }
           }
 
           if (processedInputAck.length > 0 && !cancelled) {
@@ -781,19 +788,43 @@ export default function App() {
           }
         }
 
-        // Before allowing Admin's Cloud->Server mirror restore to run, backfill all one-to-many
-        // collections/subcollections and merge any pre-existing server personal entries into Cloud.
-        if (!cancelled && !hasRunOneToManyBackfillRef.current) {
-          hasRunOneToManyBackfillRef.current = true;
-          try {
-            const serverSnapshot = await fetchAdminBootstrap().catch(() => null);
-            if (!cancelled) {
+        // Pull server snapshot once on load, and automatically again whenever a new personal
+        // entry arrives on the Express server, so Admin always pulls every synced record.
+        if (!cancelled) {
+          const serverSnapshot = await fetchAdminBootstrap().catch(() => null);
+          const serverPersonalSig = serverSnapshot
+            ? JSON.stringify(
+                (serverSnapshot.inputRaporEntries ?? []).map((e) => [
+                  e.accountId,
+                  e.studentId,
+                  e.updatedAt ?? '',
+                  e.filledSubjectsCount,
+                ])
+              )
+            : '';
+          const shouldRunReconcile =
+            !hasRunOneToManyBackfillRef.current ||
+            (Boolean(serverSnapshot) &&
+              serverPersonalSig !== lastPulledServerPersonalSigRef.current &&
+              (serverSnapshot?.inputRaporEntries?.length ?? 0) > 0);
+          if (shouldRunReconcile && !cancelled) {
+            hasRunOneToManyBackfillRef.current = true;
+            try {
               const { syncAndBackfillOneToManyFirestore } = await loadFirestoreDb();
-              await syncAndBackfillOneToManyFirestore(databaseRef.current, serverSnapshot ?? undefined);
+              const summary = await syncAndBackfillOneToManyFirestore(
+                databaseRef.current,
+                serverSnapshot ?? undefined
+              );
+              if (!cancelled && summary.mergedDb) {
+                setDatabase(summary.mergedDb);
+              }
+              if (serverSnapshot) {
+                lastPulledServerPersonalSigRef.current = serverPersonalSig;
+              }
+            } catch (err) {
+              hasRunOneToManyBackfillRef.current = false;
+              console.warn('Backfill & tarik data akun personal Firestore gagal:', err);
             }
-          } catch (err) {
-            hasRunOneToManyBackfillRef.current = false;
-            console.warn('Backfill one-to-many Firestore gagal:', err);
           }
         }
 
@@ -1962,10 +1993,25 @@ export default function App() {
         databaseRef.current,
         serverSnapshot ?? undefined
       );
+      const nextDb = summary.mergedDb ?? databaseRef.current;
+      if (summary.mergedDb) {
+        setDatabase(summary.mergedDb);
+      }
+      if (serverSnapshot) {
+        lastPulledServerPersonalSigRef.current = JSON.stringify(
+          (serverSnapshot.inputRaporEntries ?? []).map((e) => [
+            e.accountId,
+            e.studentId,
+            e.updatedAt ?? '',
+            e.filledSubjectsCount,
+          ])
+        );
+      }
       if (hasServerToken) {
-        await restoreDatabaseApi(databaseRef.current).catch(() => null);
+        await restoreDatabaseApi(nextDb).catch(() => null);
       }
       const total =
+        summary.personalPulled +
         summary.subjectsSynced +
         summary.classesSynced +
         summary.waliLinksSynced +
@@ -1978,9 +2024,10 @@ export default function App() {
         summary.accountStudentLinksSynced +
         summary.waliSubjectLinksSynced;
       if (total === 0) {
-        return 'Semua data induk dan relasi one-to-many & many-to-many sudah tersinkron permanen.';
+        return `Semua data akun personal, data induk, dan relasi sudah ditarik & tersinkron permanen (${(nextDb.inputRaporEntries ?? []).length} entri personal, ${nextDb.students.length} siswa).`;
       }
       const parts: string[] = [];
+      if (summary.personalPulled > 0) parts.push(`${summary.personalPulled} ditarik dari akun personal`);
       if (summary.subjectsSynced > 0) parts.push(`${summary.subjectsSynced} mapel`);
       if (summary.classesSynced > 0) parts.push(`${summary.classesSynced} kelas`);
       if (summary.waliLinksSynced > 0) parts.push(`${summary.waliLinksSynced} tautan wali`);
@@ -1996,7 +2043,7 @@ export default function App() {
         parts.push(`${summary.accountStudentLinksSynced} relasi akun-siswa`);
       if (summary.waliSubjectLinksSynced > 0)
         parts.push(`${summary.waliSubjectLinksSynced} relasi wali-mapel`);
-      return `Sinkronisasi permanen selesai (${parts.join(', ')} disimpan ke data induk & relasi).`;
+      return `Sinkronisasi selesai (${parts.join(', ')}) — seluruh data terbaru akun personal sudah ditarik ke aplikasi.`;
     }
 
     const latest = await fetchAdminBootstrap();
@@ -2005,7 +2052,7 @@ export default function App() {
       (acc, st) => acc + new Set([...(st.enrolledSubjectIds ?? []), ...Object.keys(st.scores ?? {}), ...Object.keys(st.finalScores ?? {})]).size,
       0
     );
-    return `Data tersinkron permanen (${latest.students.length} siswa, ${(latest.inputRaporEntries ?? []).length} entri rapor, ${stuSubLinks} relasi siswa-mapel).`;
+    return `Data tersinkron permanen (${latest.students.length} siswa, ${(latest.inputRaporEntries ?? []).length} entri rapor akun personal, ${stuSubLinks} relasi siswa-mapel).`;
   }
 
   async function handleHeaderSyncClick() {
@@ -2026,8 +2073,10 @@ export default function App() {
 
   async function handleOperatorSyncDatabase(): Promise<string> {
     if (isCloudMode) {
-      const current = databaseRef.current;
-      return `Data cloud tersinkron (${current.students.length} siswa, ${current.subjects.length} mapel).`;
+      const { pullInputRaporDatabaseOnce } = await loadFirestoreDb();
+      const freshDb = await pullInputRaporDatabaseOnce(DEFAULT_DATABASE, authUser?.accountId);
+      setDatabase(freshDb);
+      return `Data cloud berhasil ditarik & disinkronkan (${freshDb.students.length} siswa, ${freshDb.subjects.length} mapel, ${(freshDb.inputRaporEntries ?? []).length} entri).`;
     }
     const data = await fetchInputRaporWorkspace();
     setDatabase({

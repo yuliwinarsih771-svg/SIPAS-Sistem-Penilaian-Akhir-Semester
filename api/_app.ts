@@ -2094,6 +2094,51 @@ export function createApiApp(): Express {
     }
   );
 
+  function synthesizeStudentFromInputRaporEntry(
+    entry: InputRaporEntryRecord,
+    defaultKelas: string
+  ): StudentRecord {
+    const finalScores: Record<string, number> = {};
+    const competencyNotes: Record<string, string> = {};
+    for (const sub of entry.subjectEntries ?? []) {
+      if (typeof sub.finalScore === 'number' && Number.isFinite(sub.finalScore)) {
+        finalScores[sub.subjectId] = sub.finalScore;
+      }
+      if (sub.competencyNote) {
+        competencyNotes[sub.subjectId] = sub.competencyNote;
+      }
+    }
+    return {
+      id: entry.studentId,
+      name: (entry.studentName || 'SISWA').toUpperCase(),
+      nis: entry.nis || '-',
+      nisn: entry.nisn || '',
+      kelas: entry.kelas || defaultKelas,
+      ...(entry.semester ? { semester: entry.semester } : {}),
+      ...(entry.tahunPelajaran ? { tahunPelajaran: entry.tahunPelajaran } : {}),
+      enrolledSubjectIds:
+        entry.enrolledSubjectIds && entry.enrolledSubjectIds.length > 0
+          ? entry.enrolledSubjectIds
+          : Object.keys({ ...finalScores, ...competencyNotes }),
+      scores: {},
+      ...(Object.keys(finalScores).length > 0 ? { finalScores } : {}),
+      ...(Object.keys(competencyNotes).length > 0 ? { competencyNotes } : {}),
+      attendance: {
+        sakit: Math.max(0, Number(entry.sakit) || 0),
+        izin: Math.max(0, Number(entry.izin) || 0),
+        tanpaKeterangan: Math.max(0, Number(entry.tanpaKeterangan) || 0),
+      },
+      catatan: entry.catatan || '',
+      ...(entry.kokurikuler ? { kokurikuler: entry.kokurikuler } : {}),
+      ...(entry.ekstrakurikuler && entry.ekstrakurikuler.length > 0
+        ? { ekstrakurikuler: entry.ekstrakurikuler }
+        : {}),
+      ...(entry.tanggapanOrangTua ? { tanggapanOrangTua: entry.tanggapanOrangTua } : {}),
+      lastInputByAccountId: entry.accountId,
+      lastInputByUsername: entry.accountUsername,
+    };
+  }
+
   // --- Admin Endpoints ---
   app.get(
     '/api/admin/bootstrap',
@@ -2102,50 +2147,103 @@ export function createApiApp(): Express {
     (_req: AuthenticatedRequest, res: Response) => {
       const store = readStore();
       let dirty = false;
-      const studentIds = new Set(store.students.map((s) => s.id));
+      const studentById = new Map(store.students.map((s) => [s.id, s]));
+      const latestEntryByStudentId = new Map<string, InputRaporEntryRecord>();
       for (const entry of store.inputRaporEntries ?? []) {
-        if (!entry.studentId || studentIds.has(entry.studentId)) continue;
-        const finalScores: Record<string, number> = {};
-        const competencyNotes: Record<string, string> = {};
+        if (!entry.studentId) continue;
+        const prev = latestEntryByStudentId.get(entry.studentId);
+        if (!prev || (entry.updatedAt ?? '') >= (prev.updatedAt ?? '')) {
+          latestEntryByStudentId.set(entry.studentId, entry);
+        }
+      }
+
+      for (const entry of latestEntryByStudentId.values()) {
+        const existing = studentById.get(entry.studentId);
+        if (!existing) {
+          const created = synthesizeStudentFromInputRaporEntry(entry, store.school.kelas);
+          store.students.push(created);
+          studentById.set(created.id, created);
+          dirty = true;
+          continue;
+        }
+        // Non-destructively pull any missing fields from personal account raporEntry into master student
+        let nextFinal = existing.finalScores ? { ...existing.finalScores } : undefined;
+        let nextNotes = existing.competencyNotes ? { ...existing.competencyNotes } : undefined;
+        let changed = false;
         for (const sub of entry.subjectEntries ?? []) {
-          if (typeof sub.finalScore === 'number' && Number.isFinite(sub.finalScore)) {
-            finalScores[sub.subjectId] = sub.finalScore;
+          if (
+            typeof sub.finalScore === 'number' &&
+            Number.isFinite(sub.finalScore) &&
+            nextFinal?.[sub.subjectId] === undefined
+          ) {
+            if (!nextFinal) nextFinal = {};
+            nextFinal[sub.subjectId] = sub.finalScore;
+            changed = true;
           }
-          if (sub.competencyNote) {
-            competencyNotes[sub.subjectId] = sub.competencyNote;
+          if (sub.competencyNote && !nextNotes?.[sub.subjectId]) {
+            if (!nextNotes) nextNotes = {};
+            nextNotes[sub.subjectId] = sub.competencyNote;
+            changed = true;
           }
         }
-        store.students.push({
-          id: entry.studentId,
-          name: (entry.studentName || 'SISWA').toUpperCase(),
-          nis: entry.nis || '-',
-          nisn: entry.nisn || '',
-          kelas: entry.kelas || store.school.kelas,
-          ...(entry.semester ? { semester: entry.semester } : {}),
-          ...(entry.tahunPelajaran ? { tahunPelajaran: entry.tahunPelajaran } : {}),
-          enrolledSubjectIds:
-            entry.enrolledSubjectIds && entry.enrolledSubjectIds.length > 0
-              ? entry.enrolledSubjectIds
-              : Object.keys({ ...finalScores, ...competencyNotes }),
-          scores: {},
-          ...(Object.keys(finalScores).length > 0 ? { finalScores } : {}),
-          ...(Object.keys(competencyNotes).length > 0 ? { competencyNotes } : {}),
-          attendance: {
+        const stuAttZero =
+          (existing.attendance?.sakit ?? 0) === 0 &&
+          (existing.attendance?.izin ?? 0) === 0 &&
+          (existing.attendance?.tanpaKeterangan ?? 0) === 0;
+        const entryHasAtt = entry.sakit > 0 || entry.izin > 0 || entry.tanpaKeterangan > 0;
+        if (stuAttZero && entryHasAtt) {
+          existing.attendance = {
             sakit: Math.max(0, Number(entry.sakit) || 0),
             izin: Math.max(0, Number(entry.izin) || 0),
             tanpaKeterangan: Math.max(0, Number(entry.tanpaKeterangan) || 0),
-          },
-          catatan: entry.catatan || '',
-          ...(entry.kokurikuler ? { kokurikuler: entry.kokurikuler } : {}),
-          ...(entry.ekstrakurikuler && entry.ekstrakurikuler.length > 0
-            ? { ekstrakurikuler: entry.ekstrakurikuler }
-            : {}),
-          ...(entry.tanggapanOrangTua ? { tanggapanOrangTua: entry.tanggapanOrangTua } : {}),
-          lastInputByAccountId: entry.accountId,
-          lastInputByUsername: entry.accountUsername,
-        });
-        studentIds.add(entry.studentId);
-        dirty = true;
+          };
+          changed = true;
+        }
+        if (!existing.catatan?.trim() && entry.catatan?.trim()) {
+          existing.catatan = entry.catatan;
+          changed = true;
+        }
+        if (!existing.kokurikuler?.trim() && entry.kokurikuler?.trim()) {
+          existing.kokurikuler = entry.kokurikuler;
+          changed = true;
+        }
+        if (
+          (!existing.ekstrakurikuler || existing.ekstrakurikuler.length === 0) &&
+          entry.ekstrakurikuler &&
+          entry.ekstrakurikuler.length > 0
+        ) {
+          existing.ekstrakurikuler = entry.ekstrakurikuler;
+          changed = true;
+        }
+        if (!existing.tanggapanOrangTua?.trim() && entry.tanggapanOrangTua?.trim()) {
+          existing.tanggapanOrangTua = entry.tanggapanOrangTua;
+          changed = true;
+        }
+        if (!existing.semester && entry.semester) {
+          existing.semester = entry.semester;
+          changed = true;
+        }
+        if (!existing.tahunPelajaran && entry.tahunPelajaran) {
+          existing.tahunPelajaran = entry.tahunPelajaran;
+          changed = true;
+        }
+        if (existing.enrolledSubjectIds.length === 0 && entry.enrolledSubjectIds?.length) {
+          existing.enrolledSubjectIds = entry.enrolledSubjectIds;
+          changed = true;
+        }
+        if (!existing.lastInputByAccountId && entry.accountId) {
+          existing.lastInputByAccountId = entry.accountId;
+          changed = true;
+        }
+        if (!existing.lastInputByUsername && entry.accountUsername) {
+          existing.lastInputByUsername = entry.accountUsername;
+          changed = true;
+        }
+        if (changed) {
+          if (nextFinal) existing.finalScores = nextFinal;
+          if (nextNotes) existing.competencyNotes = nextNotes;
+          dirty = true;
+        }
       }
 
       const existingClasses = store.school.classes ?? [];
@@ -3501,11 +3599,11 @@ export function createApiApp(): Express {
         b.updatedAt.localeCompare(a.updatedAt)
       );
 
-      // Keep any server-only personal-account students referenced by retained inputRaporEntries
+      // Keep any server-only or orphan personal-account students referenced by retained inputRaporEntries
       // so Admin mirror restores never drop un-synced personal inputs.
       const restoredStudentIds = new Set(store.students.map((st) => st.id));
       for (const entry of store.inputRaporEntries) {
-        if (restoredStudentIds.has(entry.studentId)) continue;
+        if (!entry.studentId || restoredStudentIds.has(entry.studentId)) continue;
         const prevStu = prevStudentsById.get(entry.studentId);
         if (prevStu) {
           store.students.push({
@@ -3513,8 +3611,10 @@ export function createApiApp(): Express {
             lastInputByAccountId: prevStu.lastInputByAccountId || entry.accountId,
             lastInputByUsername: prevStu.lastInputByUsername || entry.accountUsername,
           });
-          restoredStudentIds.add(prevStu.id);
+        } else {
+          store.students.push(synthesizeStudentFromInputRaporEntry(entry, store.school.kelas));
         }
+        restoredStudentIds.add(entry.studentId);
       }
 
       // Preserve any un-flushed pending personal-account or teacher/wali updates so concurrent
