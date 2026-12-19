@@ -9,6 +9,7 @@ import {
   Pencil,
   Plus,
   Printer,
+  RefreshCw,
   Shield,
   Type,
   UserPlus,
@@ -43,6 +44,7 @@ interface InputRaporPortalViewProps {
   waliKelasAccounts?: WaliKelasAccount[];
   onCreateStudentReport: (studentData: Omit<Student, 'id'>) => Promise<Student>;
   onSaveExistingStudent: (updated: Student) => Promise<void>;
+  onSyncNow?: () => Promise<string>;
   onSignOut: () => void;
 }
 
@@ -65,6 +67,7 @@ export function InputRaporPortalView({
   waliKelasAccounts = [],
   onCreateStudentReport,
   onSaveExistingStudent,
+  onSyncNow,
   onSignOut,
 }: InputRaporPortalViewProps) {
   const [portalTab, setPortalTab] = useState<'rapor' | 'input'>(() =>
@@ -75,6 +78,7 @@ export function InputRaporPortalView({
   const [printScope, setPrintScope] = useState<'single' | 'all'>('single');
   const [startPageNo, setStartPageNo] = useState<number>(1);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [syncingData, setSyncingData] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [printBlockedHint, setPrintBlockedHint] = useState(false);
@@ -312,6 +316,32 @@ export function InputRaporPortalView({
                 </p>
               </div>
             </div>
+
+            {onSyncNow && (
+              <button
+                type="button"
+                disabled={syncingData}
+                onClick={async () => {
+                  setSyncingData(true);
+                  setActionError(null);
+                  setActionNotice(null);
+                  try {
+                    const msg = await onSyncNow();
+                    setActionNotice(msg);
+                  } catch (err) {
+                    setActionError(
+                      err instanceof Error ? err.message : 'Gagal menyinkronkan data.'
+                    );
+                  } finally {
+                    setSyncingData(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingData ? 'animate-spin' : ''}`} />
+                {syncingData ? 'Menyinkronkan...' : 'Sinkronkan'}
+              </button>
+            )}
 
             <button
               type="button"

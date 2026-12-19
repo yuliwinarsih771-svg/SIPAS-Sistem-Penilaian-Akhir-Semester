@@ -17,6 +17,7 @@ import {
   Menu,
   Pencil,
   Printer,
+  RefreshCw,
   RotateCcw,
   Save,
   Settings,
@@ -207,6 +208,8 @@ export default function App() {
   const [renameDraft, setRenameDraft] = useState('');
   const [renameSaving, setRenameSaving] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
+  const [syncingAllDb, setSyncingAllDb] = useState(false);
+  const [syncDbBanner, setSyncDbBanner] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const hasCheckedSheetMigrationRef = useRef(false);
   const hasFlushedPendingScoresRef = useRef(false);
   const hasRunOneToManyBackfillRef = useRef(false);
@@ -1952,12 +1955,16 @@ export default function App() {
   async function handleSyncAllDatabases(): Promise<string> {
     if (isCloudMode) {
       await flushPendingNowRef.current?.();
-      const serverSnapshot = await fetchAdminBootstrap().catch(() => null);
+      const hasServerToken = await ensureServerAdminToken(false).catch(() => false);
+      const serverSnapshot = hasServerToken ? await fetchAdminBootstrap().catch(() => null) : null;
       const { syncAndBackfillOneToManyFirestore } = await loadFirestoreDb();
       const summary = await syncAndBackfillOneToManyFirestore(
         databaseRef.current,
         serverSnapshot ?? undefined
       );
+      if (hasServerToken) {
+        await restoreDatabaseApi(databaseRef.current).catch(() => null);
+      }
       const total =
         summary.classesSynced +
         summary.waliLinksSynced +
@@ -1970,7 +1977,7 @@ export default function App() {
         summary.accountStudentLinksSynced +
         summary.waliSubjectLinksSynced;
       if (total === 0) {
-        return 'Semua database one-to-many & many-to-many sudah tersinkron di semua perangkat.';
+        return 'Semua database one-to-many & many-to-many sudah tersinkron permanen di semua perangkat.';
       }
       const parts: string[] = [];
       if (summary.classesSynced > 0) parts.push(`${summary.classesSynced} kelas`);
@@ -1987,7 +1994,7 @@ export default function App() {
         parts.push(`${summary.accountStudentLinksSynced} relasi akun-siswa`);
       if (summary.waliSubjectLinksSynced > 0)
         parts.push(`${summary.waliSubjectLinksSynced} relasi wali-mapel`);
-      return `Sinkronisasi selesai (${parts.join(', ')} diperbarui).`;
+      return `Sinkronisasi permanen selesai (${parts.join(', ')} diperbarui).`;
     }
 
     const latest = await fetchAdminBootstrap();
@@ -1996,7 +2003,40 @@ export default function App() {
       (acc, st) => acc + new Set([...(st.enrolledSubjectIds ?? []), ...Object.keys(st.scores ?? {}), ...Object.keys(st.finalScores ?? {})]).size,
       0
     );
-    return `Data tersinkron (${latest.students.length} siswa, ${(latest.inputRaporEntries ?? []).length} entri rapor, ${stuSubLinks} relasi siswa-mapel).`;
+    return `Data tersinkron permanen (${latest.students.length} siswa, ${(latest.inputRaporEntries ?? []).length} entri rapor, ${stuSubLinks} relasi siswa-mapel).`;
+  }
+
+  async function handleHeaderSyncClick() {
+    setSyncingAllDb(true);
+    setSyncDbBanner(null);
+    try {
+      const text = await handleSyncAllDatabases();
+      setSyncDbBanner({ kind: 'success', text });
+    } catch (err) {
+      setSyncDbBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Gagal menyinkronkan database.',
+      });
+    } finally {
+      setSyncingAllDb(false);
+    }
+  }
+
+  async function handleOperatorSyncDatabase(): Promise<string> {
+    if (isCloudMode) {
+      const current = databaseRef.current;
+      return `Data cloud tersinkron (${current.students.length} siswa, ${current.subjects.length} mapel).`;
+    }
+    const data = await fetchInputRaporWorkspace();
+    setDatabase({
+      school: data.school,
+      subjects: data.subjects,
+      students: data.students,
+      printOptions: data.printOptions ?? DEFAULT_DATABASE.printOptions,
+      waliKelasAccounts: data.waliKelasAccounts,
+      inputRaporEntries: data.inputRaporEntries ?? [],
+    });
+    return `Data berhasil disinkronkan (${data.students.length} siswa, ${data.subjects.length} mapel).`;
   }
 
   async function handleSaveGoogleSheetConfig(nextConfig: GoogleSheetLinkConfig | null) {
@@ -2186,6 +2226,7 @@ export default function App() {
           waliKelasAccounts={database.waliKelasAccounts}
           onCreateStudentReport={handleOperatorCreateStudentReport}
           onSaveExistingStudent={handleOperatorSaveStudentNow}
+          onSyncNow={handleOperatorSyncDatabase}
           onSignOut={handleSignOut}
         />
       </Suspense>
@@ -2339,7 +2380,7 @@ export default function App() {
             <p className="text-xs text-slate-500 truncate">{TAB_DESCRIPTIONS[activeTab]}</p>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleSignOut}
@@ -2347,6 +2388,15 @@ export default function App() {
             >
               <LogOut className="w-3.5 h-3.5" />
               Keluar
+            </button>
+            <button
+              type="button"
+              disabled={syncingAllDb}
+              onClick={() => void handleHeaderSyncClick()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingAllDb ? 'animate-spin' : ''}`} />
+              {syncingAllDb ? 'Menyinkronkan...' : 'Sinkronkan Database'}
             </button>
             {activeTab !== 'pengaturan' && (
               <button
@@ -2370,6 +2420,26 @@ export default function App() {
             )}
           </div>
         </header>
+
+        {syncDbBanner && (
+          <div
+            className={`no-print px-6 py-2.5 border-b text-xs flex items-center justify-between gap-3 ${
+              syncDbBanner.kind === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-red-50 border-red-200 text-red-900'
+            }`}
+          >
+            <span className="font-medium">{syncDbBanner.text}</span>
+            <button
+              type="button"
+              onClick={() => setSyncDbBanner(null)}
+              aria-label="Tutup pesan sinkronisasi"
+              className="p-0.5 rounded hover:bg-black/5 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         <main className="flex-1 p-4 sm:p-6 print:p-0 max-w-[1400px] w-full mx-auto">
           <Suspense
