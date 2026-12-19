@@ -648,19 +648,35 @@ function buildStudentPayload(
 
 type BatchOp = (batch: ReturnType<typeof writeBatch>) => void;
 
-async function commitInChunks(ops: BatchOp[], pathContext: string): Promise<void> {
-  const CHUNK_SIZE = 400;
-  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
-    const chunk = ops.slice(i, i + CHUNK_SIZE);
-    const batch = writeBatch(db);
-    for (const op of chunk) {
-      op(batch);
-    }
-    try {
-      await batch.commit();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, pathContext);
-    }
+async function commitInChunks(
+  ops: BatchOp[],
+  pathContext: string,
+  options?: { chunkSize?: number; concurrency?: number }
+): Promise<void> {
+  if (ops.length === 0) return;
+  // Firestore caps distinct exists()/get()/existsAfter() calls at 20 per multi-document WriteBatch.
+  // Default chunkSize=8 keeps even dual-parent existsAfter rules safely below that limit (<=16 calls).
+  const chunkSize = Math.max(1, Math.min(400, options?.chunkSize ?? 8));
+  const concurrency = Math.max(1, Math.min(6, options?.concurrency ?? 1));
+  const chunks: BatchOp[][] = [];
+  for (let i = 0; i < ops.length; i += chunkSize) {
+    chunks.push(ops.slice(i, i + chunkSize));
+  }
+  for (let i = 0; i < chunks.length; i += concurrency) {
+    const wave = chunks.slice(i, i + concurrency);
+    await Promise.all(
+      wave.map(async (chunk) => {
+        const batch = writeBatch(db);
+        for (const op of chunk) {
+          op(batch);
+        }
+        try {
+          await batch.commit();
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, pathContext);
+        }
+      })
+    );
   }
 }
 
@@ -4560,6 +4576,7 @@ export async function syncAndBackfillOneToManyFirestore(
 
   // 1) Read lightweight existing snapshot from Cloud so we only write missing/unlinked docs
   const [
+    schoolSnap,
     classesSnap,
     waliSnap,
     inputAccSnap,
@@ -4571,6 +4588,7 @@ export async function syncAndBackfillOneToManyFirestore(
     accStuLinksSnap,
     waliSubLinksSnap,
   ] = await Promise.all([
+    getDoc(doc(db, 'settings', 'school')).catch(() => null),
     getDocs(query(collection(db, 'classes'), limit(200))).catch(() => null),
     getDocs(query(collection(db, 'waliKelasAccounts'), limit(200))).catch(() => null),
     getDocs(query(collection(db, 'inputRaporAccounts'), limit(200))).catch(() => null),
@@ -4716,9 +4734,32 @@ export async function syncAndBackfillOneToManyFirestore(
     allCandidateEntries
   );
 
-  const ops: BatchOp[] = [];
+  // Commit in strict parent-first stages so every existsAfter() parent exists
+  // AND every batch stays safely below Firestore's 20 existsAfter() lookups-per-batch limit.
+  const schoolOps: BatchOp[] = [];
+  const accountOps: BatchOp[] = [];
+  const classOps: BatchOp[] = [];
+  const waliOps: BatchOp[] = [];
+  const waliLinkOps: BatchOp[] = [];
+  const studentOps: BatchOp[] = [];
+  const scoreOps: BatchOp[] = [];
+  const entryOps: BatchOp[] = [];
+  const stuSubLinkOps: BatchOp[] = [];
+  const clsSubLinkOps: BatchOp[] = [];
+  const waliSubLinkOps: BatchOp[] = [];
+  const accStuLinkOps: BatchOp[] = [];
 
-  // A) Backfill any missing InputRaporAccounts from server
+  // Stage 0: Ensure /settings/school exists before writing /classes
+  if (!schoolSnap?.exists()) {
+    schoolOps.push((batch) =>
+      batch.set(
+        doc(db, 'settings', 'school'),
+        buildSchoolPayload(currentDb.school, currentDb.printOptions)
+      )
+    );
+  }
+
+  // Stage 1: Backfill any missing InputRaporAccounts from server
   for (const acc of mergedInputAccounts) {
     const accId = toFirestoreDocId(acc.id, 'irap');
     const uname = clampStr(acc.username, 40, accId).toLowerCase();
@@ -4729,7 +4770,7 @@ export async function syncAndBackfillOneToManyFirestore(
       const fullName = clampStr(acc.fullName, 100, uname);
       const note = clampStr(acc.note, 160, '');
       const active = acc.active !== false;
-      ops.push((batch) =>
+      accountOps.push((batch) =>
         batch.set(doc(db, 'inputRaporAccounts', accId), {
           schoolId: 'school',
           username: uname,
@@ -4742,7 +4783,7 @@ export async function syncAndBackfillOneToManyFirestore(
         })
       );
       if (active && nextEmail && EMAIL_ID_REGEX.test(nextEmail)) {
-        ops.push((batch) =>
+        accountOps.push((batch) =>
           batch.set(doc(db, 'inputRaporAccess', nextEmail), {
             email: nextEmail,
             accountId: accId,
@@ -4756,7 +4797,7 @@ export async function syncAndBackfillOneToManyFirestore(
     }
   }
 
-  // B) Collect all classes & student counts, backfill /classes/{classId}
+  // Stage 2: Collect all classes & student counts, backfill /classes/{classId}
   const studentCountsByClass = new Map<string, number>();
   const allClassNames = new Set<string>();
   for (const cls of [
@@ -4791,21 +4832,21 @@ export async function syncAndBackfillOneToManyFirestore(
       cleanEmail(prevCls.waliEmail) !== cleanEmail(matchedWali?.waliEmail) ||
       clampStr(prevCls.waliKelasId, 128, '') !== clampStr(matchedWali?.id, 128, '');
     if (needsWrite) {
-      ops.push((batch) =>
+      classOps.push((batch) =>
         batch.set(doc(db, 'classes', classId), buildSchoolClassPayload(className, count, matchedWali))
       );
       summary.classesSynced += 1;
     }
   }
 
-  // C) Backfill /waliKelasAccounts relational fields + /waliKelasAccounts/{waliId}/classLinks/{classId}
+  // Stage 3 & 4: Backfill /waliKelasAccounts + /waliKelasAccounts/{waliId}/classLinks/{classId}
   for (const wali of mergedWaliAccounts) {
     const waliId = toFirestoreDocId(wali.id || makeWaliAccountDocId(wali.className), 'wali');
     const cleanClass = clampStr(wali.className, 30, currentDb.school.kelas || 'X-1');
     const classId = makeClassDocId(cleanClass);
     const prevWali = existingWaliDocs.get(waliId);
     if (!prevWali || !prevWali.classId || !prevWali.schoolId) {
-      ops.push((batch) =>
+      waliOps.push((batch) =>
         batch.set(doc(db, 'waliKelasAccounts', waliId), {
           schoolId: 'school',
           classId,
@@ -4827,7 +4868,7 @@ export async function syncAndBackfillOneToManyFirestore(
       hasClassLink = false;
     }
     if (!hasClassLink) {
-      ops.push((batch) =>
+      waliLinkOps.push((batch) =>
         batch.set(
           doc(db, 'waliKelasAccounts', waliId, 'classLinks', classId),
           buildWaliClassLinkPayload({ ...wali, className: cleanClass }, waliId, classId)
@@ -4837,7 +4878,7 @@ export async function syncAndBackfillOneToManyFirestore(
     }
   }
 
-  // D) Backfill /students/{studentId} + /students/{studentId}/subjectRecords/{subjectId} + /subjectScores
+  // Stage 5 & 6: Backfill /students/{studentId} + subjectRecords + legacy subjectScores
   const studentById = new Map<string, Student>();
   for (const st of mergedStudentsList) {
     const sid = toFirestoreDocId(st.id, 'stu');
@@ -4857,7 +4898,7 @@ export async function syncAndBackfillOneToManyFirestore(
       (stPayload.waliKelasId && !prevStu.waliKelasId) ||
       (stPayload.lastInputByAccountId && !prevStu.lastInputByAccountId);
     if (needsStuWrite) {
-      ops.push((batch) => batch.set(doc(db, 'students', sid), stPayload));
+      studentOps.push((batch) => batch.set(doc(db, 'students', sid), stPayload));
       summary.studentsSynced += 1;
     }
 
@@ -4883,14 +4924,14 @@ export async function syncAndBackfillOneToManyFirestore(
       const missingNested = !existingNestedScoreKeys.has(scoreKey);
       const missingLegacy = !existingLegacyScoreKeys.has(scoreKey);
       if (missingNested) {
-        ops.push((batch) =>
+        scoreOps.push((batch) =>
           batch.set(doc(db, 'students', sid, 'subjectRecords', safeSubId), docData)
         );
         existingNestedScoreKeys.add(scoreKey);
         summary.scoresSynced += 1;
       }
       if (missingLegacy) {
-        ops.push((batch) =>
+        scoreOps.push((batch) =>
           batch.set(doc(db, 'subjectScores', makeScoreDocId(sid, safeSubId)), docData)
         );
         existingLegacyScoreKeys.add(scoreKey);
@@ -4898,14 +4939,13 @@ export async function syncAndBackfillOneToManyFirestore(
     }
   }
 
-  // Also ensure any orphan nested subjectRecord or legacy subjectScore is mirrored both ways
   for (const [key, data] of legacyScoreDataByKey.entries()) {
     if (existingNestedScoreKeys.has(key)) continue;
     const sid = clampStr(data.studentId, 128, '');
     const subId = clampStr(data.subjectId, 128, '');
     if (!sid || !subId || !studentById.has(sid)) continue;
     const st = studentById.get(sid)!;
-    ops.push((batch) =>
+    scoreOps.push((batch) =>
       batch.set(doc(db, 'students', sid, 'subjectRecords', subId), {
         studentId: sid,
         subjectId: subId,
@@ -4934,7 +4974,7 @@ export async function syncAndBackfillOneToManyFirestore(
     const subId = clampStr(data.subjectId, 128, '');
     if (!sid || !subId || !studentById.has(sid)) continue;
     const st = studentById.get(sid)!;
-    ops.push((batch) =>
+    scoreOps.push((batch) =>
       batch.set(doc(db, 'subjectScores', makeScoreDocId(sid, subId)), {
         studentId: sid,
         subjectId: subId,
@@ -4956,7 +4996,7 @@ export async function syncAndBackfillOneToManyFirestore(
     );
   }
 
-  // E) Backfill missing /inputRaporAccounts/{accountId}/raporEntries/{studentId}
+  // Stage 7: Backfill missing /inputRaporAccounts/{accountId}/raporEntries/{studentId}
   const inputAccById = new Map(mergedInputAccounts.map((a) => [toFirestoreDocId(a.id, 'irap'), a]));
   for (const entry of allCandidateEntries) {
     const accId = toFirestoreDocId(entry.accountId, 'irap');
@@ -4974,7 +5014,7 @@ export async function syncAndBackfillOneToManyFirestore(
       'sync',
       uid
     );
-    ops.push((batch) =>
+    entryOps.push((batch) =>
       batch.set(doc(db, 'inputRaporAccounts', accId, 'raporEntries', stuId), {
         ...entryFields,
         createdByUid: clampStr(uid, 128, 'system'),
@@ -5000,7 +5040,7 @@ export async function syncAndBackfillOneToManyFirestore(
       'sync',
       uid
     );
-    ops.push((batch) =>
+    entryOps.push((batch) =>
       batch.set(doc(db, 'inputRaporAccounts', accId, 'raporEntries', st.id), {
         ...entryFields,
         createdByUid: clampStr(uid, 128, 'system'),
@@ -5011,7 +5051,7 @@ export async function syncAndBackfillOneToManyFirestore(
     summary.entriesSynced += 1;
   }
 
-  // F) Many-to-Many Junction Sync (Students <-> Subjects, Classes <-> Subjects, Accounts <-> Students, Wali <-> Subjects)
+  // Stage 8–11: Many-to-Many Junction Sync
   const existingStuSubLinks = new Map<string, Record<string, unknown>>();
   for (const d of stuSubLinksSnap?.docs ?? []) existingStuSubLinks.set(d.id, d.data());
 
@@ -5024,7 +5064,6 @@ export async function syncAndBackfillOneToManyFirestore(
   const existingWaliSubLinks = new Map<string, Record<string, unknown>>();
   for (const d of waliSubLinksSnap?.docs ?? []) existingWaliSubLinks.set(d.id, d.data());
 
-  // Track Class <-> Subject enrolled student counts across all students
   const classSubjectStats = new Map<
     string,
     { classId: string; className: string; subj: Subject; studentIds: Set<string> }
@@ -5059,7 +5098,7 @@ export async function syncAndBackfillOneToManyFirestore(
         Boolean(prev.hasScores) !== hasScores ||
         cleanEmail(prev.teacherEmail) !== cleanEmail(subj.teacherEmail);
       if (needsWrite) {
-        ops.push((batch) =>
+        stuSubLinkOps.push((batch) =>
           batch.set(
             doc(db, 'studentSubjectLinks', linkId),
             buildStudentSubjectLinkPayload(st, subj, classId, allowedWaliEmails, enrolled, hasScores)
@@ -5091,7 +5130,7 @@ export async function syncAndBackfillOneToManyFirestore(
       cleanEmail(prev.teacherEmail) !== cleanEmail(stat.subj.teacherEmail) ||
       cleanEmail(prev.waliEmail) !== waliEmail;
     if (needsWrite) {
-      ops.push((batch) =>
+      clsSubLinkOps.push((batch) =>
         batch.set(
           doc(db, 'classSubjectLinks', clsSubId),
           buildClassSubjectLinkPayload(stat.classId, stat.className, stat.subj, waliEmail, count)
@@ -5110,7 +5149,7 @@ export async function syncAndBackfillOneToManyFirestore(
         cleanEmail(prevWs.waliEmail) !== waliEmail ||
         cleanEmail(prevWs.teacherEmail) !== cleanEmail(stat.subj.teacherEmail);
       if (needsWsWrite) {
-        ops.push((batch) =>
+        waliSubLinkOps.push((batch) =>
           batch.set(
             doc(db, 'waliSubjectLinks', waliSubId),
             buildWaliSubjectLinkPayload({ ...matchedWali, id: waliId, className: stat.className }, stat.classId, stat.subj)
@@ -5141,7 +5180,7 @@ export async function syncAndBackfillOneToManyFirestore(
       Number(prev.filledSubjectsCount) !== filledCount ||
       clampFinalScore(prev.averageFinalScore) !== avgScore;
     if (needsWrite) {
-      ops.push((batch) =>
+      accStuLinkOps.push((batch) =>
         batch.set(
           doc(db, 'accountStudentLinks', linkId),
           buildAccountStudentLinkPayload(
@@ -5159,9 +5198,21 @@ export async function syncAndBackfillOneToManyFirestore(
     void key;
   }
 
-  if (ops.length > 0) {
-    await commitInChunks(ops, 'classes');
-  }
+  // Execute stages strictly sequentially (parents before children/junctions),
+  // with bounded parallel chunks of size 8 inside each stage.
+  await commitInChunks(schoolOps, 'settings/school', { chunkSize: 1, concurrency: 1 });
+  await commitInChunks(accountOps, 'inputRaporAccounts', { chunkSize: 10, concurrency: 3 });
+  await commitInChunks(classOps, 'classes', { chunkSize: 10, concurrency: 3 });
+  await commitInChunks(waliOps, 'waliKelasAccounts', { chunkSize: 10, concurrency: 3 });
+  await commitInChunks(studentOps, 'students', { chunkSize: 10, concurrency: 3 });
+  await commitInChunks(waliLinkOps, 'waliKelasAccounts/classLinks', { chunkSize: 8, concurrency: 3 });
+  await commitInChunks(scoreOps, 'students/subjectRecords', { chunkSize: 8, concurrency: 4 });
+  await commitInChunks(entryOps, 'inputRaporAccounts/raporEntries', { chunkSize: 8, concurrency: 3 });
+  await commitInChunks(stuSubLinkOps, 'studentSubjectLinks', { chunkSize: 8, concurrency: 4 });
+  await commitInChunks(clsSubLinkOps, 'classSubjectLinks', { chunkSize: 10, concurrency: 4 });
+  await commitInChunks(waliSubLinkOps, 'waliSubjectLinks', { chunkSize: 8, concurrency: 3 });
+  await commitInChunks(accStuLinkOps, 'accountStudentLinks', { chunkSize: 8, concurrency: 3 });
+
   return summary;
 }
 
