@@ -65,13 +65,11 @@ export function FinalReportEditorView({
   onSaveStudentNow,
   onPrintFinalReport,
 }: FinalReportEditorViewProps) {
-  const classStudents = useMemo(
-    () =>
-      selectedClass === 'ALL'
-        ? students
-        : students.filter((s) => (s.kelas || school.kelas || '').trim() === selectedClass),
-    [students, selectedClass, school.kelas]
-  );
+  const classStudents = useMemo(() => {
+    if (selectedClass === 'ALL') return students;
+    const targetCls = selectedClass.trim().toLowerCase();
+    return students.filter((s) => (s.kelas || school.kelas || '').trim().toLowerCase() === targetCls);
+  }, [students, selectedClass, school.kelas]);
 
   const activeStudent =
     classStudents.find((s) => s.id === selectedStudent?.id) ?? classStudents[0] ?? selectedStudent;
@@ -374,10 +372,13 @@ export function FinalReportEditorView({
               onChange={(e) => {
                 const cls = e.target.value;
                 onSelectClass(cls);
+                const targetCls = cls.trim().toLowerCase();
                 const firstInClass =
                   cls === 'ALL'
                     ? students[0]
-                    : students.find((s) => (s.kelas || school.kelas || '').trim() === cls);
+                    : students.find(
+                        (s) => (s.kelas || school.kelas || '').trim().toLowerCase() === targetCls
+                      );
                 if (firstInClass) onSelectStudent(firstInClass.id);
               }}
               aria-label="Filter Kelas Rapor"
@@ -399,10 +400,16 @@ export function FinalReportEditorView({
             >
               {(classStudents.length > 0 ? classStudents : students).map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} ({s.kelas} · {s.nis})
+                  {s.name} ({s.kelas} · {s.nis}){s.lastInputByUsername ? ' • Personal' : ''}
                 </option>
               ))}
             </select>
+
+            {student.lastInputByUsername && (
+              <span className="text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded px-2 py-1 whitespace-nowrap">
+                Inputan Akun Personal: @{student.lastInputByUsername}
+              </span>
+            )}
 
             <div className="flex items-center gap-3 text-xs text-slate-500 pl-1">
               <span>

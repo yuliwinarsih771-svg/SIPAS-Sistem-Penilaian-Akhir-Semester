@@ -2071,6 +2071,26 @@ export default function App() {
     }
   }
 
+  function handleOpenPersonalEntry(
+    studentId: string,
+    targetTab: 'rapor' | 'cetak',
+    entryKelas?: string
+  ) {
+    const cleanKelas = entryKelas?.trim().toLowerCase() ?? '';
+    const matchedClass = cleanKelas
+      ? availableClasses.find((c) => c.trim().toLowerCase() === cleanKelas)
+      : undefined;
+    setSelectedClass(matchedClass ?? 'ALL');
+    setSelectedStudentId(studentId);
+    if (targetTab === 'cetak') {
+      handleUpdatePrintOptions({
+        ...databaseRef.current.printOptions,
+        reportFormat: 'rapor_akhir',
+      });
+    }
+    setActiveTab(targetTab);
+  }
+
   async function handleOperatorSyncDatabase(): Promise<string> {
     if (isCloudMode) {
       const { pullInputRaporDatabaseOnce } = await loadFirestoreDb();
@@ -2474,13 +2494,42 @@ export default function App() {
 
         {syncDbBanner && (
           <div
-            className={`no-print px-6 py-2.5 border-b text-xs flex items-center justify-between gap-3 ${
+            className={`no-print px-6 py-2.5 border-b text-xs flex flex-wrap items-center justify-between gap-3 ${
               syncDbBanner.kind === 'success'
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                 : 'bg-red-50 border-red-200 text-red-900'
             }`}
           >
-            <span className="font-medium">{syncDbBanner.text}</span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
+              <span className="font-medium">{syncDbBanner.text}</span>
+              {syncDbBanner.kind === 'success' && (database.inputRaporEntries ?? []).length > 0 && (() => {
+                const latestEntry = [...(database.inputRaporEntries ?? [])].sort((a, b) =>
+                  (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
+                )[0];
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleOpenPersonalEntry(latestEntry.studentId, 'rapor', latestEntry.kelas)
+                      }
+                      className="px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-white border border-blue-200 rounded hover:bg-blue-50 whitespace-nowrap"
+                    >
+                      Lihat: {latestEntry.studentName} ({latestEntry.kelas})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleOpenPersonalEntry(latestEntry.studentId, 'cetak', latestEntry.kelas)
+                      }
+                      className="px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-800 rounded hover:bg-blue-900 whitespace-nowrap"
+                    >
+                      Pratinjau &amp; Cetak
+                    </button>
+                  </div>
+                );
+              })()}
+            </div>
             <button
               type="button"
               onClick={() => setSyncDbBanner(null)}
@@ -2520,15 +2569,26 @@ export default function App() {
                 selectedStudentId={selectedStudent?.id ?? ''}
                 selectedClass={selectedClass}
                 availableClasses={availableClasses}
+                inputRaporEntries={database.inputRaporEntries ?? []}
                 onSelectClass={setSelectedClass}
                 onSelectAndEdit={(id) => {
                   setSelectedStudentId(id);
                   setActiveTab('siswa');
                 }}
                 onSelectAndPrint={(id) => {
-                  setSelectedStudentId(id);
-                  setActiveTab('cetak');
+                  const target = database.students.find((s) => s.id === id);
+                  const hasPersonalOrFinal =
+                    Boolean(target?.lastInputByUsername) ||
+                    (database.inputRaporEntries ?? []).some((e) => e.studentId === id);
+                  if (hasPersonalOrFinal) {
+                    handleOpenPersonalEntry(id, 'cetak', target?.kelas);
+                  } else {
+                    setSelectedStudentId(id);
+                    setActiveTab('cetak');
+                  }
                 }}
+                onOpenPersonalEntry={handleOpenPersonalEntry}
+                onOpenInputRaporTab={() => setActiveTab('akun_input_rapor')}
                 onAddStudent={handleAddStudent}
                 onDeleteStudent={handleDeleteStudent}
               />
@@ -2666,14 +2726,12 @@ export default function App() {
                 onSaveAccount={handleSaveInputRaporAccount}
                 onDeleteAccount={handleDeleteInputRaporAccount}
                 onSyncAllDatabases={handleSyncAllDatabases}
-                onOpenPrintPreview={(studentId) => {
-                  setSelectedStudentId(studentId);
-                  handleUpdatePrintOptions({
-                    ...database.printOptions,
-                    reportFormat: 'rapor_akhir',
-                  });
-                  setActiveTab('cetak');
-                }}
+                onOpenFinalReport={(studentId, entryKelas) =>
+                  handleOpenPersonalEntry(studentId, 'rapor', entryKelas)
+                }
+                onOpenPrintPreview={(studentId, entryKelas) =>
+                  handleOpenPersonalEntry(studentId, 'cetak', entryKelas)
+                }
               />
             )}
 
@@ -2687,6 +2745,7 @@ export default function App() {
                 selectedClass={selectedClass}
                 availableClasses={availableClasses}
                 waliKelasAccounts={database.waliKelasAccounts ?? []}
+                inputRaporEntries={database.inputRaporEntries ?? []}
                 onSelectClass={setSelectedClass}
                 onSelectStudent={setSelectedStudentId}
                 onUpdatePrintOptions={handleUpdatePrintOptions}

@@ -8,6 +8,7 @@ import {
   resolveRaporAkhirSubjects,
 } from '../constants/defaultData';
 import {
+  InputRaporEntry,
   PrintOptions,
   ReportFormat,
   SchoolConfig,
@@ -40,6 +41,7 @@ interface PrintPreviewViewProps {
   selectedClass: string;
   availableClasses: string[];
   waliKelasAccounts?: WaliKelasAccount[];
+  inputRaporEntries?: InputRaporEntry[];
   onSelectClass: (className: string) => void;
   onSelectStudent: (studentId: string) => void;
   onUpdatePrintOptions: (updated: PrintOptions) => void;
@@ -62,6 +64,7 @@ export function PrintPreviewView({
   selectedClass,
   availableClasses,
   waliKelasAccounts = [],
+  inputRaporEntries = [],
   onSelectClass,
   onSelectStudent,
   onUpdatePrintOptions,
@@ -74,6 +77,17 @@ export function PrintPreviewView({
   const [printBlockedHint, setPrintBlockedHint] = useState(false);
   const explicitSumatifChoiceRef = useRef<boolean>(false);
 
+  const personalEntryByStudentId = useMemo(() => {
+    const map = new Map<string, InputRaporEntry>();
+    for (const entry of inputRaporEntries) {
+      const prev = map.get(entry.studentId);
+      if (!prev || (entry.updatedAt ?? '') >= (prev.updatedAt ?? '')) {
+        map.set(entry.studentId, entry);
+      }
+    }
+    return map;
+  }, [inputRaporEntries]);
+
   const rawReportFormat: ReportFormat =
     printOptions.reportFormat === 'rapor_akhir' ? 'rapor_akhir' : 'sumatif';
   const currentFontSize = normalizeReportFontSize(printOptions.fontSize);
@@ -85,10 +99,11 @@ export function PrintPreviewView({
     });
   }
 
+  const targetClassKey = selectedClass.trim().toLowerCase();
   const rawClassStudents =
     selectedClass === 'ALL'
       ? students
-      : students.filter((s) => (s.kelas || school.kelas || '').trim() === selectedClass);
+      : students.filter((s) => (s.kelas || school.kelas || '').trim().toLowerCase() === targetClassKey);
 
   const rawSelectedStudent =
     rawClassStudents.find((s) => s.id === selectedStudentId) ?? rawClassStudents[0];
@@ -136,7 +151,9 @@ export function PrintPreviewView({
   const classStudents =
     selectedClass === 'ALL'
       ? effectiveStudents
-      : effectiveStudents.filter((s) => (s.kelas || school.kelas || '').trim() === selectedClass);
+      : effectiveStudents.filter(
+          (s) => (s.kelas || school.kelas || '').trim().toLowerCase() === targetClassKey
+        );
 
   const selectedStudent =
     classStudents.find((s) => s.id === selectedStudentId) ?? classStudents[0];
@@ -317,15 +334,22 @@ export function PrintPreviewView({
                   }}
                   className="px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700 min-w-[230px]"
                 >
-                  {classStudents.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.kelas} · {s.nis})
-                    </option>
-                  ))}
+                  {classStudents.map((s) => {
+                    const hasPersonal =
+                      personalEntryByStudentId.has(s.id) || Boolean(s.lastInputByUsername);
+                    return (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.kelas} · {s.nis}){hasPersonal ? ' • Personal' : ''}
+                      </option>
+                    );
+                  })}
                 </select>
-                {selectedStudent.lastInputByUsername && (
+                {(selectedStudent.lastInputByUsername ||
+                  personalEntryByStudentId.get(selectedStudent.id)?.accountUsername) && (
                   <span className="text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded px-2 py-1">
-                    Inputan Akun Personal: @{selectedStudent.lastInputByUsername}
+                    Inputan Akun Personal: @
+                    {selectedStudent.lastInputByUsername ||
+                      personalEntryByStudentId.get(selectedStudent.id)?.accountUsername}
                   </span>
                 )}
               </div>

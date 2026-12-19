@@ -46,7 +46,8 @@ interface InputRaporAccountsViewProps {
   onSaveAccount: (payload: SaveInputRaporAccountInput) => Promise<InputRaporAccount>;
   onDeleteAccount: (account: InputRaporAccount) => Promise<void>;
   onSyncAllDatabases?: () => Promise<string>;
-  onOpenPrintPreview?: (studentId: string) => void;
+  onOpenPrintPreview?: (studentId: string, entryKelas?: string) => void;
+  onOpenFinalReport?: (studentId: string, entryKelas?: string) => void;
 }
 
 interface LastIssuedCredential {
@@ -83,6 +84,7 @@ export function InputRaporAccountsView({
   onDeleteAccount,
   onSyncAllDatabases,
   onOpenPrintPreview,
+  onOpenFinalReport,
 }: InputRaporAccountsViewProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [fullName, setFullName] = useState('');
@@ -104,12 +106,17 @@ export function InputRaporAccountsView({
   const [expandedEntryId, setExpandedEntryId] = useState<string | null>(null);
   const [filterAccountId, setFilterAccountId] = useState<string>('ALL');
 
+  const effectiveFilterAccountId =
+    filterAccountId === 'ALL' || accounts.some((a) => a.id === filterAccountId)
+      ? filterAccountId
+      : 'ALL';
+
   const filteredEntries = useMemo(
     () =>
-      filterAccountId === 'ALL'
+      effectiveFilterAccountId === 'ALL'
         ? entries
-        : entries.filter((e) => e.accountId === filterAccountId),
-    [entries, filterAccountId]
+        : entries.filter((e) => e.accountId === effectiveFilterAccountId),
+    [entries, effectiveFilterAccountId]
   );
 
   const usedUsernames = useMemo(() => {
@@ -720,7 +727,7 @@ export function InputRaporAccountsView({
             )}
             {accounts.length > 0 && (
               <select
-                value={filterAccountId}
+                value={effectiveFilterAccountId}
                 onChange={(e) => setFilterAccountId(e.target.value)}
                 aria-label="Filter Akun Penginput"
                 className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
@@ -811,10 +818,21 @@ export function InputRaporAccountsView({
                         )}
                       </button>
 
+                      {onOpenFinalReport && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenFinalReport(entry.studentId, entry.kelas)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          Edit Rapor
+                        </button>
+                      )}
+
                       {onOpenPrintPreview && (
                         <button
                           type="button"
-                          onClick={() => onOpenPrintPreview(entry.studentId)}
+                          onClick={() => onOpenPrintPreview(entry.studentId, entry.kelas)}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 whitespace-nowrap"
                         >
                           <Printer className="w-3.5 h-3.5" />

@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react';
-import { Download, Plus, Printer, Search, Trash2, Edit3 } from 'lucide-react';
-import { SchoolConfig, Student, Subject } from '../types/sas';
+import { Database, Download, Edit3, Plus, Printer, Search, Trash2 } from 'lucide-react';
+import { InputRaporEntry, SchoolConfig, Student, Subject } from '../types/sas';
 import {
   calculateStudentOverallWithKkm,
-  calculateSubjectAverage,
   computePerClassRankMap,
   computeRankedClassList,
   formatScore,
+  getEffectiveSubjectScore,
 } from '../utils/calculations';
 
 interface ClassLedgerViewProps {
@@ -16,9 +16,12 @@ interface ClassLedgerViewProps {
   selectedStudentId: string;
   selectedClass: string;
   availableClasses: string[];
+  inputRaporEntries?: InputRaporEntry[];
   onSelectClass: (className: string) => void;
   onSelectAndEdit: (studentId: string) => void;
   onSelectAndPrint: (studentId: string) => void;
+  onOpenPersonalEntry?: (studentId: string, targetTab: 'rapor' | 'cetak', entryKelas?: string) => void;
+  onOpenInputRaporTab?: () => void;
   onAddStudent: (student: Omit<Student, 'id'>) => void;
   onDeleteStudent: (studentId: string) => void;
   allowManageStudents?: boolean;
@@ -34,9 +37,12 @@ export function ClassLedgerView({
   selectedStudentId,
   selectedClass,
   availableClasses,
+  inputRaporEntries = [],
   onSelectClass,
   onSelectAndEdit,
   onSelectAndPrint,
+  onOpenPersonalEntry,
+  onOpenInputRaporTab,
   onAddStudent,
   onDeleteStudent,
   allowManageStudents = true,
@@ -56,9 +62,29 @@ export function ClassLedgerView({
   );
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const personalEntryByStudentId = useMemo(() => {
+    const map = new Map<string, InputRaporEntry>();
+    for (const entry of inputRaporEntries) {
+      const prev = map.get(entry.studentId);
+      if (!prev || (entry.updatedAt ?? '') >= (prev.updatedAt ?? '')) {
+        map.set(entry.studentId, entry);
+      }
+    }
+    return map;
+  }, [inputRaporEntries]);
+
+  const uniquePersonalEntries = useMemo(
+    () =>
+      Array.from(personalEntryByStudentId.values()).sort((a, b) =>
+        (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
+      ),
+    [personalEntryByStudentId]
+  );
+
   const classFilteredStudents = useMemo(() => {
     if (selectedClass === 'ALL') return students;
-    return students.filter((s) => (s.kelas || school.kelas || '').trim() === selectedClass);
+    const targetCls = selectedClass.trim().toLowerCase();
+    return students.filter((s) => (s.kelas || school.kelas || '').trim().toLowerCase() === targetCls);
   }, [students, selectedClass, school.kelas]);
 
   const perClassRankMap = useMemo(
@@ -155,7 +181,7 @@ export function ClassLedgerView({
 
     const rows = studentStats.map(({ student, overall, rank }) => {
       const subjValues = subjects.map((subj) => {
-        const avg = calculateSubjectAverage(student.scores[subj.id]);
+        const avg = getEffectiveSubjectScore(student, subj.id);
         return avg !== null ? avg.toFixed(2) : '';
       });
       return [
@@ -224,6 +250,122 @@ export function ClassLedgerView({
           <p className="mt-1 text-xs text-slate-500">Fase {school.fase} · {school.tahunPelajaran}</p>
         </div>
       </div>
+
+      {/* Pulled Personal Account Entries Panel */}
+      {allowManageStudents && uniquePersonalEntries.length > 0 && (
+        <div className="bg-blue-50/70 border border-blue-200 rounded-lg overflow-hidden">
+          <div className="px-4 py-3 border-b border-blue-200/80 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Database className="w-4 h-4 text-blue-800 shrink-0" />
+              <div className="min-w-0">
+                <h3 className="text-xs sm:text-sm font-semibold text-blue-950">
+                  Data Akun Personal yang Ditarik ({uniquePersonalEntries.length})
+                </h3>
+                <p className="text-[11px] text-blue-900/80">
+                  Langsung tampil di daftar siswa, rekap nilai, rapor nilai jadi, serta menu Pratinjau &amp; Cetak.
+                </p>
+              </div>
+            </div>
+            {onOpenInputRaporTab && (
+              <button
+                type="button"
+                onClick={onOpenInputRaporTab}
+                className="px-2.5 py-1.5 text-xs font-medium text-blue-900 bg-white border border-blue-200 rounded-md hover:bg-blue-100/60 whitespace-nowrap shrink-0"
+              >
+                Kelola Akun Personal
+              </button>
+            )}
+          </div>
+          <div className="divide-y divide-blue-200/70 bg-white">
+            {uniquePersonalEntries.slice(0, 6).map((entry) => {
+              const formattedDate = entry.updatedAt
+                ? new Date(entry.updatedAt).toLocaleString('id-ID', {
+                    dateStyle: 'medium',
+                    timeStyle: 'short',
+                  })
+                : '';
+              return (
+                <div
+                  key={`${entry.accountId}_${entry.studentId}`}
+                  className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-blue-50/30"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-slate-900">
+                        {entry.studentName}
+                      </span>
+                      <span className="px-1.5 py-0.5 text-[11px] font-medium bg-slate-100 text-slate-700 rounded">
+                        Kelas {entry.kelas || school.kelas}
+                      </span>
+                      <span className="px-1.5 py-0.5 text-[11px] font-medium bg-blue-50 text-blue-800 border border-blue-200 rounded">
+                        @{entry.accountUsername}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      NIS {entry.nis || '-'}
+                      {entry.nisn ? ` / NISN ${entry.nisn}` : ''} ·{' '}
+                      <span className="font-semibold text-blue-900">
+                        {entry.filledSubjectsCount} mapel terisi
+                      </span>
+                      {entry.averageFinalScore !== undefined && (
+                        <>
+                          {' '}
+                          · Rata-rata{' '}
+                          <span className="font-mono-num font-semibold text-emerald-700">
+                            {entry.averageFinalScore.toFixed(2)}
+                          </span>
+                        </>
+                      )}
+                      {formattedDate ? ` · ${formattedDate}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onOpenPersonalEntry) {
+                          onOpenPersonalEntry(entry.studentId, 'rapor', entry.kelas);
+                        } else {
+                          onSelectAndEdit(entry.studentId);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      Lihat / Edit Rapor
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onOpenPersonalEntry) {
+                          onOpenPersonalEntry(entry.studentId, 'cetak', entry.kelas);
+                        } else {
+                          onSelectAndPrint(entry.studentId);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-800 rounded hover:bg-blue-900 whitespace-nowrap"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Pratinjau &amp; Cetak
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+            {uniquePersonalEntries.length > 6 && onOpenInputRaporTab && (
+              <div className="px-4 py-2 text-right bg-slate-50/70">
+                <button
+                  type="button"
+                  onClick={onOpenInputRaporTab}
+                  className="text-xs font-medium text-blue-800 hover:underline"
+                >
+                  Lihat semua {uniquePersonalEntries.length} entri akun personal →
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Toolbar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white border border-slate-200 rounded-lg p-4">
@@ -479,13 +621,34 @@ export function ClassLedgerView({
                         {overall.completedCount > 0 ? `#${rank}` : '-'}
                       </td>
                       <td className="py-3 px-4">
-                        <button
-                          type="button"
-                          onClick={() => onSelectAndEdit(student.id)}
-                          className="font-medium text-slate-900 hover:text-blue-800 text-left"
-                        >
-                          {student.name}
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const personalEntry = personalEntryByStudentId.get(student.id);
+                              if (personalEntry && onOpenPersonalEntry) {
+                                onOpenPersonalEntry(student.id, 'rapor', personalEntry.kelas);
+                              } else {
+                                onSelectAndEdit(student.id);
+                              }
+                            }}
+                            className="font-medium text-slate-900 hover:text-blue-800 text-left"
+                          >
+                            {student.name}
+                          </button>
+                          {(personalEntryByStudentId.has(student.id) ||
+                            student.lastInputByUsername) && (
+                            <span
+                              title={`Diinput melalui akun personal @${
+                                personalEntryByStudentId.get(student.id)?.accountUsername ||
+                                student.lastInputByUsername
+                              }`}
+                              className="px-1.5 py-0.5 text-[10px] font-medium bg-blue-50 text-blue-800 border border-blue-200 rounded whitespace-nowrap"
+                            >
+                              Personal
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-600">{student.kelas}</td>
                       <td className="py-3 px-4 font-mono-num text-xs text-slate-600">
@@ -509,11 +672,30 @@ export function ClassLedgerView({
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => onSelectAndEdit(student.id)}
+                            onClick={() => {
+                              const personalEntry = personalEntryByStudentId.get(student.id);
+                              const hasSumatif = Object.values(student.scores ?? {}).some(
+                                (arr) => Array.isArray(arr) && arr.length > 0
+                              );
+                              if ((personalEntry || student.lastInputByUsername) && !hasSumatif && onOpenPersonalEntry) {
+                                onOpenPersonalEntry(
+                                  student.id,
+                                  'rapor',
+                                  personalEntry?.kelas || student.kelas
+                                );
+                              } else {
+                                onSelectAndEdit(student.id);
+                              }
+                            }}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 whitespace-nowrap shrink-0"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
-                            {editButtonLabel}
+                            {(personalEntryByStudentId.has(student.id) || student.lastInputByUsername) &&
+                            !Object.values(student.scores ?? {}).some(
+                              (arr) => Array.isArray(arr) && arr.length > 0
+                            )
+                              ? 'Rapor'
+                              : editButtonLabel}
                           </button>
                           <button
                             type="button"
@@ -582,16 +764,31 @@ export function ClassLedgerView({
                 {filtered.map(({ student, overall }) => (
                   <tr key={student.id} className="hover:bg-slate-50/80">
                     <td className="py-2.5 px-3 sticky left-0 bg-white z-10 border-r border-slate-200 font-medium text-slate-900">
-                      <button
-                        type="button"
-                        onClick={() => onSelectAndEdit(student.id)}
-                        className="hover:text-blue-800 text-left truncate max-w-[190px] block"
-                      >
-                        {student.name}
-                      </button>
+                      <div className="flex items-center gap-1.5 max-w-[200px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const personalEntry = personalEntryByStudentId.get(student.id);
+                            if (personalEntry && onOpenPersonalEntry) {
+                              onOpenPersonalEntry(student.id, 'rapor', personalEntry.kelas);
+                            } else {
+                              onSelectAndEdit(student.id);
+                            }
+                          }}
+                          className="hover:text-blue-800 text-left truncate block"
+                        >
+                          {student.name}
+                        </button>
+                        {(personalEntryByStudentId.has(student.id) ||
+                          student.lastInputByUsername) && (
+                          <span className="px-1 py-0.5 text-[9px] font-medium bg-blue-50 text-blue-800 border border-blue-200 rounded shrink-0">
+                            Personal
+                          </span>
+                        )}
+                      </div>
                     </td>
                     {subjects.map((subj) => {
-                      const avg = calculateSubjectAverage(student.scores[subj.id]);
+                      const avg = getEffectiveSubjectScore(student, subj.id);
                       const belowKkm = avg !== null && Number(avg.toFixed(2)) < school.kkmDefault;
                       return (
                         <td

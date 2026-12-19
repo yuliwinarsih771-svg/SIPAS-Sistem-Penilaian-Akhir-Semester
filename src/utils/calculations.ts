@@ -50,6 +50,16 @@ export function calculateStudentOverallAverage(
   return calculateStudentOverallWithKkm(student, subjects, 75);
 }
 
+export function getEffectiveSubjectScore(student: Student, subjectId: string): number | null {
+  const sumatifAvg = calculateSubjectAverage(student.scores[subjectId]);
+  if (sumatifAvg !== null) return sumatifAvg;
+  const finalVal = student.finalScores?.[subjectId];
+  if (typeof finalVal === 'number' && !Number.isNaN(finalVal) && Number.isFinite(finalVal)) {
+    return Math.max(0, Math.min(100, finalVal));
+  }
+  return null;
+}
+
 export function calculateStudentOverallWithKkm(
   student: Student,
   subjects: Subject[],
@@ -66,7 +76,7 @@ export function calculateStudentOverallWithKkm(
   let belowKkmCount = 0;
 
   for (const subject of subjects) {
-    const avg = calculateSubjectAverage(student.scores[subject.id]);
+    const avg = getEffectiveSubjectScore(student, subject.id);
     if (avg !== null) {
       const roundedAvg = Number(avg.toFixed(2));
       sum += roundedAvg;
@@ -206,7 +216,7 @@ export function calculateClassSubjectAverage(
   let sum = 0;
   let count = 0;
   for (const s of students) {
-    const avg = calculateSubjectAverage(s.scores[subjectId]);
+    const avg = getEffectiveSubjectScore(s, subjectId);
     if (avg !== null) {
       sum += avg;
       count += 1;

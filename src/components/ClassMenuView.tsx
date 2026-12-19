@@ -43,7 +43,10 @@ export function ClassMenuView({
 
   const classRows = useMemo(() => {
     return classList.map((className) => {
-      const list = students.filter((s) => (s.kelas || school.kelas || '').trim() === className);
+      const targetCls = className.trim().toLowerCase();
+      const list = students.filter(
+        (s) => (s.kelas || school.kelas || '').trim().toLowerCase() === targetCls
+      );
       const ranked = computeRankedClassList(list, subjects, school.kkmDefault);
       const scored = ranked.filter((x) => x.overall.average !== null);
 
