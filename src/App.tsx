@@ -1964,9 +1964,13 @@ export default function App() {
         summary.accountsSynced +
         summary.studentsSynced +
         summary.scoresSynced +
-        summary.entriesSynced;
+        summary.entriesSynced +
+        summary.studentSubjectLinksSynced +
+        summary.classSubjectLinksSynced +
+        summary.accountStudentLinksSynced +
+        summary.waliSubjectLinksSynced;
       if (total === 0) {
-        return 'Semua database one-to-many sudah tersinkron dan terhubung di semua perangkat.';
+        return 'Semua database one-to-many & many-to-many sudah tersinkron di semua perangkat.';
       }
       const parts: string[] = [];
       if (summary.classesSynced > 0) parts.push(`${summary.classesSynced} kelas`);
@@ -1975,12 +1979,24 @@ export default function App() {
       if (summary.studentsSynced > 0) parts.push(`${summary.studentsSynced} siswa`);
       if (summary.scoresSynced > 0) parts.push(`${summary.scoresSynced} nilai`);
       if (summary.entriesSynced > 0) parts.push(`${summary.entriesSynced} entri rapor`);
+      if (summary.studentSubjectLinksSynced > 0)
+        parts.push(`${summary.studentSubjectLinksSynced} relasi siswa-mapel`);
+      if (summary.classSubjectLinksSynced > 0)
+        parts.push(`${summary.classSubjectLinksSynced} relasi kelas-mapel`);
+      if (summary.accountStudentLinksSynced > 0)
+        parts.push(`${summary.accountStudentLinksSynced} relasi akun-siswa`);
+      if (summary.waliSubjectLinksSynced > 0)
+        parts.push(`${summary.waliSubjectLinksSynced} relasi wali-mapel`);
       return `Sinkronisasi selesai (${parts.join(', ')} diperbarui).`;
     }
 
     const latest = await fetchAdminBootstrap();
     setDatabase(latest);
-    return `Data terbaru dimuat (${latest.students.length} siswa, ${(latest.inputRaporEntries ?? []).length} entri akun personal).`;
+    const stuSubLinks = latest.students.reduce(
+      (acc, st) => acc + new Set([...(st.enrolledSubjectIds ?? []), ...Object.keys(st.scores ?? {}), ...Object.keys(st.finalScores ?? {})]).size,
+      0
+    );
+    return `Data tersinkron (${latest.students.length} siswa, ${(latest.inputRaporEntries ?? []).length} entri rapor, ${stuSubLinks} relasi siswa-mapel).`;
   }
 
   async function handleSaveGoogleSheetConfig(nextConfig: GoogleSheetLinkConfig | null) {

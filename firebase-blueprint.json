@@ -427,6 +427,119 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "StudentSubjectLink": {
+      "title": "StudentSubjectLink",
+      "description": "Many-to-many junction connecting Students and Subjects (enrollment and score presence).",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "subjectId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "classId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "kelas": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subjectName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "teacherEmail": { "type": "string", "maxLength": 120 },
+        "allowedWaliEmails": { "type": "array" },
+        "enrolled": { "type": "boolean" },
+        "hasScores": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "studentId",
+        "subjectId",
+        "classId",
+        "kelas",
+        "studentName",
+        "subjectName",
+        "teacherEmail",
+        "allowedWaliEmails",
+        "enrolled",
+        "hasScores",
+        "updatedAt"
+      ]
+    },
+    "ClassSubjectLink": {
+      "title": "ClassSubjectLink",
+      "description": "Many-to-many junction connecting SchoolClasses and Subjects with enrolled student count.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "className": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "subjectId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "subjectName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subjectGroup": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "teacherEmail": { "type": "string", "maxLength": 120 },
+        "waliEmail": { "type": "string", "maxLength": 120 },
+        "enrolledStudentCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "classId",
+        "className",
+        "subjectId",
+        "subjectName",
+        "subjectGroup",
+        "teacherEmail",
+        "waliEmail",
+        "enrolledStudentCount",
+        "updatedAt"
+      ]
+    },
+    "AccountStudentLink": {
+      "title": "AccountStudentLink",
+      "description": "Many-to-many junction connecting Personal InputRaporAccounts and Students.",
+      "type": "object",
+      "properties": {
+        "accountId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "accountUsername": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9._-]+$" },
+        "accountName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "studentId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "classId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "kelas": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "filledSubjectsCount": { "type": "number" },
+        "averageFinalScore": { "type": "number" },
+        "source": { "type": "string", "enum": ["manual", "import", "sync"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "accountId",
+        "accountUsername",
+        "accountName",
+        "studentId",
+        "studentName",
+        "classId",
+        "kelas",
+        "filledSubjectsCount",
+        "source",
+        "updatedAt"
+      ]
+    },
+    "WaliSubjectLink": {
+      "title": "WaliSubjectLink",
+      "description": "Many-to-many junction connecting WaliKelasAccounts and Subjects taught in their managed classes.",
+      "type": "object",
+      "properties": {
+        "waliKelasId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "waliEmail": { "type": "string", "maxLength": 120 },
+        "classId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "className": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "subjectId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "subjectName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "teacherEmail": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "waliKelasId",
+        "waliEmail",
+        "classId",
+        "className",
+        "subjectId",
+        "subjectName",
+        "teacherEmail",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -497,6 +610,22 @@
     "/inputRaporAccess/{email}": {
       "schema": { "$ref": "#/entities/InputRaporAccess" },
       "description": "Email access lookup for active personal Input Rapor Jadi Google accounts."
+    },
+    "/studentSubjectLinks/{linkId}": {
+      "schema": { "$ref": "#/entities/StudentSubjectLink" },
+      "description": "Many-to-many junction linking Students and Subjects keyed as {studentId}__{subjectId}."
+    },
+    "/classSubjectLinks/{linkId}": {
+      "schema": { "$ref": "#/entities/ClassSubjectLink" },
+      "description": "Many-to-many junction linking SchoolClasses and Subjects keyed as {classId}__{subjectId}."
+    },
+    "/accountStudentLinks/{linkId}": {
+      "schema": { "$ref": "#/entities/AccountStudentLink" },
+      "description": "Many-to-many junction linking Personal InputRaporAccounts and Students keyed as {accountId}__{studentId}."
+    },
+    "/waliSubjectLinks/{linkId}": {
+      "schema": { "$ref": "#/entities/WaliSubjectLink" },
+      "description": "Many-to-many junction linking WaliKelasAccounts and Subjects keyed as {waliKelasId}__{subjectId}."
     }
   }
 }

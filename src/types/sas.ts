@@ -54,6 +54,61 @@ export interface WaliClassLink {
   updatedAt?: string;
 }
 
+export interface StudentSubjectLink {
+  id: string;
+  studentId: string;
+  subjectId: string;
+  classId: string;
+  kelas: string;
+  studentName: string;
+  subjectName: string;
+  teacherEmail: string;
+  allowedWaliEmails: string[];
+  enrolled: boolean;
+  hasScores: boolean;
+  updatedAt?: string;
+}
+
+export interface ClassSubjectLink {
+  id: string;
+  classId: string;
+  className: string;
+  subjectId: string;
+  subjectName: string;
+  subjectGroup: string;
+  teacherEmail: string;
+  waliEmail: string;
+  enrolledStudentCount: number;
+  updatedAt?: string;
+}
+
+export interface AccountStudentLink {
+  id: string;
+  accountId: string;
+  accountUsername: string;
+  accountName: string;
+  studentId: string;
+  studentName: string;
+  classId: string;
+  kelas: string;
+  filledSubjectsCount: number;
+  averageFinalScore?: number;
+  source: 'manual' | 'import' | 'sync';
+  updatedAt?: string;
+}
+
+export interface WaliSubjectLink {
+  id: string;
+  waliKelasId: string;
+  waliEmail: string;
+  classId: string;
+  className: string;
+  subjectId: string;
+  subjectName: string;
+  teacherEmail: string;
+  updatedAt?: string;
+}
+
 export interface Subject {
   id: string;
   schoolId?: string;

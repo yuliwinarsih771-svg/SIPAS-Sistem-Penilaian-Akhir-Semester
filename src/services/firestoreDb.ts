@@ -118,6 +118,107 @@ function buildWaliClassLinkPayload(wali: WaliKelasAccount, waliId: string, class
   };
 }
 
+export function makeJoinDocId(leftId: string, rightId: string): string {
+  const a = toFirestoreDocId(leftId, 'a').slice(0, 60);
+  const b = toFirestoreDocId(rightId, 'b').slice(0, 60);
+  return `${a}__${b}`;
+}
+
+function buildStudentSubjectLinkPayload(
+  st: Student,
+  subj: Subject,
+  classId: string,
+  allowedWaliEmails: string[],
+  enrolled: boolean,
+  hasScores: boolean
+) {
+  const sid = toFirestoreDocId(st.id, 'stu');
+  const subId = toFirestoreDocId(subj.id, 'sub');
+  const resolvedClassId = isValidSafeDocId(classId)
+    ? classId
+    : makeClassDocId(st.kelas || 'X-1');
+  return {
+    studentId: sid,
+    subjectId: subId,
+    classId: resolvedClassId,
+    kelas: clampStr(st.kelas, 30, 'X-1'),
+    studentName: clampStr(st.name, 120, 'SISWA'),
+    subjectName: clampStr(subj.name, 120, subId),
+    teacherEmail: cleanEmail(subj.teacherEmail),
+    allowedWaliEmails: allowedWaliEmails.slice(0, 10),
+    enrolled: Boolean(enrolled),
+    hasScores: Boolean(hasScores),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildClassSubjectLinkPayload(
+  classId: string,
+  className: string,
+  subj: Subject,
+  waliEmail: string,
+  enrolledStudentCount: number
+) {
+  const subId = toFirestoreDocId(subj.id, 'sub');
+  return {
+    classId: toFirestoreDocId(classId, 'cls'),
+    className: clampStr(className, 30, 'X-1'),
+    subjectId: subId,
+    subjectName: clampStr(subj.name, 120, subId),
+    subjectGroup: clampStr(subj.group, 120, PILIHAN_SUBJECT_GROUP),
+    teacherEmail: cleanEmail(subj.teacherEmail),
+    waliEmail: cleanEmail(waliEmail),
+    enrolledStudentCount: Math.max(0, Math.min(5000, Math.floor(enrolledStudentCount))),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildAccountStudentLinkPayload(
+  account: { id: string; username: string; fullName: string },
+  st: Student,
+  classId: string,
+  filledSubjectsCount: number,
+  source: 'manual' | 'import' | 'sync',
+  averageFinalScore?: number
+) {
+  const uname = clampStr(account.username, 40, 'operator').toLowerCase();
+  const resolvedClassId = isValidSafeDocId(classId)
+    ? classId
+    : makeClassDocId(st.kelas || 'X-1');
+  const clampedAvg = clampFinalScore(averageFinalScore);
+  return {
+    accountId: toFirestoreDocId(account.id, 'irap'),
+    accountUsername: isValidCredentialUsername(uname) ? uname : 'operator',
+    accountName: clampStr(account.fullName, 100, 'Operator'),
+    studentId: toFirestoreDocId(st.id, 'stu'),
+    studentName: clampStr(st.name, 120, 'SISWA'),
+    classId: resolvedClassId,
+    kelas: clampStr(st.kelas, 30, 'X-1'),
+    filledSubjectsCount: Math.max(0, Math.min(40, Math.floor(filledSubjectsCount))),
+    ...(clampedAvg !== undefined ? { averageFinalScore: clampedAvg } : {}),
+    source,
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildWaliSubjectLinkPayload(
+  wali: WaliKelasAccount,
+  classId: string,
+  subj: Subject
+) {
+  const subId = toFirestoreDocId(subj.id, 'sub');
+  return {
+    waliKelasId: toFirestoreDocId(wali.id, 'wali'),
+    waliEmail: cleanEmail(wali.waliEmail),
+    classId: toFirestoreDocId(classId, 'cls'),
+    className: clampStr(wali.className, 30, 'X-1'),
+    subjectId: subId,
+    subjectName: clampStr(subj.name, 120, subId),
+    teacherEmail: cleanEmail(subj.teacherEmail),
+    updatedAt: serverTimestamp(),
+  };
+}
+
 function clampStr(val: unknown, maxLen: number, fallback = ''): string {
   if (typeof val !== 'string') return fallback;
   const t = val.trim();
@@ -2383,6 +2484,22 @@ export async function updateStudentFirestore(
         })
       );
     }
+    if (opMeta || (existingSnap && existingSnap.exists())) {
+      const accStuLinkId = makeJoinDocId(safeAccountId, studentId);
+      ops.push((batch) =>
+        batch.set(
+          doc(db, 'accountStudentLinks', accStuLinkId),
+          buildAccountStudentLinkPayload(
+            effectiveOpMeta,
+            studentWithMeta,
+            classId,
+            entryFields.filledSubjectsCount,
+            options?.source ?? 'manual',
+            entryFields.averageFinalScore
+          )
+        )
+      );
+    }
   }
 
   for (const subId of allSubKeys) {
@@ -2429,6 +2546,46 @@ export async function updateStudentFirestore(
           batch.delete(doc(db, 'students', studentId, 'subjectRecords', safeSubId))
         );
         ops.push((batch) => batch.delete(doc(db, 'subjectScores', scoreId)));
+      }
+    }
+  }
+
+  // Keep M:N studentSubjectLinks synchronized for Admin updates
+  if (!options?.isLimitedOperator) {
+    const enrolledSet = new Set(
+      (studentWithMeta.enrolledSubjectIds ?? []).map((s) => toFirestoreDocId(s, 'sub'))
+    );
+    const linkSubKeys = new Set<string>([
+      ...Array.from(allSubKeys).map((k) => toFirestoreDocId(k, 'sub')),
+      ...enrolledSet,
+    ]);
+    for (const safeSubId of linkSubKeys) {
+      const subj = getSubjectOrFallback(subjectById, safeSubId);
+      const enrolled = enrolledSet.has(safeSubId);
+      const scoreArr = clampScoreArray(student.scores?.[safeSubId] ?? student.scores?.[subj.id]);
+      const finalVal = clampFinalScore(
+        student.finalScores?.[safeSubId] ?? student.finalScores?.[subj.id]
+      );
+      const compNote = clampStr(
+        student.competencyNotes?.[safeSubId] ?? student.competencyNotes?.[subj.id],
+        1000,
+        ''
+      );
+      const hasScores = scoreArr.length > 0 || finalVal !== undefined || Boolean(compNote);
+      if (enrolled || hasScores) {
+        ops.push((batch) =>
+          batch.set(
+            doc(db, 'studentSubjectLinks', makeJoinDocId(studentId, safeSubId)),
+            buildStudentSubjectLinkPayload(
+              studentWithMeta,
+              subj,
+              classId,
+              payload.allowedWaliEmails,
+              enrolled,
+              hasScores
+            )
+          )
+        );
       }
     }
   }
@@ -4371,12 +4528,16 @@ export interface OneToManySyncSummary {
   studentsSynced: number;
   scoresSynced: number;
   entriesSynced: number;
+  studentSubjectLinksSynced: number;
+  classSubjectLinksSynced: number;
+  accountStudentLinksSynced: number;
+  waliSubjectLinksSynced: number;
 }
 
 /**
  * Idempotent reconciliation & backfill ensuring ALL application databases are stored
- * as a connected one-to-many hierarchy across Firestore without losing any existing
- * Cloud or Server personal-account inputs.
+ * as a connected one-to-many AND many-to-many hierarchy across Firestore without losing
+ * any existing Cloud or Server personal-account inputs.
  * Skips documents that are already linked and up-to-date to minimize Firestore writes.
  */
 export async function syncAndBackfillOneToManyFirestore(
@@ -4391,6 +4552,10 @@ export async function syncAndBackfillOneToManyFirestore(
     studentsSynced: 0,
     scoresSynced: 0,
     entriesSynced: 0,
+    studentSubjectLinksSynced: 0,
+    classSubjectLinksSynced: 0,
+    accountStudentLinksSynced: 0,
+    waliSubjectLinksSynced: 0,
   };
 
   // 1) Read lightweight existing snapshot from Cloud so we only write missing/unlinked docs
@@ -4401,6 +4566,10 @@ export async function syncAndBackfillOneToManyFirestore(
     studentsSnap,
     legacyScoresSnap,
     nestedRecordsSnap,
+    stuSubLinksSnap,
+    clsSubLinksSnap,
+    accStuLinksSnap,
+    waliSubLinksSnap,
   ] = await Promise.all([
     getDocs(query(collection(db, 'classes'), limit(200))).catch(() => null),
     getDocs(query(collection(db, 'waliKelasAccounts'), limit(200))).catch(() => null),
@@ -4408,6 +4577,10 @@ export async function syncAndBackfillOneToManyFirestore(
     getDocs(query(collection(db, 'students'), limit(1500))).catch(() => null),
     getDocs(query(collection(db, 'subjectScores'), limit(3000))).catch(() => null),
     getDocs(query(collectionGroup(db, 'subjectRecords'), limit(3000))).catch(() => null),
+    getDocs(query(collection(db, 'studentSubjectLinks'), limit(4000))).catch(() => null),
+    getDocs(query(collection(db, 'classSubjectLinks'), limit(2000))).catch(() => null),
+    getDocs(query(collection(db, 'accountStudentLinks'), limit(3000))).catch(() => null),
+    getDocs(query(collection(db, 'waliSubjectLinks'), limit(2000))).catch(() => null),
   ]);
 
   const existingClassDocs = new Map<string, Record<string, unknown>>();
@@ -4836,6 +5009,154 @@ export async function syncAndBackfillOneToManyFirestore(
     );
     existingEntryByKey.set(key, entryFields as Record<string, unknown>);
     summary.entriesSynced += 1;
+  }
+
+  // F) Many-to-Many Junction Sync (Students <-> Subjects, Classes <-> Subjects, Accounts <-> Students, Wali <-> Subjects)
+  const existingStuSubLinks = new Map<string, Record<string, unknown>>();
+  for (const d of stuSubLinksSnap?.docs ?? []) existingStuSubLinks.set(d.id, d.data());
+
+  const existingClsSubLinks = new Map<string, Record<string, unknown>>();
+  for (const d of clsSubLinksSnap?.docs ?? []) existingClsSubLinks.set(d.id, d.data());
+
+  const existingAccStuLinks = new Map<string, Record<string, unknown>>();
+  for (const d of accStuLinksSnap?.docs ?? []) existingAccStuLinks.set(d.id, d.data());
+
+  const existingWaliSubLinks = new Map<string, Record<string, unknown>>();
+  for (const d of waliSubLinksSnap?.docs ?? []) existingWaliSubLinks.set(d.id, d.data());
+
+  // Track Class <-> Subject enrolled student counts across all students
+  const classSubjectStats = new Map<
+    string,
+    { classId: string; className: string; subj: Subject; studentIds: Set<string> }
+  >();
+
+  for (const st of studentById.values()) {
+    const className = clampStr(st.kelas, 30, currentDb.school.kelas || 'X-1');
+    const classId = makeClassDocId(className);
+    const allowedWaliEmails = waliEmailsByClass.get(className.toLowerCase()) ?? [];
+    const enrolledSet = new Set(
+      (st.enrolledSubjectIds ?? []).map((id) => toFirestoreDocId(id, 'sub'))
+    );
+    const scoredKeys = collectStudentSubjectKeys(st).map((id) => toFirestoreDocId(id, 'sub'));
+    const allSubIds = new Set<string>([...enrolledSet, ...scoredKeys]);
+
+    for (const safeSubId of allSubIds) {
+      if (!isValidSafeDocId(safeSubId)) continue;
+      const subj = getSubjectOrFallback(subjectById, safeSubId);
+      const enrolled = enrolledSet.has(safeSubId);
+      const hasScores =
+        clampScoreArray(st.scores?.[safeSubId] ?? st.scores?.[subj.id]).length > 0 ||
+        clampFinalScore(st.finalScores?.[safeSubId] ?? st.finalScores?.[subj.id]) !== undefined ||
+        Boolean(clampStr(st.competencyNotes?.[safeSubId] ?? st.competencyNotes?.[subj.id], 1000, ''));
+      if (!enrolled && !hasScores) continue;
+
+      const linkId = makeJoinDocId(st.id, safeSubId);
+      const prev = existingStuSubLinks.get(linkId);
+      const needsWrite =
+        !prev ||
+        prev.classId !== classId ||
+        Boolean(prev.enrolled) !== enrolled ||
+        Boolean(prev.hasScores) !== hasScores ||
+        cleanEmail(prev.teacherEmail) !== cleanEmail(subj.teacherEmail);
+      if (needsWrite) {
+        ops.push((batch) =>
+          batch.set(
+            doc(db, 'studentSubjectLinks', linkId),
+            buildStudentSubjectLinkPayload(st, subj, classId, allowedWaliEmails, enrolled, hasScores)
+          )
+        );
+        summary.studentSubjectLinksSynced += 1;
+      }
+
+      const clsSubId = makeJoinDocId(classId, safeSubId);
+      const stat = classSubjectStats.get(clsSubId) ?? {
+        classId,
+        className,
+        subj,
+        studentIds: new Set<string>(),
+      };
+      stat.studentIds.add(st.id);
+      classSubjectStats.set(clsSubId, stat);
+    }
+  }
+
+  for (const [clsSubId, stat] of classSubjectStats.entries()) {
+    const matchedWali = waliByClass.get(stat.className.toLowerCase());
+    const waliEmail = cleanEmail(matchedWali?.waliEmail);
+    const count = stat.studentIds.size;
+    const prev = existingClsSubLinks.get(clsSubId);
+    const needsWrite =
+      !prev ||
+      Number(prev.enrolledStudentCount) !== count ||
+      cleanEmail(prev.teacherEmail) !== cleanEmail(stat.subj.teacherEmail) ||
+      cleanEmail(prev.waliEmail) !== waliEmail;
+    if (needsWrite) {
+      ops.push((batch) =>
+        batch.set(
+          doc(db, 'classSubjectLinks', clsSubId),
+          buildClassSubjectLinkPayload(stat.classId, stat.className, stat.subj, waliEmail, count)
+        )
+      );
+      summary.classSubjectLinksSynced += 1;
+    }
+
+    if (matchedWali?.id) {
+      const waliId = toFirestoreDocId(matchedWali.id, 'wali');
+      const waliSubId = makeJoinDocId(waliId, stat.subj.id);
+      const prevWs = existingWaliSubLinks.get(waliSubId);
+      const needsWsWrite =
+        !prevWs ||
+        prevWs.classId !== stat.classId ||
+        cleanEmail(prevWs.waliEmail) !== waliEmail ||
+        cleanEmail(prevWs.teacherEmail) !== cleanEmail(stat.subj.teacherEmail);
+      if (needsWsWrite) {
+        ops.push((batch) =>
+          batch.set(
+            doc(db, 'waliSubjectLinks', waliSubId),
+            buildWaliSubjectLinkPayload({ ...matchedWali, id: waliId, className: stat.className }, stat.classId, stat.subj)
+          )
+        );
+        summary.waliSubjectLinksSynced += 1;
+      }
+    }
+  }
+
+  for (const [key, data] of existingEntryByKey.entries()) {
+    const accId = toFirestoreDocId(clampStr(data.accountId, 128, ''), 'irap');
+    const stuId = toFirestoreDocId(clampStr(data.studentId, 128, ''), 'stu');
+    if (!inputAccById.has(accId) || !studentById.has(stuId)) continue;
+    const acc = inputAccById.get(accId)!;
+    const st = studentById.get(stuId)!;
+    const classId = makeClassDocId(st.kelas || currentDb.school.kelas || 'X-1');
+    const filledCount = Math.max(0, Math.min(40, Number(data.filledSubjectsCount) || 0));
+    const avgScore = clampFinalScore(data.averageFinalScore);
+    const srcRaw = clampStr(data.source, 20, 'sync');
+    const source: 'manual' | 'import' | 'sync' =
+      srcRaw === 'manual' || srcRaw === 'import' ? srcRaw : 'sync';
+    const linkId = makeJoinDocId(accId, stuId);
+    const prev = existingAccStuLinks.get(linkId);
+    const needsWrite =
+      !prev ||
+      prev.classId !== classId ||
+      Number(prev.filledSubjectsCount) !== filledCount ||
+      clampFinalScore(prev.averageFinalScore) !== avgScore;
+    if (needsWrite) {
+      ops.push((batch) =>
+        batch.set(
+          doc(db, 'accountStudentLinks', linkId),
+          buildAccountStudentLinkPayload(
+            { id: accId, username: acc.username, fullName: acc.fullName || acc.username },
+            st,
+            classId,
+            filledCount,
+            source,
+            avgScore
+          )
+        )
+      );
+      summary.accountStudentLinksSynced += 1;
+    }
+    void key;
   }
 
   if (ops.length > 0) {

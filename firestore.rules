@@ -481,6 +481,95 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidStudentSubjectLink(data) {
+      return data.keys().hasAll([
+          'studentId', 'subjectId', 'classId', 'kelas', 'studentName',
+          'subjectName', 'teacherEmail', 'allowedWaliEmails', 'enrolled',
+          'hasScores', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'studentId', 'subjectId', 'classId', 'kelas', 'studentName',
+          'subjectName', 'teacherEmail', 'allowedWaliEmails', 'enrolled',
+          'hasScores', 'updatedAt'
+        ])
+        && isValidId(data.studentId)
+        && isValidId(data.subjectId)
+        && isValidId(data.classId)
+        && data.kelas is string && data.kelas.size() >= 1 && data.kelas.size() <= 30
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120
+        && data.teacherEmail is string && data.teacherEmail.size() <= 120
+        && data.allowedWaliEmails is list
+        && data.allowedWaliEmails.size() <= 10
+        && (data.allowedWaliEmails.size() == 0 || data.allowedWaliEmails[0] is string)
+        && data.enrolled is bool
+        && data.hasScores is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isValidClassSubjectLink(data) {
+      return data.keys().hasAll([
+          'classId', 'className', 'subjectId', 'subjectName', 'subjectGroup',
+          'teacherEmail', 'waliEmail', 'enrolledStudentCount', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'classId', 'className', 'subjectId', 'subjectName', 'subjectGroup',
+          'teacherEmail', 'waliEmail', 'enrolledStudentCount', 'updatedAt'
+        ])
+        && isValidId(data.classId)
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 30
+        && isValidId(data.subjectId)
+        && data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120
+        && data.subjectGroup is string && data.subjectGroup.size() >= 1 && data.subjectGroup.size() <= 120
+        && data.teacherEmail is string && data.teacherEmail.size() <= 120
+        && data.waliEmail is string && data.waliEmail.size() <= 120
+        && data.enrolledStudentCount is number && data.enrolledStudentCount >= 0 && data.enrolledStudentCount <= 5000
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAccountStudentLink(data) {
+      return data.keys().hasAll([
+          'accountId', 'accountUsername', 'accountName', 'studentId',
+          'studentName', 'classId', 'kelas', 'filledSubjectsCount',
+          'source', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'accountId', 'accountUsername', 'accountName', 'studentId',
+          'studentName', 'classId', 'kelas', 'filledSubjectsCount',
+          'averageFinalScore', 'source', 'updatedAt'
+        ])
+        && isValidId(data.accountId)
+        && isValidCredentialUsername(data.accountUsername)
+        && data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 100
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && isValidId(data.classId)
+        && data.kelas is string && data.kelas.size() >= 1 && data.kelas.size() <= 30
+        && data.filledSubjectsCount is number && data.filledSubjectsCount >= 0 && data.filledSubjectsCount <= 40
+        && (!data.keys().hasAny(['averageFinalScore']) || (data.averageFinalScore is number && data.averageFinalScore >= 0 && data.averageFinalScore <= 100))
+        && data.source is string && data.source in ['manual', 'import', 'sync']
+        && data.updatedAt == request.time;
+    }
+
+    function isValidWaliSubjectLink(data) {
+      return data.keys().hasAll([
+          'waliKelasId', 'waliEmail', 'classId', 'className',
+          'subjectId', 'subjectName', 'teacherEmail', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'waliKelasId', 'waliEmail', 'classId', 'className',
+          'subjectId', 'subjectName', 'teacherEmail', 'updatedAt'
+        ])
+        && isValidId(data.waliKelasId)
+        && data.waliEmail is string && data.waliEmail.size() <= 120
+        && isValidId(data.classId)
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 30
+        && isValidId(data.subjectId)
+        && data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120
+        && data.teacherEmail is string && data.teacherEmail.size() <= 120
+        && data.updatedAt == request.time;
+    }
+
     // --- Collection Rules ---
 
     // Singleton school settings
@@ -814,6 +903,76 @@ service cloud.firestore {
         && isAdmin()
         && isValidGoogleSheetIntegration(incoming());
       allow delete: if isValidId(integrationId) && integrationId == 'googleSheet' && isAdmin();
+    }
+
+    // Many-to-Many Junction: Students <-> Subjects
+    match /studentSubjectLinks/{linkId} {
+      allow get: if isValidId(linkId) && (
+        isAdmin()
+        || isInputRaporOperator()
+        || (isSignedIn() && (existing().teacherEmail == authEmail() || authEmail() in existing().allowedWaliEmails))
+      );
+      allow list: if isAdmin()
+        || isInputRaporOperator()
+        || (isSignedIn() && (resource.data.teacherEmail == authEmail() || authEmail() in resource.data.allowedWaliEmails));
+      allow create, update: if isSignedIn()
+        && isValidId(linkId)
+        && (isAdmin() || isInputRaporOperator())
+        && isValidStudentSubjectLink(incoming())
+        && existsAfter(/databases/$(database)/documents/students/$(incoming().studentId))
+        && existsAfter(/databases/$(database)/documents/classes/$(incoming().classId));
+      allow delete: if isValidId(linkId) && isAdmin();
+    }
+
+    // Many-to-Many Junction: Classes <-> Subjects
+    match /classSubjectLinks/{linkId} {
+      allow get: if isValidId(linkId) && (
+        isAdmin()
+        || isInputRaporOperator()
+        || (isSignedIn() && (existing().teacherEmail == authEmail() || existing().waliEmail == authEmail()))
+      );
+      allow list: if isAdmin()
+        || isInputRaporOperator()
+        || (isSignedIn() && (resource.data.teacherEmail == authEmail() || resource.data.waliEmail == authEmail()));
+      allow create, update: if isSignedIn()
+        && isValidId(linkId)
+        && (isAdmin() || isInputRaporOperator())
+        && isValidClassSubjectLink(incoming())
+        && existsAfter(/databases/$(database)/documents/classes/$(incoming().classId));
+      allow delete: if isValidId(linkId) && isAdmin();
+    }
+
+    // Many-to-Many Junction: Personal InputRaporAccounts <-> Students
+    match /accountStudentLinks/{linkId} {
+      allow get: if isValidId(linkId) && (
+        isAdmin()
+        || isInputRaporAccountActiveOwner(existing().accountId)
+      );
+      allow list: if isAdmin()
+        || isInputRaporAccountActiveOwner(resource.data.accountId);
+      allow create, update: if isSignedIn()
+        && isValidId(linkId)
+        && isValidAccountStudentLink(incoming())
+        && existsAfter(/databases/$(database)/documents/inputRaporAccounts/$(incoming().accountId))
+        && existsAfter(/databases/$(database)/documents/students/$(incoming().studentId))
+        && (isAdmin() || isInputRaporAccountActiveOwner(incoming().accountId));
+      allow delete: if isValidId(linkId) && isAdmin();
+    }
+
+    // Many-to-Many Junction: WaliKelasAccounts <-> Subjects
+    match /waliSubjectLinks/{linkId} {
+      allow get: if isValidId(linkId) && (
+        isAdmin()
+        || (isSignedIn() && (existing().waliEmail == authEmail() || existing().teacherEmail == authEmail()))
+      );
+      allow list: if isAdmin()
+        || (isSignedIn() && (resource.data.waliEmail == authEmail() || resource.data.teacherEmail == authEmail()));
+      allow create, update: if isValidId(linkId)
+        && isAdmin()
+        && isValidWaliSubjectLink(incoming())
+        && existsAfter(/databases/$(database)/documents/waliKelasAccounts/$(incoming().waliKelasId))
+        && existsAfter(/databases/$(database)/documents/classes/$(incoming().classId));
+      allow delete: if isValidId(linkId) && isAdmin();
     }
   }
 }
