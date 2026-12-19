@@ -4538,6 +4538,7 @@ export async function deleteInputRaporAccountFirestore(
 }
 
 export interface OneToManySyncSummary {
+  subjectsSynced: number;
   classesSynced: number;
   waliLinksSynced: number;
   accountsSynced: number;
@@ -4554,6 +4555,8 @@ export interface OneToManySyncSummary {
  * Idempotent reconciliation & backfill ensuring ALL application databases are stored
  * as a connected one-to-many AND many-to-many hierarchy across Firestore without losing
  * any existing Cloud or Server personal-account inputs.
+ * Also promotes any unsaved/orphan child or server records into master (data induk)
+ * collections (/settings/school.classes, /subjects, /classes, /students).
  * Skips documents that are already linked and up-to-date to minimize Firestore writes.
  */
 export async function syncAndBackfillOneToManyFirestore(
@@ -4562,6 +4565,7 @@ export async function syncAndBackfillOneToManyFirestore(
 ): Promise<OneToManySyncSummary> {
   const uid = auth.currentUser?.uid || 'system';
   const summary: OneToManySyncSummary = {
+    subjectsSynced: 0,
     classesSynced: 0,
     waliLinksSynced: 0,
     accountsSynced: 0,
@@ -4577,6 +4581,7 @@ export async function syncAndBackfillOneToManyFirestore(
   // 1) Read lightweight existing snapshot from Cloud so we only write missing/unlinked docs
   const [
     schoolSnap,
+    subjectsSnap,
     classesSnap,
     waliSnap,
     inputAccSnap,
@@ -4589,6 +4594,7 @@ export async function syncAndBackfillOneToManyFirestore(
     waliSubLinksSnap,
   ] = await Promise.all([
     getDoc(doc(db, 'settings', 'school')).catch(() => null),
+    getDocs(query(collection(db, 'subjects'), limit(200))).catch(() => null),
     getDocs(query(collection(db, 'classes'), limit(200))).catch(() => null),
     getDocs(query(collection(db, 'waliKelasAccounts'), limit(200))).catch(() => null),
     getDocs(query(collection(db, 'inputRaporAccounts'), limit(200))).catch(() => null),
@@ -4600,6 +4606,9 @@ export async function syncAndBackfillOneToManyFirestore(
     getDocs(query(collection(db, 'accountStudentLinks'), limit(3000))).catch(() => null),
     getDocs(query(collection(db, 'waliSubjectLinks'), limit(2000))).catch(() => null),
   ]);
+
+  const existingSubjectDocs = new Map<string, Record<string, unknown>>();
+  for (const d of subjectsSnap?.docs ?? []) existingSubjectDocs.set(d.id, d.data());
 
   const existingClassDocs = new Map<string, Record<string, unknown>>();
   for (const d of classesSnap?.docs ?? []) existingClassDocs.set(d.id, d.data());
@@ -4724,19 +4733,88 @@ export async function syncAndBackfillOneToManyFirestore(
     });
   }
 
-  // Merge raporEntries from currentDb + serverSnapshot
+  // Merge raporEntries from currentDb + serverSnapshot + direct Cloud raporEntries
+  // so orphan personal entries are promoted directly into master /students (data induk).
+  const directCloudEntries: InputRaporEntry[] = [];
+  for (const [key, data] of existingEntryByKey.entries()) {
+    const parsed = parseInputRaporEntryDoc(key, data);
+    if (parsed) directCloudEntries.push(parsed);
+  }
   const allCandidateEntries: InputRaporEntry[] = [
     ...(currentDb.inputRaporEntries ?? []),
     ...(serverSnapshot?.inputRaporEntries ?? []),
+    ...directCloudEntries,
   ];
+
+  // Ensure any subject scores in legacy/nested score mirrors also enrich parent students
+  for (const scoreData of [...legacyScoreDataByKey.values(), ...nestedScoreDataByKey.values()]) {
+    const sid = clampStr(scoreData.studentId, 128, '');
+    const subId = toFirestoreDocId(clampStr(scoreData.subjectId, 128, ''), 'sub');
+    const st = sid ? mergedStudentsMap.get(sid) : undefined;
+    if (!st || !subId) continue;
+    const scoreArr = clampScoreArray(scoreData.scores);
+    const finalVal = clampFinalScore(scoreData.finalScore);
+    const compNote = clampStr(scoreData.competencyNote, 1000, '');
+    if (scoreArr.length > 0 && (!st.scores?.[subId] || st.scores[subId].length === 0)) {
+      st.scores = { ...(st.scores ?? {}), [subId]: scoreArr };
+    }
+    if (finalVal !== undefined && st.finalScores?.[subId] === undefined) {
+      st.finalScores = { ...(st.finalScores ?? {}), [subId]: finalVal };
+    }
+    if (compNote && !st.competencyNotes?.[subId]) {
+      st.competencyNotes = { ...(st.competencyNotes ?? {}), [subId]: compNote };
+    }
+    if (!st.enrolledSubjectIds.includes(subId) && (scoreArr.length > 0 || finalVal !== undefined || compNote)) {
+      st.enrolledSubjectIds = [...st.enrolledSubjectIds, subId].slice(0, 40);
+    }
+  }
+
   const mergedStudentsList = hydrateStudentsFromInputRaporEntries(
     Array.from(mergedStudentsMap.values()),
     allCandidateEntries
   );
 
+  // Compute complete class list across all sources so master settings/school.classes stays complete
+  const discoveredClassNames = new Set<string>();
+  const existingSchoolData = schoolSnap?.exists()
+    ? (schoolSnap.data() as Record<string, unknown>)
+    : null;
+  const existingSchoolClasses = Array.isArray(existingSchoolData?.classes)
+    ? existingSchoolData.classes.map((c) => clampStr(c, 30, '')).filter(Boolean)
+    : [];
+  for (const cls of [
+    currentDb.school.kelas,
+    ...(currentDb.school.classes ?? []),
+    ...existingSchoolClasses,
+    ...(serverSnapshot?.school?.classes ?? []),
+  ]) {
+    const c = clampStr(cls, 30, '');
+    if (c) discoveredClassNames.add(c);
+  }
+  for (const w of mergedWaliAccounts) {
+    const c = clampStr(w.className, 30, '');
+    if (c) discoveredClassNames.add(c);
+  }
+  for (const st of mergedStudentsList) {
+    const c = clampStr(st.kelas, 30, currentDb.school.kelas || 'X-1');
+    if (c) discoveredClassNames.add(c);
+  }
+  for (const entry of allCandidateEntries) {
+    const c = clampStr(entry.kelas, 30, '');
+    if (c) discoveredClassNames.add(c);
+  }
+  const mergedSchoolClassesList = Array.from(discoveredClassNames)
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, 60);
+  const existingSchoolClassSet = new Set(existingSchoolClasses.map((c) => c.toLowerCase()));
+  const schoolMissingClasses = mergedSchoolClassesList.some(
+    (c) => !existingSchoolClassSet.has(c.toLowerCase())
+  );
+
   // Commit in strict parent-first stages so every existsAfter() parent exists
   // AND every batch stays safely below Firestore's 20 existsAfter() lookups-per-batch limit.
   const schoolOps: BatchOp[] = [];
+  const subjectOps: BatchOp[] = [];
   const accountOps: BatchOp[] = [];
   const classOps: BatchOp[] = [];
   const waliOps: BatchOp[] = [];
@@ -4749,14 +4827,44 @@ export async function syncAndBackfillOneToManyFirestore(
   const waliSubLinkOps: BatchOp[] = [];
   const accStuLinkOps: BatchOp[] = [];
 
-  // Stage 0: Ensure /settings/school exists before writing /classes
-  if (!schoolSnap?.exists()) {
+  // Stage 0: Ensure /settings/school exists & contains all discovered classes in Data Induk
+  if (!schoolSnap?.exists() || schoolMissingClasses) {
     schoolOps.push((batch) =>
       batch.set(
         doc(db, 'settings', 'school'),
-        buildSchoolPayload(currentDb.school, currentDb.printOptions)
+        buildSchoolPayload(
+          { ...currentDb.school, classes: mergedSchoolClassesList },
+          currentDb.printOptions
+        )
       )
     );
+  }
+
+  // Stage 0b: Backfill any missing /subjects/{subjectId} from server or currentDb into Data Induk
+  const allowedViewerEmails = collectAllViewerEmails(mergedWaliAccounts);
+  for (const [idx, subj] of [
+    ...(serverSnapshot?.subjects ?? []),
+    ...currentDb.subjects,
+  ].entries()) {
+    const subId = toFirestoreDocId(subj.id, 'sub');
+    if (!isValidSafeDocId(subId) || existingSubjectDocs.has(subId)) continue;
+    existingSubjectDocs.set(subId, { id: subId });
+    subjectOps.push((batch) =>
+      batch.set(doc(db, 'subjects', subId), {
+        schoolId: 'school',
+        name: clampStr(subj.name, 120, 'Mata Pelajaran'),
+        group: clampStr(subj.group, 120, 'A. Kelompok Mata Pelajaran Umum'),
+        order: Number.isFinite(subj.order) ? Math.max(0, Math.min(500, subj.order)) : idx + 1,
+        teacherUsername: clampStr(subj.teacherUsername, 40, `guru_${subId}`).toLowerCase(),
+        teacherEmail: cleanEmail(subj.teacherEmail),
+        teacherName: clampStr(subj.teacherName, 100, ''),
+        teacherNip: clampStr(subj.teacherNip, 40, ''),
+        hasPassword: Boolean(subj.hasPassword),
+        allowedViewerEmails,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    summary.subjectsSynced += 1;
   }
 
   // Stage 1: Backfill any missing InputRaporAccounts from server
@@ -4892,11 +5000,33 @@ export async function syncAndBackfillOneToManyFirestore(
       undefined,
       waliByClass
     );
+    const prevEnrolledSet = new Set(
+      Array.isArray(prevStu?.enrolledSubjectIds)
+        ? prevStu.enrolledSubjectIds.map((id) => toFirestoreDocId(String(id), 'sub'))
+        : []
+    );
+    const hasMissingEnrolled = stPayload.enrolledSubjectIds.some((id) => !prevEnrolledSet.has(id));
+    const hasMissingMeta = Boolean(
+      prevStu &&
+        ((stPayload.catatan && !clampStr(prevStu.catatan, 500, '')) ||
+          (stPayload.kokurikuler && !clampStr(prevStu.kokurikuler, 1500, '')) ||
+          (stPayload.tanggapanOrangTua && !clampStr(prevStu.tanggapanOrangTua, 500, '')) ||
+          (stPayload.semester && !clampStr(prevStu.semester, 10, '')) ||
+          (stPayload.tahunPelajaran && !clampStr(prevStu.tahunPelajaran, 20, '')) ||
+          ((stPayload.ekstrakurikuler?.length ?? 0) > 0 &&
+            (!Array.isArray(prevStu.ekstrakurikuler) || prevStu.ekstrakurikuler.length === 0)) ||
+          ((stPayload.sakit > 0 || stPayload.izin > 0 || stPayload.tanpaKeterangan > 0) &&
+            (Number(prevStu.sakit) || 0) === 0 &&
+            (Number(prevStu.izin) || 0) === 0 &&
+            (Number(prevStu.tanpaKeterangan) || 0) === 0))
+    );
     const needsStuWrite =
       !prevStu ||
       !prevStu.classId ||
       (stPayload.waliKelasId && !prevStu.waliKelasId) ||
-      (stPayload.lastInputByAccountId && !prevStu.lastInputByAccountId);
+      (stPayload.lastInputByAccountId && !prevStu.lastInputByAccountId) ||
+      hasMissingEnrolled ||
+      hasMissingMeta;
     if (needsStuWrite) {
       studentOps.push((batch) => batch.set(doc(db, 'students', sid), stPayload));
       summary.studentsSynced += 1;
@@ -5201,6 +5331,7 @@ export async function syncAndBackfillOneToManyFirestore(
   // Execute stages strictly sequentially (parents before children/junctions),
   // with bounded parallel chunks of size 8 inside each stage.
   await commitInChunks(schoolOps, 'settings/school', { chunkSize: 1, concurrency: 1 });
+  await commitInChunks(subjectOps, 'subjects', { chunkSize: 10, concurrency: 3 });
   await commitInChunks(accountOps, 'inputRaporAccounts', { chunkSize: 10, concurrency: 3 });
   await commitInChunks(classOps, 'classes', { chunkSize: 10, concurrency: 3 });
   await commitInChunks(waliOps, 'waliKelasAccounts', { chunkSize: 10, concurrency: 3 });

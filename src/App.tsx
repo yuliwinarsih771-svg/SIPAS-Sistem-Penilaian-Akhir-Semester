@@ -1966,6 +1966,7 @@ export default function App() {
         await restoreDatabaseApi(databaseRef.current).catch(() => null);
       }
       const total =
+        summary.subjectsSynced +
         summary.classesSynced +
         summary.waliLinksSynced +
         summary.accountsSynced +
@@ -1977,9 +1978,10 @@ export default function App() {
         summary.accountStudentLinksSynced +
         summary.waliSubjectLinksSynced;
       if (total === 0) {
-        return 'Semua database one-to-many & many-to-many sudah tersinkron permanen di semua perangkat.';
+        return 'Semua data induk dan relasi one-to-many & many-to-many sudah tersinkron permanen.';
       }
       const parts: string[] = [];
+      if (summary.subjectsSynced > 0) parts.push(`${summary.subjectsSynced} mapel`);
       if (summary.classesSynced > 0) parts.push(`${summary.classesSynced} kelas`);
       if (summary.waliLinksSynced > 0) parts.push(`${summary.waliLinksSynced} tautan wali`);
       if (summary.accountsSynced > 0) parts.push(`${summary.accountsSynced} akun`);
@@ -1994,7 +1996,7 @@ export default function App() {
         parts.push(`${summary.accountStudentLinksSynced} relasi akun-siswa`);
       if (summary.waliSubjectLinksSynced > 0)
         parts.push(`${summary.waliSubjectLinksSynced} relasi wali-mapel`);
-      return `Sinkronisasi permanen selesai (${parts.join(', ')} diperbarui).`;
+      return `Sinkronisasi permanen selesai (${parts.join(', ')} disimpan ke data induk & relasi).`;
     }
 
     const latest = await fetchAdminBootstrap();

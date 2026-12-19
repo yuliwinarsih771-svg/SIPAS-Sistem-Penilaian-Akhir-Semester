@@ -2101,6 +2101,70 @@ export function createApiApp(): Express {
     requireAdmin,
     (_req: AuthenticatedRequest, res: Response) => {
       const store = readStore();
+      let dirty = false;
+      const studentIds = new Set(store.students.map((s) => s.id));
+      for (const entry of store.inputRaporEntries ?? []) {
+        if (!entry.studentId || studentIds.has(entry.studentId)) continue;
+        const finalScores: Record<string, number> = {};
+        const competencyNotes: Record<string, string> = {};
+        for (const sub of entry.subjectEntries ?? []) {
+          if (typeof sub.finalScore === 'number' && Number.isFinite(sub.finalScore)) {
+            finalScores[sub.subjectId] = sub.finalScore;
+          }
+          if (sub.competencyNote) {
+            competencyNotes[sub.subjectId] = sub.competencyNote;
+          }
+        }
+        store.students.push({
+          id: entry.studentId,
+          name: (entry.studentName || 'SISWA').toUpperCase(),
+          nis: entry.nis || '-',
+          nisn: entry.nisn || '',
+          kelas: entry.kelas || store.school.kelas,
+          ...(entry.semester ? { semester: entry.semester } : {}),
+          ...(entry.tahunPelajaran ? { tahunPelajaran: entry.tahunPelajaran } : {}),
+          enrolledSubjectIds:
+            entry.enrolledSubjectIds && entry.enrolledSubjectIds.length > 0
+              ? entry.enrolledSubjectIds
+              : Object.keys({ ...finalScores, ...competencyNotes }),
+          scores: {},
+          ...(Object.keys(finalScores).length > 0 ? { finalScores } : {}),
+          ...(Object.keys(competencyNotes).length > 0 ? { competencyNotes } : {}),
+          attendance: {
+            sakit: Math.max(0, Number(entry.sakit) || 0),
+            izin: Math.max(0, Number(entry.izin) || 0),
+            tanpaKeterangan: Math.max(0, Number(entry.tanpaKeterangan) || 0),
+          },
+          catatan: entry.catatan || '',
+          ...(entry.kokurikuler ? { kokurikuler: entry.kokurikuler } : {}),
+          ...(entry.ekstrakurikuler && entry.ekstrakurikuler.length > 0
+            ? { ekstrakurikuler: entry.ekstrakurikuler }
+            : {}),
+          ...(entry.tanggapanOrangTua ? { tanggapanOrangTua: entry.tanggapanOrangTua } : {}),
+          lastInputByAccountId: entry.accountId,
+          lastInputByUsername: entry.accountUsername,
+        });
+        studentIds.add(entry.studentId);
+        dirty = true;
+      }
+
+      const existingClasses = store.school.classes ?? [];
+      const classSet = new Set(existingClasses);
+      for (const st of store.students) {
+        if (st.kelas?.trim()) classSet.add(st.kelas.trim());
+      }
+      for (const w of store.waliKelasAccounts ?? []) {
+        if (w.className?.trim()) classSet.add(w.className.trim());
+      }
+      const nextClasses = Array.from(classSet).sort((a, b) => a.localeCompare(b)).slice(0, 60);
+      if (nextClasses.length !== existingClasses.length) {
+        store.school.classes = nextClasses;
+        dirty = true;
+      }
+      if (dirty) {
+        writeStore(store);
+      }
+
       res.json({
         school: store.school,
         printOptions: store.printOptions,
