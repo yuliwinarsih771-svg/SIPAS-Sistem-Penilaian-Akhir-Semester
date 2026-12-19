@@ -1624,7 +1624,6 @@ export function subscribeAdminDatabase(
       inputRaporDocs
         .map((d) => d.id)
         .filter((id) => isValidSafeDocId(id))
-        .slice(0, 25)
     );
     // Unsubscribe removed accounts
     for (const [accId, unsub] of perAccountEntryUnsubs.entries()) {
@@ -1634,7 +1633,7 @@ export function subscribeAdminDatabase(
         perAccountEntryDocs.delete(accId);
       }
     }
-    // Subscribe newly seen personal accounts directly so updates arrive immediately
+    // Subscribe every personal account directly so updates arrive immediately
     // even if collectionGroup('raporEntries') is partial or lagging.
     for (const accId of activeIds) {
       if (perAccountEntryUnsubs.has(accId)) continue;
@@ -1658,8 +1657,8 @@ export function subscribeAdminDatabase(
           );
           emitIfReady();
         },
-        () => {
-          // Ignore individual account listener errors
+        (err) => {
+          console.warn(`Gagal membaca raporEntries untuk akun ${accId}:`, err);
         }
       );
       perAccountEntryUnsubs.set(accId, unsub);
@@ -1835,8 +1834,8 @@ export function subscribeAdminDatabase(
         ready.inputRaporEntries = true;
         emitIfReady();
       },
-      () => {
-        // Direct per-account subcollection listeners handle reads when collectionGroup fails
+      (err) => {
+        console.warn('collectionGroup raporEntries tidak tersedia, beralih ke listener per akun:', err);
         ready.inputRaporEntries = true;
         syncPerAccountEntryListeners();
         emitIfReady();
@@ -2691,9 +2690,12 @@ export async function updateStudentFirestore(
 
   // Keep connected 1-to-Many raporEntries synchronized (for explicit operator OR attributed student edited by Admin)
   let effectiveOpMeta: OperatorAccountMeta | undefined = opMeta;
-  if (!effectiveOpMeta && !options?.isLimitedOperator && studentWithMeta.lastInputByAccountId) {
+  if (!effectiveOpMeta && !options?.isLimitedOperator && (studentWithMeta.lastInputByAccountId || studentWithMeta.lastInputByUsername)) {
+    const targetUsername = clampStr(studentWithMeta.lastInputByUsername, 40, '').toLowerCase();
     const matchedAcc = (currentDb.inputRaporAccounts ?? []).find(
-      (a) => a.id === studentWithMeta.lastInputByAccountId
+      (a) =>
+        (studentWithMeta.lastInputByAccountId && a.id === studentWithMeta.lastInputByAccountId) ||
+        (targetUsername && a.username.trim().toLowerCase() === targetUsername)
     );
     if (matchedAcc) {
       effectiveOpMeta = {
@@ -4844,7 +4846,10 @@ export async function syncAndBackfillOneToManyFirestore(
     getDocs(query(collection(db, 'students'), limit(1500))).catch(() => null),
     getDocs(query(collection(db, 'subjectScores'), limit(3000))).catch(() => null),
     getDocs(query(collectionGroup(db, 'subjectRecords'), limit(3000))).catch(() => null),
-    getDocs(query(collectionGroup(db, 'raporEntries'), limit(1000))).catch(() => null),
+    getDocs(query(collectionGroup(db, 'raporEntries'), limit(1000))).catch((err) => {
+      console.warn('Gagal membaca collectionGroup raporEntries saat sinkron:', err);
+      return null;
+    }),
     getDocs(query(collection(db, 'studentSubjectLinks'), limit(4000))).catch(() => null),
     getDocs(query(collection(db, 'classSubjectLinks'), limit(2000))).catch(() => null),
     getDocs(query(collection(db, 'accountStudentLinks'), limit(3000))).catch(() => null),
@@ -4962,8 +4967,8 @@ export async function syncAndBackfillOneToManyFirestore(
             existingEntryByKey.set(key, { ...data, accountId: acc.id, studentId: stuId });
           }
         }
-      } catch {
-        // Ignore if account does not exist yet
+      } catch (err) {
+        console.warn(`Gagal menarik raporEntries akun ${acc.username} (${acc.id}):`, err);
       }
     })
   );
@@ -5026,14 +5031,49 @@ export async function syncAndBackfillOneToManyFirestore(
     });
   }
 
+  // Build dual lookup for personal accounts (by doc ID AND lowercase username)
+  // so entries/students attributed by username or legacy IDs are never dropped.
+  const inputAccById = new Map<string, InputRaporAccount>();
+  const inputAccByUsername = new Map<string, InputRaporAccount>();
+  for (const a of mergedInputAccounts) {
+    const safeId = toFirestoreDocId(a.id, 'irap');
+    inputAccById.set(safeId, a);
+    const uname = clampStr(a.username, 40, '').toLowerCase();
+    if (uname && !inputAccByUsername.has(uname)) {
+      inputAccByUsername.set(uname, a);
+    }
+  }
+  const resolveInputAccount = (
+    rawAccountId?: string,
+    rawUsername?: string
+  ): { canonicalId: string; account: InputRaporAccount } | null => {
+    const safeId = rawAccountId ? toFirestoreDocId(rawAccountId, 'irap') : '';
+    if (safeId && inputAccById.has(safeId)) {
+      return { canonicalId: safeId, account: inputAccById.get(safeId)! };
+    }
+    const uname = clampStr(rawUsername, 40, '').toLowerCase();
+    if (uname && inputAccByUsername.has(uname)) {
+      const matched = inputAccByUsername.get(uname)!;
+      return { canonicalId: toFirestoreDocId(matched.id, 'irap'), account: matched };
+    }
+    return null;
+  };
+
   // Merge raporEntries from currentDb + serverSnapshot + direct/collectionGroup Cloud raporEntries
-  // keeping newest updatedAt per (accountId, studentId).
+  // keeping newest updatedAt per (canonicalAccountId, studentId).
   const candidateByKey = new Map<string, InputRaporEntry>();
   const registerEntry = (entry: InputRaporEntry) => {
-    const accId = toFirestoreDocId(entry.accountId, 'irap');
+    const resolved = resolveInputAccount(entry.accountId, entry.accountUsername);
+    const accId = resolved ? resolved.canonicalId : toFirestoreDocId(entry.accountId, 'irap');
     const stuId = toFirestoreDocId(entry.studentId, 'stu');
     const key = `${accId}__${stuId}`;
-    const normalized: InputRaporEntry = { ...entry, accountId: accId, studentId: stuId };
+    const normalized: InputRaporEntry = {
+      ...entry,
+      accountId: accId,
+      accountUsername: entry.accountUsername || resolved?.account.username || '',
+      accountName: entry.accountName || resolved?.account.fullName || resolved?.account.username || '',
+      studentId: stuId,
+    };
     const existing = candidateByKey.get(key);
     if (!existing || (normalized.updatedAt ?? '') >= (existing.updatedAt ?? '')) {
       candidateByKey.set(key, normalized);
@@ -5466,13 +5506,13 @@ export async function syncAndBackfillOneToManyFirestore(
   }
 
   // Stage 7: Backfill missing /inputRaporAccounts/{accountId}/raporEntries/{studentId}
-  const inputAccById = new Map(mergedInputAccounts.map((a) => [toFirestoreDocId(a.id, 'irap'), a]));
   for (const entry of allCandidateEntries) {
-    const accId = toFirestoreDocId(entry.accountId, 'irap');
+    const resolved = resolveInputAccount(entry.accountId, entry.accountUsername);
     const stuId = toFirestoreDocId(entry.studentId, 'stu');
+    if (!resolved || !studentById.has(stuId)) continue;
+    const { canonicalId: accId, account: acc } = resolved;
     const key = `${accId}__${stuId}`;
-    if (existingEntryByKey.has(key) || !inputAccById.has(accId) || !studentById.has(stuId)) continue;
-    const acc = inputAccById.get(accId)!;
+    if (existingEntryByKey.has(key)) continue;
     const st = studentById.get(stuId)!;
     const entryFields = buildInputRaporEntryFields(
       { id: accId, username: acc.username, fullName: acc.fullName || acc.username },
@@ -5494,12 +5534,16 @@ export async function syncAndBackfillOneToManyFirestore(
     summary.entriesSynced += 1;
   }
 
+  // Stage 7b: Backfill entries for any student attributed by accountId OR username
+  // so students saved with only lastInputByUsername (or a legacy accountId) appear immediately.
+  const backfilledEntriesForUi: InputRaporEntry[] = [];
   for (const st of studentById.values()) {
-    if (!st.lastInputByAccountId) continue;
-    const accId = toFirestoreDocId(st.lastInputByAccountId, 'irap');
+    if (!st.lastInputByAccountId && !st.lastInputByUsername) continue;
+    const resolved = resolveInputAccount(st.lastInputByAccountId, st.lastInputByUsername);
+    if (!resolved) continue;
+    const { canonicalId: accId, account: acc } = resolved;
     const key = `${accId}__${st.id}`;
-    if (existingEntryByKey.has(key) || !inputAccById.has(accId)) continue;
-    const acc = inputAccById.get(accId)!;
+    if (existingEntryByKey.has(key)) continue;
     const entryFields = buildInputRaporEntryFields(
       { id: accId, username: acc.username, fullName: acc.fullName || acc.username },
       st.id,
@@ -5517,8 +5561,19 @@ export async function syncAndBackfillOneToManyFirestore(
       })
     );
     existingEntryByKey.set(key, entryFields as Record<string, unknown>);
+    const parsedForUi = parseInputRaporEntryDoc(st.id, {
+      ...entryFields,
+      updatedAt: new Date().toISOString(),
+    });
+    if (parsedForUi) {
+      backfilledEntriesForUi.push(parsedForUi);
+    }
     summary.entriesSynced += 1;
   }
+  for (const e of backfilledEntriesForUi) registerEntry(e);
+  const finalCandidateEntries: InputRaporEntry[] = Array.from(candidateByKey.values()).sort(
+    (a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
+  );
 
   // Stage 8–11: Many-to-Many Junction Sync
   const existingStuSubLinks = new Map<string, Record<string, unknown>>();
@@ -5630,10 +5685,13 @@ export async function syncAndBackfillOneToManyFirestore(
   }
 
   for (const [key, data] of existingEntryByKey.entries()) {
-    const accId = toFirestoreDocId(clampStr(data.accountId, 128, ''), 'irap');
+    const resolved = resolveInputAccount(
+      clampStr(data.accountId, 128, ''),
+      clampStr(data.accountUsername, 40, '')
+    );
     const stuId = toFirestoreDocId(clampStr(data.studentId, 128, ''), 'stu');
-    if (!inputAccById.has(accId) || !studentById.has(stuId)) continue;
-    const acc = inputAccById.get(accId)!;
+    if (!resolved || !studentById.has(stuId)) continue;
+    const { canonicalId: accId, account: acc } = resolved;
     const st = studentById.get(stuId)!;
     const classId = makeClassDocId(st.kelas || currentDb.school.kelas || 'X-1');
     const filledCount = Math.max(0, Math.min(40, Number(data.filledSubjectsCount) || 0));
@@ -5697,7 +5755,7 @@ export async function syncAndBackfillOneToManyFirestore(
     students: mergedStudentsList.sort((a, b) => a.name.localeCompare(b.name)),
     waliKelasAccounts: mergedWaliAccounts.sort((a, b) => a.className.localeCompare(b.className)),
     inputRaporAccounts: mergedInputAccounts.sort((a, b) => a.fullName.localeCompare(b.fullName)),
-    inputRaporEntries: allCandidateEntries,
+    inputRaporEntries: finalCandidateEntries,
   };
   summary.mergedDb = mergedDb;
 

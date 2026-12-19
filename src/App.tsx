@@ -1850,19 +1850,41 @@ export default function App() {
     }));
   }
 
+  function resolveCloudOperatorAccount() {
+    if (!authUser?.username && !authUser?.accountId) return undefined;
+    const accounts = databaseRef.current.inputRaporAccounts ?? [];
+    const uname = (authUser.username || '').trim().toLowerCase();
+    const uemail = (authUser.email || '').trim().toLowerCase();
+    const matched = accounts.find(
+      (a) =>
+        (authUser.accountId && a.id === authUser.accountId) ||
+        (uname && a.username.trim().toLowerCase() === uname) ||
+        (uemail && (a.email || '').trim().toLowerCase() === uemail)
+    );
+    if (matched) {
+      return {
+        id: matched.id,
+        username: matched.username,
+        fullName: matched.fullName || authUser.displayName || matched.username,
+      };
+    }
+    const fallbackId =
+      authUser.accountId ||
+      (uname ? `irap_${uname.replace(/[^a-z0-9_-]/g, '_')}` : '');
+    if (!fallbackId) return undefined;
+    return {
+      id: fallbackId,
+      username: uname || 'operator',
+      fullName: authUser.displayName || uname || 'Operator',
+    };
+  }
+
   async function handleOperatorCreateStudentReport(
     studentData: Omit<Student, 'id'>
   ): Promise<Student> {
     if (isCloudMode) {
       const { addStudentFirestore } = await loadFirestoreDb();
-      const operatorAccount =
-        authUser?.accountId && authUser.username
-          ? {
-              id: authUser.accountId,
-              username: authUser.username,
-              fullName: authUser.displayName,
-            }
-          : undefined;
+      const operatorAccount = resolveCloudOperatorAccount();
       const baseDb = databaseRef.current;
       const raporSubjects = resolveRaporAkhirSubjects(baseDb.subjects);
       const seenIds = new Set(baseDb.subjects.map((s) => s.id));
@@ -1887,14 +1909,7 @@ export default function App() {
   async function handleOperatorSaveStudentNow(updated: Student): Promise<void> {
     if (isCloudMode) {
       const { updateStudentFirestore } = await loadFirestoreDb();
-      const operatorAccount =
-        authUser?.accountId && authUser.username
-          ? {
-              id: authUser.accountId,
-              username: authUser.username,
-              fullName: authUser.displayName,
-            }
-          : undefined;
+      const operatorAccount = resolveCloudOperatorAccount();
       const baseDb = databaseRef.current;
       const raporSubjects = resolveRaporAkhirSubjects(baseDb.subjects);
       const seenIds = new Set(baseDb.subjects.map((s) => s.id));
@@ -2025,9 +2040,17 @@ export default function App() {
 
   async function handleSyncAllDatabases(): Promise<string> {
     if (isCloudMode) {
+      const refreshedToken = await ensureServerAdminToken(true).catch(() => false);
+      const hasServerToken =
+        refreshedToken || (await ensureServerAdminToken(false).catch(() => false));
       await flushPendingNowRef.current?.();
-      const hasServerToken = await ensureServerAdminToken(false).catch(() => false);
-      const serverSnapshot = hasServerToken ? await fetchAdminBootstrap().catch(() => null) : null;
+      let serverSnapshot: SasDatabase | null = null;
+      if (hasServerToken) {
+        serverSnapshot = await fetchAdminBootstrap().catch(async () => {
+          const retried = await ensureServerAdminToken(true).catch(() => false);
+          return retried ? fetchAdminBootstrap().catch(() => null) : null;
+        });
+      }
       const { syncAndBackfillOneToManyFirestore } = await loadFirestoreDb();
       const summary = await syncAndBackfillOneToManyFirestore(
         databaseRef.current,
@@ -2050,6 +2073,18 @@ export default function App() {
       if (hasServerToken) {
         await restoreDatabaseApi(nextDb).catch(() => null);
       }
+      const entryCount = (nextDb.inputRaporEntries ?? []).length;
+      const accountCount = (nextDb.inputRaporAccounts ?? []).length;
+      const activeAccountNames = new Set(
+        (nextDb.inputRaporEntries ?? [])
+          .map((e) => (e.accountUsername || e.accountId || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+      const emptyAccounts = (nextDb.inputRaporAccounts ?? []).filter(
+        (a) =>
+          !activeAccountNames.has(a.username.trim().toLowerCase()) &&
+          !activeAccountNames.has(a.id.trim().toLowerCase())
+      );
       const total =
         summary.personalPulled +
         summary.subjectsSynced +
@@ -2064,7 +2099,11 @@ export default function App() {
         summary.accountStudentLinksSynced +
         summary.waliSubjectLinksSynced;
       if (total === 0) {
-        return `Semua data akun personal, data induk, dan relasi sudah ditarik & tersinkron permanen (${(nextDb.inputRaporEntries ?? []).length} entri personal, ${nextDb.students.length} siswa).`;
+        const emptyHint =
+          emptyAccounts.length > 0
+            ? ` Belum ada data Cloud dari akun: ${emptyAccounts.map((a) => `@${a.username}`).join(', ')}. Pastikan akun tersebut login dengan Google di aplikasi yang sama lalu simpan ulang datanya.`
+            : '';
+        return `Semua data akun personal, data induk, dan relasi sudah ditarik & tersinkron permanen (${entryCount} entri personal dari ${activeAccountNames.size}/${accountCount} akun, ${nextDb.students.length} siswa).${emptyHint}`;
       }
       const parts: string[] = [];
       if (summary.personalPulled > 0) parts.push(`${summary.personalPulled} ditarik dari akun personal`);
@@ -2083,7 +2122,11 @@ export default function App() {
         parts.push(`${summary.accountStudentLinksSynced} relasi akun-siswa`);
       if (summary.waliSubjectLinksSynced > 0)
         parts.push(`${summary.waliSubjectLinksSynced} relasi wali-mapel`);
-      return `Sinkronisasi selesai (${parts.join(', ')}) — seluruh data terbaru akun personal sudah ditarik ke aplikasi.`;
+      const emptyHint =
+        emptyAccounts.length > 0
+          ? ` Belum ada entri Cloud dari: ${emptyAccounts.map((a) => `@${a.username}`).join(', ')}.`
+          : '';
+      return `Sinkronisasi selesai (${parts.join(', ')}) — total ${entryCount} entri personal dari ${activeAccountNames.size}/${accountCount} akun, ${nextDb.students.length} siswa.${emptyHint}`;
     }
 
     const latest = await fetchAdminBootstrap();
@@ -2545,9 +2588,13 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
               <span className="font-medium">{syncDbBanner.text}</span>
               {syncDbBanner.kind === 'success' && (database.inputRaporEntries ?? []).length > 0 && (() => {
-                const latestEntry = [...(database.inputRaporEntries ?? [])].sort((a, b) =>
+                const allPersonalEntries = [...(database.inputRaporEntries ?? [])].sort((a, b) =>
                   (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
-                )[0];
+                );
+                const latestEntry = allPersonalEntries[0];
+                const showAllBtn =
+                  allPersonalEntries.length > 1 ||
+                  (database.inputRaporAccounts ?? []).length > allPersonalEntries.length;
                 return (
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
@@ -2559,6 +2606,15 @@ export default function App() {
                     >
                       Lihat: {latestEntry.studentName} ({latestEntry.kelas})
                     </button>
+                    {showAllBtn && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('akun_input_rapor')}
+                        className="px-2.5 py-1 text-[11px] font-semibold text-slate-800 bg-white border border-slate-200 rounded hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        Lihat Akun &amp; Entri ({allPersonalEntries.length})
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() =>

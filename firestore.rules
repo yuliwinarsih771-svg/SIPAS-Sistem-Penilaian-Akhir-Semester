@@ -64,8 +64,9 @@ service cloud.firestore {
     function isInputRaporAccountActiveOwner(accountId) {
       return isSignedIn()
         && exists(/databases/$(database)/documents/inputRaporAccess/$(authEmail()))
+        && exists(/databases/$(database)/documents/inputRaporAccounts/$(accountId))
         && get(/databases/$(database)/documents/inputRaporAccounts/$(accountId)).data.active == true
-        && get(/databases/$(database)/documents/inputRaporAccounts/$(accountId)).data.email == authEmail();
+        && get(/databases/$(database)/documents/inputRaporAccounts/$(accountId)).data.email.lower() == authEmail();
     }
 
     // --- Validation Blueprints ---

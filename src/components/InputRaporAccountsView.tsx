@@ -111,13 +111,29 @@ export function InputRaporAccountsView({
       ? filterAccountId
       : 'ALL';
 
-  const filteredEntries = useMemo(
-    () =>
-      effectiveFilterAccountId === 'ALL'
-        ? entries
-        : entries.filter((e) => e.accountId === effectiveFilterAccountId),
-    [entries, effectiveFilterAccountId]
-  );
+  const selectedFilterAccount =
+    effectiveFilterAccountId === 'ALL'
+      ? undefined
+      : accounts.find((a) => a.id === effectiveFilterAccountId);
+
+  const countEntriesForAccount = (acc: InputRaporAccount) => {
+    const uname = acc.username.trim().toLowerCase();
+    return entries.filter(
+      (e) =>
+        e.accountId === acc.id ||
+        (Boolean(uname) && (e.accountUsername || '').trim().toLowerCase() === uname)
+    ).length;
+  };
+
+  const filteredEntries = useMemo(() => {
+    if (effectiveFilterAccountId === 'ALL' || !selectedFilterAccount) return entries;
+    const uname = selectedFilterAccount.username.trim().toLowerCase();
+    return entries.filter(
+      (e) =>
+        e.accountId === selectedFilterAccount.id ||
+        (Boolean(uname) && (e.accountUsername || '').trim().toLowerCase() === uname)
+    );
+  }, [entries, effectiveFilterAccountId, selectedFilterAccount]);
 
   const usedUsernames = useMemo(() => {
     const set = new Set<string>(['admin']);
@@ -601,6 +617,17 @@ export function InputRaporAccountsView({
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-700">
                         {acc.email || <span className="text-slate-400">-</span>}
+                        <span
+                          className={`block text-[11px] font-medium mt-0.5 ${
+                            countEntriesForAccount(acc) > 0
+                              ? 'text-emerald-700'
+                              : 'text-amber-700'
+                          }`}
+                        >
+                          {countEntriesForAccount(acc) > 0
+                            ? `${countEntriesForAccount(acc)} entri tersinkron`
+                            : 'Belum ada entri di Cloud'}
+                        </span>
                       </td>
                       <td className="py-3 px-4">
                         <span
@@ -735,7 +762,7 @@ export function InputRaporAccountsView({
                 <option value="ALL">Semua Akun ({entries.length})</option>
                 {accounts.map((acc) => (
                   <option key={acc.id} value={acc.id}>
-                    {acc.fullName} (@{acc.username})
+                    {acc.fullName} (@{acc.username}) — {countEntriesForAccount(acc)} entri
                   </option>
                 ))}
               </select>
