@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
+  Copy,
   Download,
   Eye,
   FilePlus2,
@@ -10,6 +12,7 @@ import {
   Plus,
   Printer,
   RefreshCw,
+  Send,
   Shield,
   Type,
   UserPlus,
@@ -34,8 +37,14 @@ import {
 import { AppBrandLogo } from './AppBrandLogo';
 import { FinalReportInputView } from './FinalReportInputView';
 import { PrintableFinalReportSheet } from './PrintableFinalReportSheet';
+import {
+  buildPersonalSyncPacket,
+  encodePersonalSyncCode,
+  savePersonalLocalBackup,
+} from '../utils/personalSyncPacket';
 
 interface InputRaporPortalViewProps {
+  accountId?: string;
   username: string;
   email?: string;
   displayName: string;
@@ -61,6 +70,7 @@ function sanitizeFileSegment(raw: string, fallback: string): string {
 }
 
 export function InputRaporPortalView({
+  accountId,
   username,
   email,
   displayName,
@@ -85,6 +95,8 @@ export function InputRaporPortalView({
   const [startPageNo, setStartPageNo] = useState<number>(1);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [syncingData, setSyncingData] = useState(false);
+  const [copiedSyncCode, setCopiedSyncCode] = useState(false);
+  const [syncPacketTick, setSyncPacketTick] = useState(0);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [printBlockedHint, setPrintBlockedHint] = useState(false);
@@ -287,6 +299,67 @@ export function InputRaporPortalView({
     setPortalTab('input');
   }
 
+  const syncPacket = useMemo(
+    () =>
+      buildPersonalSyncPacket({
+        accountId,
+        username,
+        displayName,
+        students,
+        subjects: effectiveSubjects,
+        inputRaporEntries,
+      }),
+    [accountId, username, displayName, students, effectiveSubjects, inputRaporEntries, syncPacketTick]
+  );
+
+  function handleDownloadSyncPacket() {
+    setActionError(null);
+    setActionNotice(null);
+    if (syncPacket.students.length === 0 && syncPacket.inputRaporEntries.length === 0) {
+      setActionError('Belum ada data siswa/rapor untuk dikirim. Simpan minimal 1 siswa terlebih dahulu.');
+      return;
+    }
+    const json = JSON.stringify(syncPacket, null, 2);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const safeUser = sanitizeFileSegment(username, 'operator');
+    const fileName = `raporsas-sync-${safeUser}.json`;
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = fileName;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setActionNotice(
+      `Paket "${fileName}" (${syncPacket.students.length} siswa) berhasil diunduh. Kirim file ini ke Admin untuk diimpor di menu Akun Input Rapor.`
+    );
+  }
+
+  async function handleCopySyncCode() {
+    setActionError(null);
+    setActionNotice(null);
+    if (syncPacket.students.length === 0 && syncPacket.inputRaporEntries.length === 0) {
+      setActionError('Belum ada data siswa/rapor untuk disalin. Simpan minimal 1 siswa terlebih dahulu.');
+      return;
+    }
+    try {
+      const code = encodePersonalSyncCode(syncPacket);
+      await navigator.clipboard.writeText(code);
+      setCopiedSyncCode(true);
+      window.setTimeout(() => setCopiedSyncCode(false), 2500);
+      setActionNotice(
+        `Kode sinkron (${syncPacket.students.length} siswa) berhasil disalin. Kirim ke Admin (mis. via WhatsApp) untuk diimpor di menu Akun Input Rapor.`
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyalin kode otomatis. Gunakan tombol Unduh Paket (.json).'
+      );
+    }
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col print:block print:min-h-0 print:bg-white">
       <header className="no-print bg-white border-b border-slate-200 sticky top-0 z-20">
@@ -410,6 +483,70 @@ export function InputRaporPortalView({
             </span>
           </div>
         </div>
+
+        <div
+          className={`no-print border rounded-lg px-4 py-2.5 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs ${
+            !email
+              ? 'bg-amber-50/80 border-amber-200 text-amber-950'
+              : 'bg-white border-slate-200 text-slate-700'
+          }`}
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <Send
+              className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
+                !email ? 'text-amber-700' : 'text-blue-700'
+              }`}
+            />
+            <p className="min-w-0">
+              <span className="font-semibold">
+                {!email
+                  ? 'Mode Username Login (Tanpa Google): '
+                  : 'Cadangan Kirim Data ke Admin: '}
+              </span>
+              {!email
+                ? `Data (${syncPacket.students.length} siswa siap kirim) tersimpan di sesi ini. Kirim Paket Sinkron atau Kode Sinkron ke Admin agar langsung masuk permanen ke Cloud.`
+                : `Anda juga dapat mengunduh file paket atau menyalin kode (${syncPacket.students.length} siswa) untuk dikirim manual ke Admin.`}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleCopySyncCode}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
+            >
+              {copiedSyncCode ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                  Kode Disalin
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  Salin Kode Sinkron
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadSyncPacket}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Unduh Paket (.json)
+            </button>
+          </div>
+        </div>
+
+        {actionNotice && (
+          <div className="no-print bg-emerald-50 border border-emerald-200 rounded-lg px-4 py-2.5 text-xs font-medium text-emerald-900">
+            {actionNotice}
+          </div>
+        )}
+        {actionError && (
+          <div className="no-print bg-red-50 border border-red-200 rounded-lg px-4 py-2.5 text-xs font-medium text-red-900">
+            {actionError}
+          </div>
+        )}
 
         {portalTab === 'rapor' ? (
           students.length === 0 ? (
@@ -736,11 +873,23 @@ export function InputRaporPortalView({
             onSelectClass={setSelectedClass}
             onCreateStudentReport={async (studentData) => {
               const created = await onCreateStudentReport(studentData);
+              savePersonalLocalBackup(
+                { id: accountId || `irap_${username}`, username, fullName: displayName },
+                created,
+                effectiveSubjects
+              );
+              setSyncPacketTick((t) => t + 1);
               setSelectedStudentId(created.id);
               return created;
             }}
             onSaveExistingStudent={async (updated) => {
               await onSaveExistingStudent(updated);
+              savePersonalLocalBackup(
+                { id: accountId || `irap_${username}`, username, fullName: displayName },
+                updated,
+                effectiveSubjects
+              );
+              setSyncPacketTick((t) => t + 1);
               setSelectedStudentId(updated.id);
             }}
             externalTarget={inputExternalTarget}

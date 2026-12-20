@@ -152,6 +152,10 @@ import {
   Subject,
   WaliKelasAccount,
 } from './types/sas';
+import {
+  PersonalSyncPacket,
+  buildAccountRecordFromPacket,
+} from './utils/personalSyncPacket';
 
 const PRIMARY_ADMIN_EMAIL = 'yuliwinarsih771@guru.sma.belajar.id';
 
@@ -2101,7 +2105,7 @@ export default function App() {
       if (total === 0) {
         const emptyHint =
           emptyAccounts.length > 0
-            ? ` Belum ada data Cloud dari akun: ${emptyAccounts.map((a) => `@${a.username}`).join(', ')}. Pastikan akun tersebut login dengan Google di aplikasi yang sama lalu simpan ulang datanya.`
+            ? ` Belum ada data Cloud dari akun: ${emptyAccounts.map((a) => `@${a.username}`).join(', ')}. Jika akun memakai Username Login, minta pemilik akun klik Salin Kode Sinkron atau Unduh Paket (.json) lalu impor melalui tombol Impor Paket Akun di menu Akun Input Rapor.`
             : '';
         return `Semua data akun personal, data induk, dan relasi sudah ditarik & tersinkron permanen (${entryCount} entri personal dari ${activeAccountNames.size}/${accountCount} akun, ${nextDb.students.length} siswa).${emptyHint}`;
       }
@@ -2136,6 +2140,89 @@ export default function App() {
       0
     );
     return `Data tersinkron permanen (${latest.students.length} siswa, ${(latest.inputRaporEntries ?? []).length} entri rapor akun personal, ${stuSubLinks} relasi siswa-mapel).`;
+  }
+
+  async function handleImportPersonalSyncPacket(packet: PersonalSyncPacket): Promise<string> {
+    const currentDb = databaseRef.current;
+    const matchedAccount = buildAccountRecordFromPacket(
+      packet,
+      currentDb.inputRaporAccounts ?? []
+    );
+    const canonicalAccId = matchedAccount.id;
+    const normalizedStudents = packet.students.map((st) => ({
+      ...st,
+      lastInputByAccountId: canonicalAccId,
+      lastInputByUsername: matchedAccount.username,
+    }));
+    const normalizedEntries = packet.inputRaporEntries.map((entry) => ({
+      ...entry,
+      accountId: canonicalAccId,
+      accountUsername: matchedAccount.username,
+      accountName: matchedAccount.fullName || matchedAccount.username,
+    }));
+
+    const packetSnapshot: Partial<SasDatabase> = {
+      school: {
+        ...currentDb.school,
+        classes: Array.from(
+          new Set([...(currentDb.school.classes ?? []), ...packet.schoolClasses])
+        ).sort((a, b) => a.localeCompare(b)),
+      },
+      inputRaporAccounts: [matchedAccount],
+      students: normalizedStudents,
+      inputRaporEntries: normalizedEntries,
+    };
+
+    if (isCloudMode) {
+      const { syncAndBackfillOneToManyFirestore } = await loadFirestoreDb();
+      const summary = await syncAndBackfillOneToManyFirestore(currentDb, packetSnapshot);
+      const nextDb = summary.mergedDb ?? currentDb;
+      if (summary.mergedDb) {
+        setDatabase(summary.mergedDb);
+      }
+      const hasServerToken = await ensureServerAdminToken(false).catch(() => false);
+      if (hasServerToken) {
+        await restoreDatabaseApi(nextDb).catch(() => null);
+      }
+      return `Impor berhasil dari @${matchedAccount.username}: ${normalizedStudents.length} siswa & ${normalizedEntries.length} entri rapor sudah tersimpan permanen di Cloud.`;
+    }
+
+    // Server / local mode merge
+    const stuMap = new Map<string, Student>(currentDb.students.map((s) => [s.id, s]));
+    for (const st of normalizedStudents) {
+      const prev = stuMap.get(st.id);
+      if (!prev) {
+        stuMap.set(st.id, st);
+      } else {
+        stuMap.set(st.id, {
+          ...prev,
+          ...st,
+          scores: { ...(prev.scores ?? {}), ...(st.scores ?? {}) },
+          finalScores: { ...(prev.finalScores ?? {}), ...(st.finalScores ?? {}) },
+          competencyNotes: { ...(prev.competencyNotes ?? {}), ...(st.competencyNotes ?? {}) },
+        });
+      }
+    }
+    const accMap = new Map<string, InputRaporAccount>(
+      (currentDb.inputRaporAccounts ?? []).map((a) => [a.id, a])
+    );
+    accMap.set(matchedAccount.id, matchedAccount);
+    const entryMap = new Map(
+      (currentDb.inputRaporEntries ?? []).map((e) => [`${e.accountId}__${e.studentId}`, e])
+    );
+    for (const e of normalizedEntries) {
+      entryMap.set(`${e.accountId}__${e.studentId}`, e);
+    }
+    const nextDb: SasDatabase = {
+      ...currentDb,
+      school: packetSnapshot.school ?? currentDb.school,
+      inputRaporAccounts: Array.from(accMap.values()),
+      students: Array.from(stuMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+      inputRaporEntries: Array.from(entryMap.values()),
+    };
+    const saved = await restoreDatabaseApi(nextDb);
+    setDatabase(saved);
+    return `Impor berhasil dari @${matchedAccount.username}: ${normalizedStudents.length} siswa & ${normalizedEntries.length} entri rapor sudah tersimpan.`;
   }
 
   async function handleHeaderSyncClick() {
@@ -2370,6 +2457,7 @@ export default function App() {
         }
       >
         <InputRaporPortalView
+          accountId={authUser.accountId}
           username={authUser.username}
           email={authUser.email}
           displayName={authUser.displayName}
@@ -2824,6 +2912,7 @@ export default function App() {
                 onSaveAccount={handleSaveInputRaporAccount}
                 onDeleteAccount={handleDeleteInputRaporAccount}
                 onSyncAllDatabases={handleSyncAllDatabases}
+                onImportPersonalSyncPacket={handleImportPersonalSyncPacket}
                 onOpenFinalReport={(studentId, entryKelas) =>
                   handleOpenPersonalEntry(studentId, 'rapor', entryKelas)
                 }

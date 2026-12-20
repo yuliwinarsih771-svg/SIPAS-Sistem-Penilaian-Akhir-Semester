@@ -16,10 +16,15 @@ import {
   RefreshCw,
   Save,
   Trash2,
+  Upload,
   UserCheck,
   UserX,
   X,
 } from 'lucide-react';
+import {
+  PersonalSyncPacket,
+  parsePersonalSyncInput,
+} from '../utils/personalSyncPacket';
 import { InputRaporAccount, InputRaporEntry, Subject, WaliKelasAccount } from '../types/sas';
 import {
   generateReadablePasswordClient,
@@ -46,6 +51,7 @@ interface InputRaporAccountsViewProps {
   onSaveAccount: (payload: SaveInputRaporAccountInput) => Promise<InputRaporAccount>;
   onDeleteAccount: (account: InputRaporAccount) => Promise<void>;
   onSyncAllDatabases?: () => Promise<string>;
+  onImportPersonalSyncPacket?: (packet: PersonalSyncPacket) => Promise<string>;
   onOpenPrintPreview?: (studentId: string, entryKelas?: string) => void;
   onOpenFinalReport?: (studentId: string, entryKelas?: string) => void;
 }
@@ -83,6 +89,7 @@ export function InputRaporAccountsView({
   onSaveAccount,
   onDeleteAccount,
   onSyncAllDatabases,
+  onImportPersonalSyncPacket,
   onOpenPrintPreview,
   onOpenFinalReport,
 }: InputRaporAccountsViewProps) {
@@ -97,6 +104,9 @@ export function InputRaporAccountsView({
 
   const [saving, setSaving] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
+  const [showImportPanel, setShowImportPanel] = useState(false);
+  const [importCodeText, setImportCodeText] = useState('');
+  const [importingPacket, setImportingPacket] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -727,6 +737,23 @@ export function InputRaporAccountsView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onImportPersonalSyncPacket && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowImportPanel((prev) => !prev);
+                  setErrorMsg(null);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                  showImportPanel
+                    ? 'text-white bg-blue-800 border-blue-800'
+                    : 'text-blue-900 bg-blue-50 border-blue-200 hover:bg-blue-100'
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Impor Paket Akun
+              </button>
+            )}
             {onSyncAllDatabases && (
               <button
                 type="button"
@@ -769,6 +796,104 @@ export function InputRaporAccountsView({
             )}
           </div>
         </div>
+
+        {showImportPanel && onImportPersonalSyncPacket && (
+          <div className="px-5 py-4 border-b border-blue-200 bg-blue-50/60 space-y-3 text-xs">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <p className="font-semibold text-blue-950">
+                  Impor Data dari Akun Personal (Tanpa Login Google)
+                </p>
+                <p className="text-blue-900/80">
+                  Pilih file <span className="font-mono-num">.json</span> atau tempel Kode Sinkron (<span className="font-mono-num">RSYNC1:...</span>) yang dikirim oleh akun personal seperti <span className="font-mono-num">@tsaniyaturrizqiyyah</span>. Data langsung tersimpan permanen ke database utama &amp; Cloud.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowImportPanel(false)}
+                aria-label="Tutup panel impor"
+                className="p-1 text-slate-500 hover:text-slate-800 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-white border border-blue-300 rounded-md hover:bg-blue-50 cursor-pointer whitespace-nowrap">
+                <Upload className="w-3.5 h-3.5" />
+                Pilih File Paket (.json)
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    setImportingPacket(true);
+                    setErrorMsg(null);
+                    setNoticeMsg(null);
+                    try {
+                      if (file.size > 2 * 1024 * 1024) {
+                        throw new Error('Ukuran file maksimal 2 MB.');
+                      }
+                      const raw = await file.text();
+                      const packet = parsePersonalSyncInput(raw);
+                      const msg = await onImportPersonalSyncPacket(packet);
+                      setNoticeMsg(msg);
+                      setImportCodeText('');
+                      setShowImportPanel(false);
+                    } catch (err) {
+                      setErrorMsg(
+                        err instanceof Error ? err.message : 'Gagal mengimpor file paket sinkron.'
+                      );
+                    } finally {
+                      setImportingPacket(false);
+                    }
+                  }}
+                />
+              </label>
+              <span className="text-[11px] text-slate-600">atau tempel kode di bawah:</span>
+            </div>
+
+            <textarea
+              rows={3}
+              value={importCodeText}
+              onChange={(e) => setImportCodeText(e.target.value)}
+              placeholder="Tempel Kode Sinkron (RSYNC1:...) atau isi JSON paket di sini..."
+              className="w-full px-3 py-2 text-xs font-mono-num bg-white border border-blue-200 rounded-md focus:outline-none focus:border-blue-700"
+            />
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={importingPacket || !importCodeText.trim()}
+                onClick={async () => {
+                  setImportingPacket(true);
+                  setErrorMsg(null);
+                  setNoticeMsg(null);
+                  try {
+                    const packet = parsePersonalSyncInput(importCodeText);
+                    const msg = await onImportPersonalSyncPacket(packet);
+                    setNoticeMsg(msg);
+                    setImportCodeText('');
+                    setShowImportPanel(false);
+                  } catch (err) {
+                    setErrorMsg(
+                      err instanceof Error ? err.message : 'Gagal mengimpor kode sinkron.'
+                    );
+                  } finally {
+                    setImportingPacket(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 disabled:opacity-50 whitespace-nowrap"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {importingPacket ? 'Mengimpor...' : 'Impor & Simpan Permanen'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {filteredEntries.length === 0 ? (
           <div className="p-8 text-center space-y-1">

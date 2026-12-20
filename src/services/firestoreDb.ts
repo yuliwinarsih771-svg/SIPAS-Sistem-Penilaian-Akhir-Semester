@@ -5505,14 +5505,18 @@ export async function syncAndBackfillOneToManyFirestore(
     );
   }
 
-  // Stage 7: Backfill missing /inputRaporAccounts/{accountId}/raporEntries/{studentId}
+  // Stage 7: Backfill missing or outdated /inputRaporAccounts/{accountId}/raporEntries/{studentId}
   for (const entry of allCandidateEntries) {
     const resolved = resolveInputAccount(entry.accountId, entry.accountUsername);
     const stuId = toFirestoreDocId(entry.studentId, 'stu');
     if (!resolved || !studentById.has(stuId)) continue;
     const { canonicalId: accId, account: acc } = resolved;
     const key = `${accId}__${stuId}`;
-    if (existingEntryByKey.has(key)) continue;
+    const prevEntryDoc = existingEntryByKey.get(key);
+    const incomingMs = entry.updatedAt ? Date.parse(entry.updatedAt) || 0 : 0;
+    const prevEntryMs = prevEntryDoc ? getDocUpdatedAtMs(prevEntryDoc) : 0;
+    const shouldUpdateExisting = Boolean(prevEntryDoc) && incomingMs > prevEntryMs;
+    if (prevEntryDoc && !shouldUpdateExisting) continue;
     const st = studentById.get(stuId)!;
     const entryFields = buildInputRaporEntryFields(
       { id: accId, username: acc.username, fullName: acc.fullName || acc.username },
@@ -5523,13 +5527,25 @@ export async function syncAndBackfillOneToManyFirestore(
       'sync',
       uid
     );
-    entryOps.push((batch) =>
-      batch.set(doc(db, 'inputRaporAccounts', accId, 'raporEntries', stuId), {
-        ...entryFields,
-        createdByUid: clampStr(uid, 128, 'system'),
-        createdAt: serverTimestamp(),
-      })
-    );
+    if (prevEntryDoc && shouldUpdateExisting) {
+      const createdByUid = clampStr(prevEntryDoc.createdByUid, 128, uid);
+      const createdAt = prevEntryDoc.createdAt ?? serverTimestamp();
+      entryOps.push((batch) =>
+        batch.set(doc(db, 'inputRaporAccounts', accId, 'raporEntries', stuId), {
+          ...entryFields,
+          createdByUid,
+          createdAt,
+        })
+      );
+    } else {
+      entryOps.push((batch) =>
+        batch.set(doc(db, 'inputRaporAccounts', accId, 'raporEntries', stuId), {
+          ...entryFields,
+          createdByUid: clampStr(uid, 128, 'system'),
+          createdAt: serverTimestamp(),
+        })
+      );
+    }
     existingEntryByKey.set(key, entryFields as Record<string, unknown>);
     summary.entriesSynced += 1;
   }
