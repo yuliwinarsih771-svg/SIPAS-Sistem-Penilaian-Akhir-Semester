@@ -29,6 +29,8 @@ import {
   suggestCompetencyNote,
   suggestWaliKelasNote,
 } from '../utils/calculations';
+import { loadKotaTanggalOverride, saveKotaTanggalOverride } from '../utils/kotaTanggal';
+import { KotaTanggalEditor } from './KotaTanggalEditor';
 
 interface FinalReportEditorViewProps {
   students: Student[];
@@ -43,6 +45,7 @@ interface FinalReportEditorViewProps {
   onUpdateStudent: (updated: Student) => void;
   onSaveStudentNow?: (updated: Student) => Promise<void>;
   onPrintFinalReport: (studentId: string) => void;
+  onUpdateKotaTanggal?: (nextKotaTanggal: string) => void;
 }
 
 const DEFAULT_KOKURIKULER_TEMPLATE =
@@ -64,7 +67,22 @@ export function FinalReportEditorView({
   onUpdateStudent,
   onSaveStudentNow,
   onPrintFinalReport,
+  onUpdateKotaTanggal,
 }: FinalReportEditorViewProps) {
+  const [localKotaTanggal, setLocalKotaTanggal] = useState<string | null>(() =>
+    onUpdateKotaTanggal ? null : loadKotaTanggalOverride()
+  );
+  const effectiveKotaTanggal = localKotaTanggal ?? school.kotaTanggal;
+
+  function handleSaveKotaTanggal(nextKotaTanggal: string) {
+    saveKotaTanggalOverride(nextKotaTanggal);
+    if (onUpdateKotaTanggal) {
+      setLocalKotaTanggal(null);
+      onUpdateKotaTanggal(nextKotaTanggal);
+    } else {
+      setLocalKotaTanggal(nextKotaTanggal);
+    }
+  }
   const classStudents = useMemo(() => {
     if (selectedClass === 'ALL') return students;
     const targetCls = selectedClass.trim().toLowerCase();
@@ -1141,9 +1159,10 @@ export function FinalReportEditorView({
 
         <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-600">
-            <span>
-              Kota/Tanggal: <strong className="text-slate-900">{school.kotaTanggal}</strong>
-            </span>
+            <KotaTanggalEditor
+              value={effectiveKotaTanggal}
+              onSave={handleSaveKotaTanggal}
+            />
             <span>
               Wali Kelas:{' '}
               <strong className="text-slate-900">{effectiveWaliName}</strong> (NIP{' '}

@@ -7,6 +7,7 @@ import {
   formatSumatifDetails,
   groupSubjects,
 } from '../utils/calculations';
+import { KsSignaturePosition } from '../utils/printLayoutSettings';
 import { QrCodeSvg } from './QrCodeSvg';
 
 interface PrintableReportSheetProps {
@@ -15,6 +16,8 @@ interface PrintableReportSheetProps {
   subjects: Subject[];
   printOptions: PrintOptions;
   pageNumber?: number;
+  ksSignaturePosition?: KsSignaturePosition;
+  showWaliName?: boolean;
 }
 
 export function PrintableReportSheet({
@@ -23,6 +26,8 @@ export function PrintableReportSheet({
   subjects,
   printOptions,
   pageNumber = 1,
+  ksSignaturePosition = 'center',
+  showWaliName = true,
 }: PrintableReportSheetProps) {
   const grouped = groupSubjects(subjects);
   const overall = calculateStudentOverallWithKkm(student, subjects, school.kkmDefault);
@@ -197,7 +202,7 @@ export function PrintableReportSheet({
         <div className="mt-4 text-[1em] leading-[1.35] text-[#111827]">
           <div className="flex justify-between items-start gap-8">
             {/* Orang Tua / Wali */}
-            <div className="pl-1">
+            <div className="pl-1 min-w-[205px]">
               <p>Mengetahui</p>
               <p>Orang Tua/Wali,</p>
               <div className="h-[62px] flex items-end">
@@ -205,6 +210,26 @@ export function PrintableReportSheet({
                   <p className="tracking-widest text-[#374151]">.................................</p>
                 )}
               </div>
+
+              {ksSignaturePosition === 'below_parent' && (
+                <div className="mt-[10mm]">
+                  <p>Mengetahui</p>
+                  <p>Kepala Sekolah</p>
+                  <div className="my-1.5 h-[56px] flex items-center pl-2">
+                    {printOptions.showQrSignatures && (
+                      <QrCodeSvg
+                        value={kepsekQrPayload}
+                        size={54}
+                        label={`QR Tanda Tangan ${school.kepalaSekolahNama}`}
+                      />
+                    )}
+                  </div>
+                  <p className="font-bold underline decoration-1 underline-offset-2">
+                    {school.kepalaSekolahNama || '-'}
+                  </p>
+                  <p>NIP. {school.kepalaSekolahNip || '-'}</p>
+                </div>
+              )}
             </div>
 
             {/* Wali Kelas */}
@@ -220,31 +245,62 @@ export function PrintableReportSheet({
                   />
                 )}
               </div>
-              <p className="font-bold underline decoration-1 underline-offset-2">
-                {school.waliKelasNama || '-'}
-              </p>
-              <p>NIP. {school.waliKelasNip || '-'}</p>
+              {showWaliName ? (
+                <>
+                  <p className="font-bold underline decoration-1 underline-offset-2">
+                    {school.waliKelasNama || '-'}
+                  </p>
+                  <p>NIP. {school.waliKelasNip || '-'}</p>
+                </>
+              ) : (
+                <>
+                  <p className="tracking-widest text-[#374151]">.................................</p>
+                  <p>NIP. ...................................</p>
+                </>
+              )}
+
+              {ksSignaturePosition === 'below_wali' && (
+                <div className="mt-[10mm]">
+                  <p>Mengetahui</p>
+                  <p>Kepala Sekolah</p>
+                  <div className="my-1.5 h-[56px] flex items-center pl-4">
+                    {printOptions.showQrSignatures && (
+                      <QrCodeSvg
+                        value={kepsekQrPayload}
+                        size={54}
+                        label={`QR Tanda Tangan ${school.kepalaSekolahNama}`}
+                      />
+                    )}
+                  </div>
+                  <p className="font-bold underline decoration-1 underline-offset-2">
+                    {school.kepalaSekolahNama || '-'}
+                  </p>
+                  <p>NIP. {school.kepalaSekolahNip || '-'}</p>
+                </div>
+              )}
             </div>
           </div>
 
           {/* Kepala Sekolah */}
-          <div className="mt-[10mm] w-full flex flex-col items-center justify-center text-center">
-            <p className="text-center">Mengetahui</p>
-            <p className="text-center">Kepala Sekolah</p>
-            <div className="my-1.5 h-[56px] flex items-center justify-center">
-              {printOptions.showQrSignatures && (
-                <QrCodeSvg
-                  value={kepsekQrPayload}
-                  size={54}
-                  label={`QR Tanda Tangan ${school.kepalaSekolahNama}`}
-                />
-              )}
+          {ksSignaturePosition === 'center' && (
+            <div className="mt-[10mm] w-full flex flex-col items-center justify-center text-center">
+              <p className="text-center">Mengetahui</p>
+              <p className="text-center">Kepala Sekolah</p>
+              <div className="my-1.5 h-[56px] flex items-center justify-center">
+                {printOptions.showQrSignatures && (
+                  <QrCodeSvg
+                    value={kepsekQrPayload}
+                    size={54}
+                    label={`QR Tanda Tangan ${school.kepalaSekolahNama}`}
+                  />
+                )}
+              </div>
+              <p className="font-bold underline decoration-1 underline-offset-2 text-center">
+                {school.kepalaSekolahNama || '-'}
+              </p>
+              <p className="text-center">NIP. {school.kepalaSekolahNip || '-'}</p>
             </div>
-            <p className="font-bold underline decoration-1 underline-offset-2 text-center">
-              {school.kepalaSekolahNama || '-'}
-            </p>
-            <p className="text-center">NIP. {school.kepalaSekolahNip || '-'}</p>
-          </div>
+          )}
         </div>
       </div>
 

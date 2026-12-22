@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Download,
   FileSpreadsheet,
+  FileText,
   ListChecks,
   Plus,
   Printer,
@@ -15,6 +16,9 @@ import {
   Upload,
   UserPlus,
 } from 'lucide-react';
+import { KelasXFormatPanel } from './KelasXFormatPanel';
+import { KotaTanggalEditor } from './KotaTanggalEditor';
+import { loadKotaTanggalOverride, saveKotaTanggalOverride } from '../utils/kotaTanggal';
 import {
   buildKurikulumMerdekaFaseFSubjects,
   getDefaultRaporEnrolledSubjectIds,
@@ -54,6 +58,7 @@ interface FinalReportInputViewProps {
   onUpdateSubjects?: (subjects: Subject[]) => void;
   onSaveSubjectsNow?: (subjects: Subject[]) => Promise<void>;
   onPrintFinalReport?: (studentId: string) => void;
+  onUpdateKotaTanggal?: (nextKotaTanggal: string) => void;
   printActionLabel?: string;
   externalTarget?: { mode: 'new' | 'existing'; studentId?: string; nonce: number } | null;
 }
@@ -314,13 +319,33 @@ export function FinalReportInputView({
   onUpdateSubjects,
   onSaveSubjectsNow,
   onPrintFinalReport,
+  onUpdateKotaTanggal,
   printActionLabel,
   externalTarget,
 }: FinalReportInputViewProps) {
   const [inputMode, setInputMode] = useState<'single' | 'batch'>('single');
-  const [entryTarget, setEntryTarget] = useState<'new' | 'existing'>('new');
+  const [entryTarget, setEntryTarget] = useState<'new' | 'existing' | 'kelas_x'>('new');
   const [selectedExistingId, setSelectedExistingId] = useState<string>(students[0]?.id ?? '');
   const [autoSyncCompetency, setAutoSyncCompetency] = useState(true);
+  const [localKotaTanggal, setLocalKotaTanggal] = useState<string | null>(() =>
+    onUpdateKotaTanggal ? null : loadKotaTanggalOverride()
+  );
+
+  const effectiveKotaTanggal = localKotaTanggal ?? school.kotaTanggal;
+  const effectiveSchoolConfig = useMemo(
+    () => ({ ...school, kotaTanggal: effectiveKotaTanggal }),
+    [school, effectiveKotaTanggal]
+  );
+
+  function handleSaveKotaTanggal(nextKotaTanggal: string) {
+    saveKotaTanggalOverride(nextKotaTanggal);
+    if (onUpdateKotaTanggal) {
+      setLocalKotaTanggal(null);
+      onUpdateKotaTanggal(nextKotaTanggal);
+    } else {
+      setLocalKotaTanggal(nextKotaTanggal);
+    }
+  }
 
   const defaultKelas =
     selectedClass !== 'ALL' ? selectedClass : availableClasses[0] || school.kelas || 'XI-1';
@@ -677,7 +702,7 @@ export function FinalReportInputView({
     }
   }
 
-  function handleSwitchTarget(nextTarget: 'new' | 'existing') {
+  function handleSwitchTarget(nextTarget: 'new' | 'existing' | 'kelas_x') {
     setEntryTarget(nextTarget);
     setStatusMessage(null);
     setErrorMessage(null);
@@ -1192,9 +1217,9 @@ export function FinalReportInputView({
   const ekskulRows = draft.ekstrakurikuler ?? [];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 print:space-y-0">
       {/* Top Mode Bar */}
-      <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-4">
+      <div className="no-print bg-white border border-slate-200 rounded-lg p-4 space-y-4">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
           <div className="inline-flex items-center p-1 bg-slate-100 rounded-md self-start">
             <button
@@ -1252,9 +1277,9 @@ export function FinalReportInputView({
       {inputMode === 'single' ? (
         <>
           {/* Target Selector & Action Strip */}
-          <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          <div className="no-print bg-white border border-slate-200 rounded-lg p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-3">
-              <div className="inline-flex items-center p-1 bg-slate-100 rounded-md">
+              <div className="inline-flex flex-wrap items-center p-1 bg-slate-100 rounded-md gap-0.5">
                 <button
                   type="button"
                   onClick={() => handleSwitchTarget('new')}
@@ -1277,6 +1302,18 @@ export function FinalReportInputView({
                   }`}
                 >
                   Perbarui Siswa Ada
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchTarget('kelas_x')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                    entryTarget === 'kelas_x'
+                      ? 'bg-white text-blue-900 shadow-xs font-semibold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  Format Kelas X (2 Hal)
                 </button>
               </div>
 
@@ -1311,77 +1348,100 @@ export function FinalReportInputView({
                 </>
               )}
 
-              <div className="flex items-center gap-3 text-xs text-slate-500 pl-1">
-                <span>
-                  Rata-rata:{' '}
-                  <strong className="font-mono-num text-slate-900">
-                    {formatScore(summaryStats.average)}
-                  </strong>
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  Mapel Terisi:{' '}
-                  <strong className="font-mono-num text-slate-900">
-                    {summaryStats.completedCount}/{summaryStats.totalSubjects}
-                  </strong>
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  Format Cetak:{' '}
-                  <strong className="font-mono-num text-slate-900">
-                    {summaryStats.pageCount} Halaman
-                  </strong>
-                </span>
-              </div>
+              {entryTarget !== 'kelas_x' && (
+                <div className="flex items-center gap-3 text-xs text-slate-500 pl-1">
+                  <span>
+                    Rata-rata:{' '}
+                    <strong className="font-mono-num text-slate-900">
+                      {formatScore(summaryStats.average)}
+                    </strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Mapel Terisi:{' '}
+                    <strong className="font-mono-num text-slate-900">
+                      {summaryStats.completedCount}/{summaryStats.totalSubjects}
+                    </strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Format Cetak:{' '}
+                    <strong className="font-mono-num text-slate-900">
+                      {summaryStats.pageCount} Halaman
+                    </strong>
+                  </span>
+                </div>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleAutoFillAllDescriptions}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-blue-700" />
-                Lengkapi Capaian &amp; Deskripsi
-              </button>
-
-              {entryTarget === 'new' && (
+            {entryTarget !== 'kelas_x' && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() =>
-                    setDraft(createBlankStudentDraft(school, subjects, defaultKelas))
-                  }
+                  onClick={handleAutoFillAllDescriptions}
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Kosongkan Form
+                  <Sparkles className="w-3.5 h-3.5 text-blue-700" />
+                  Lengkapi Capaian &amp; Deskripsi
                 </button>
-              )}
 
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void saveCurrentForm(false)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {saving ? 'Menyimpan...' : 'Simpan Data Rapor Jadi'}
-              </button>
+                {entryTarget === 'new' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft(createBlankStudentDraft(school, subjects, defaultKelas))
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Kosongkan Form
+                  </button>
+                )}
 
-              {onPrintFinalReport && (
                 <button
                   type="button"
                   disabled={saving}
-                  onClick={() => void saveCurrentForm(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                  onClick={() => void saveCurrentForm(false)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
                 >
-                  <Printer className="w-3.5 h-3.5" />
-                  {printActionLabel || `Simpan & Cetak ${summaryStats.pageCount} Halaman`}
+                  <Save className="w-3.5 h-3.5" />
+                  {saving ? 'Menyimpan...' : 'Simpan Data Rapor Jadi'}
                 </button>
-              )}
-            </div>
+
+                {onPrintFinalReport && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void saveCurrentForm(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    {printActionLabel || `Simpan & Cetak ${summaryStats.pageCount} Halaman`}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
+          {entryTarget === 'kelas_x' ? (
+            <KelasXFormatPanel
+              students={students}
+              subjects={subjects}
+              school={effectiveSchoolConfig}
+              selectedClass={selectedClass}
+              availableClasses={availableClasses}
+              waliKelasAccounts={waliKelasAccounts}
+              selectedExistingId={selectedExistingId}
+              onSelectClass={onSelectClass}
+              onSelectExistingId={setSelectedExistingId}
+              onCreateStudentReport={onCreateStudentReport}
+              onSaveExistingStudent={onSaveExistingStudent}
+              onUpdateKotaTanggal={handleSaveKotaTanggal}
+              onStatus={setStatusMessage}
+              onError={setErrorMessage}
+            />
+          ) : (
+            <>
           {/* HALAMAN 1: Identitas + LAPORAN HASIL BELAJAR + Mata Pelajaran Wajib */}
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-2 bg-slate-50/70">
@@ -2073,9 +2133,10 @@ export function FinalReportInputView({
 
               <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-600">
-                  <span>
-                    Kota/Tanggal: <strong className="text-slate-900">{school.kotaTanggal}</strong>
-                  </span>
+                  <KotaTanggalEditor
+                    value={effectiveKotaTanggal}
+                    onSave={handleSaveKotaTanggal}
+                  />
                   <span>
                     Wali Kelas:{' '}
                     <strong className="text-slate-900">{effectiveWaliName}</strong> (NIP{' '}
@@ -2112,6 +2173,8 @@ export function FinalReportInputView({
               </div>
             </div>
           </div>
+            </>
+          )}
         </>
       ) : (
         /* Mode B: Batch Excel / Paste Import for Finalized Report Cards */

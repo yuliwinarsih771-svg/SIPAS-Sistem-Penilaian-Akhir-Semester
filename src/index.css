@@ -48,7 +48,7 @@
 
 @media print {
   @page {
-    margin: 10mm 12mm 10mm 12mm;
+    margin: 0;
   }
 
   html,
@@ -60,6 +60,8 @@
     overflow: visible !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
   }
 
   .no-print {
@@ -72,14 +74,12 @@
     margin: 0 !important;
     background: transparent !important;
     overflow: visible !important;
+    border-radius: 0 !important;
   }
 
   .report-sheet {
-    width: 100% !important;
-    max-width: none !important;
-    min-height: 274mm;
+    box-sizing: border-box !important;
     margin: 0 !important;
-    padding: 0 !important;
     box-shadow: none !important;
     border: none !important;
     color: #000000 !important;
@@ -97,6 +97,11 @@
   .report-sheet:last-child {
     page-break-after: auto;
     break-after: auto;
+  }
+
+  .report-student-bundle:not(:last-child) > .report-sheet:last-child {
+    page-break-after: always;
+    break-after: page;
   }
 
   .report-sheet tr {

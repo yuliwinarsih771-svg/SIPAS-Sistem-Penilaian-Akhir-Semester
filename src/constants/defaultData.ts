@@ -97,6 +97,95 @@ const DEFAULT_CHECKED_PILIHAN_NAMES = new Set([
   'sejarah tingkat lanjut',
 ]);
 
+export const IPA_COMBINED_SUBJECT_ID = 'ipa';
+export const IPA_COMBINED_SUBJECT_NAME = 'Ilmu Pengetahuan Alam (IPA)';
+
+const IPA_COMPONENT_IDS = new Set(['fisika', 'kimia', 'bio']);
+const IPA_COMPONENT_NAMES = new Set(['fisika', 'kimia', 'biologi']);
+
+export function isIpaCombinedSubject(subj: Subject): boolean {
+  const cleanName = subj.name.trim().toLowerCase();
+  return (
+    subj.id === IPA_COMBINED_SUBJECT_ID ||
+    cleanName === 'ilmu pengetahuan alam (ipa)' ||
+    cleanName === 'ilmu pengetahuan alam' ||
+    cleanName === 'ipa'
+  );
+}
+
+export function isIpaComponentSubject(subj: Subject): boolean {
+  const cleanName = subj.name.trim().toLowerCase();
+  return IPA_COMPONENT_IDS.has(subj.id) || IPA_COMPONENT_NAMES.has(cleanName);
+}
+
+export function getIpaComponentSubjects(subjects: Subject[]): Subject[] {
+  const orderWeight = (subj: Subject): number => {
+    const clean = subj.name.trim().toLowerCase();
+    if (subj.id === 'fisika' || clean === 'fisika') return 1;
+    if (subj.id === 'kimia' || clean === 'kimia') return 2;
+    return 3;
+  };
+  return subjects.filter(isIpaComponentSubject).sort((a, b) => orderWeight(a) - orderWeight(b));
+}
+
+export function buildIpaCombinedSubject(order: number): Subject {
+  return {
+    id: IPA_COMBINED_SUBJECT_ID,
+    name: IPA_COMBINED_SUBJECT_NAME,
+    group: PILIHAN_SUBJECT_GROUP,
+    order,
+    teacherUsername: 'guru_ipa',
+    teacherEmail: '',
+    teacherName: 'Guru IPA (Fisika, Kimia, Biologi)',
+    teacherNip: '',
+  };
+}
+
+export const IPS_COMBINED_SUBJECT_ID = 'ips';
+export const IPS_COMBINED_SUBJECT_NAME = 'Ilmu Pengetahuan Sosial (IPS)';
+
+const IPS_COMPONENT_IDS = new Set(['sejarah', 'ekonomi', 'sosiologi', 'geo']);
+const IPS_COMPONENT_NAMES = new Set(['sejarah', 'ekonomi', 'sosiologi', 'geografi']);
+
+export function isIpsCombinedSubject(subj: Subject): boolean {
+  const cleanName = subj.name.trim().toLowerCase();
+  return (
+    subj.id === IPS_COMBINED_SUBJECT_ID ||
+    cleanName === 'ilmu pengetahuan sosial (ips)' ||
+    cleanName === 'ilmu pengetahuan sosial' ||
+    cleanName === 'ips'
+  );
+}
+
+export function isIpsComponentSubject(subj: Subject): boolean {
+  const cleanName = subj.name.trim().toLowerCase();
+  return IPS_COMPONENT_IDS.has(subj.id) || IPS_COMPONENT_NAMES.has(cleanName);
+}
+
+export function getIpsComponentSubjects(subjects: Subject[]): Subject[] {
+  const orderWeight = (subj: Subject): number => {
+    const clean = subj.name.trim().toLowerCase();
+    if (subj.id === 'sejarah' || clean === 'sejarah') return 1;
+    if (subj.id === 'ekonomi' || clean === 'ekonomi') return 2;
+    if (subj.id === 'sosiologi' || clean === 'sosiologi') return 3;
+    return 4;
+  };
+  return subjects.filter(isIpsComponentSubject).sort((a, b) => orderWeight(a) - orderWeight(b));
+}
+
+export function buildIpsCombinedSubject(order: number): Subject {
+  return {
+    id: IPS_COMBINED_SUBJECT_ID,
+    name: IPS_COMBINED_SUBJECT_NAME,
+    group: PILIHAN_SUBJECT_GROUP,
+    order,
+    teacherUsername: 'guru_ips',
+    teacherEmail: '',
+    teacherName: 'Guru IPS',
+    teacherNip: '',
+  };
+}
+
 const DEFAULT_UNCHECKED_PILIHAN_IDS = new Set([
   'sosiologi',
   'bindo_lanjut',
@@ -104,6 +193,8 @@ const DEFAULT_UNCHECKED_PILIHAN_IDS = new Set([
   'fisika',
   'kimia',
   'informatika',
+  IPA_COMBINED_SUBJECT_ID,
+  IPS_COMBINED_SUBJECT_ID,
 ]);
 
 const DEFAULT_UNCHECKED_PILIHAN_NAMES = new Set([
@@ -113,6 +204,12 @@ const DEFAULT_UNCHECKED_PILIHAN_NAMES = new Set([
   'fisika',
   'kimia',
   'informatika',
+  'ilmu pengetahuan alam (ipa)',
+  'ilmu pengetahuan alam',
+  'ipa',
+  'ilmu pengetahuan sosial (ips)',
+  'ilmu pengetahuan sosial',
+  'ips',
 ]);
 
 export function isPilihanSubject(subj: Subject): boolean {
@@ -179,6 +276,8 @@ export function buildKurikulumMerdekaFaseFSubjects(existingSubjects: Subject[]):
     makeEntry('geo', 'Geografi', PILIHAN_SUBJECT_GROUP, 18, 'guru_geo', 'Guru Geografi'),
     makeEntry('informatika', 'Informatika', PILIHAN_SUBJECT_GROUP, 19, 'guru_informatika', 'Guru Informatika'),
     makeEntry('sejarah_lanjut', 'Sejarah Tingkat Lanjut', PILIHAN_SUBJECT_GROUP, 20, 'guru_sejarah_lanjut', 'Guru Sejarah Lanjut'),
+    makeEntry(IPA_COMBINED_SUBJECT_ID, IPA_COMBINED_SUBJECT_NAME, PILIHAN_SUBJECT_GROUP, 21, 'guru_ipa', 'Guru IPA (Fisika, Kimia, Biologi)'),
+    makeEntry(IPS_COMBINED_SUBJECT_ID, IPS_COMBINED_SUBJECT_NAME, PILIHAN_SUBJECT_GROUP, 22, 'guru_ips', 'Guru IPS'),
   ];
 
   const includedIds = new Set(presetList.map((s) => s.id));
@@ -250,6 +349,14 @@ export function resolveRaporAkhirSubjects(existingSubjects: Subject[]): Subject[
         teacherName: 'Guru Sejarah Lanjut',
         teacherNip: '',
       });
+    }
+    const hasIpa = appended.some(isIpaCombinedSubject);
+    if (!hasIpa) {
+      appended.push(buildIpaCombinedSubject(appended.length + 1));
+    }
+    const hasIps = appended.some(isIpsCombinedSubject);
+    if (!hasIps) {
+      appended.push(buildIpsCombinedSubject(appended.length + 1));
     }
     return appended;
   }

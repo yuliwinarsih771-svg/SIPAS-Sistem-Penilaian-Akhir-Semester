@@ -1,11 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import {
-  BookOpen,
   ChevronDown,
   Eye,
   EyeOff,
-  KeyRound,
   Lock,
   LogIn,
   ShieldCheck,
@@ -21,7 +19,6 @@ import {
 } from '../services/apiClient';
 import { AuthUser } from '../types/sas';
 import { cacheAppBrand, CachedAppBrand, getCachedAppBrand } from '../utils/appBrand';
-import { AppBrandLogo } from './AppBrandLogo';
 
 interface LoginScreenProps {
   onAuthenticated: (user: AuthUser) => void;
@@ -39,7 +36,7 @@ const SEMESTER_OPTIONS = [
 export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
   const [status, setStatus] = useState<AuthStatusResponse | null>(null);
   const [mode, setMode] = useState<'login' | 'setup'>('login');
-  const [activeModal, setActiveModal] = useState<'panduan' | 'reset' | null>(null);
+  const [showResetModal, setShowResetModal] = useState(false);
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -51,8 +48,6 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
   const [brand, setBrand] = useState<CachedAppBrand>(() => getCachedAppBrand());
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const usernameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     document.title = `${brand.appName} — Penilaian Sumatif & Cetak Laporan Siswa`;
@@ -82,13 +77,13 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
   }, []);
 
   useEffect(() => {
-    if (!activeModal) return;
+    if (!showResetModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setActiveModal(null);
+      if (e.key === 'Escape') setShowResetModal(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeModal]);
+  }, [showResetModal]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -170,130 +165,9 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
     !status?.adminClaimed &&
     !status?.envPasscodeActive;
 
-  function focusLoginForm() {
-    setActiveModal(null);
-    usernameInputRef.current?.focus();
-    usernameInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }
-
   return (
-    <div className="min-h-screen bg-[#F5F7FA] text-slate-900 flex flex-col">
-      {/* Top Steel-Blue Navigation Bar (Matches Uploaded Reference) */}
-      <header className="w-full bg-[#6C87A4] text-white sticky top-0 z-30 shadow-xs">
-        <div className="w-full px-3 sm:px-5 h-[52px] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <svg
-                viewBox="0 0 36 36"
-                aria-hidden="true"
-                className="w-8 h-8 shrink-0"
-              >
-                <circle cx="18" cy="18" r="17" fill="#FFFFFF" />
-                <circle cx="18" cy="18" r="14.5" fill="#0B63B6" />
-                <polygon
-                  points="18,7 20.4,13.6 27.5,13.8 21.8,18.1 23.8,24.8 18,20.8 12.2,24.8 14.2,18.1 8.5,13.8 15.6,13.6"
-                  fill="#FDE047"
-                />
-                <circle cx="18" cy="17.8" r="4.2" fill="#FFFFFF" />
-                <path
-                  d="M12.5 23.5c1.8-1.4 9.2-1.4 11 0"
-                  stroke="#FFFFFF"
-                  strokeWidth="1.6"
-                  fill="none"
-                  strokeLinecap="round"
-                />
-              </svg>
-              <div className="leading-tight min-w-0 hidden sm:block">
-                <p className="text-[13px] font-bold tracking-tight text-white whitespace-nowrap">
-                  Kemendikdasmen
-                </p>
-                <p className="text-[10px] text-white/90 whitespace-nowrap">
-                  Direktorat Sekolah Menengah Atas
-                </p>
-              </div>
-            </div>
-
-            <div className="hidden sm:block w-px h-6 bg-white/25 shrink-0" aria-hidden="true" />
-
-            <div className="flex items-center gap-2 min-w-0">
-              <AppBrandLogo
-                appName={brand.appName}
-                logoUrl={brand.appLogoUrl}
-                logoPreset={brand.appLogoPreset}
-                logoColor={brand.appLogoColor}
-                size="sm"
-              />
-              <span className="text-sm font-bold text-white truncate whitespace-nowrap">
-                {brand.appName}
-              </span>
-            </div>
-          </div>
-
-          <nav
-            aria-label="Menu halaman masuk"
-            className="flex items-center gap-3 sm:gap-5 text-xs font-semibold shrink-0"
-          >
-            <button
-              type="button"
-              onClick={focusLoginForm}
-              className="inline-flex items-center gap-1.5 text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 min-h-[40px]"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>Masuk</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveModal('panduan')}
-              className="inline-flex items-center gap-1.5 text-[#FDE047] hover:text-yellow-200 hover:underline underline-offset-4 whitespace-nowrap shrink-0 min-h-[40px]"
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Panduan Aplikasi</span>
-              <span className="sm:hidden">Panduan</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveModal('reset')}
-              className="inline-flex items-center gap-1.5 text-[#FDE047] hover:text-yellow-200 hover:underline underline-offset-4 whitespace-nowrap shrink-0 min-h-[40px]"
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Reset Password</span>
-              <span className="md:hidden">Reset</span>
-            </button>
-          </nav>
-        </div>
-      </header>
-
-      {/* Main Split-Screen Layout (Matches Reference Banner + White Right Login Card) */}
-      <main className="flex-1 grid grid-cols-1 lg:grid-cols-12 items-stretch">
-        {/* Left Official Banner Panel — exact SVG crop of the uploaded reference artwork (excludes top bar & right form) */}
-        <section
-          aria-label="Banner Aplikasi e-Rapor SMA"
-          className="lg:col-span-8 bg-white flex flex-col justify-between relative overflow-hidden border-b lg:border-b-0 lg:border-r border-slate-200"
-        >
-          <div className="flex-1 flex items-end justify-center bg-white w-full">
-            <svg
-              viewBox="0 60 1278 717"
-              preserveAspectRatio="xMidYMax meet"
-              role="img"
-              aria-label="Kemendikdasmen Direktorat Sekolah Menengah Atas — Aplikasi e-Rapor SMA"
-              className="w-full h-auto max-h-[calc(100vh-76px)] block"
-            >
-              <image
-                href="/assets/aistudio/login_e36daf74.jpg"
-                x="0"
-                y="0"
-                width="1910"
-                height="777"
-              />
-            </svg>
-          </div>
-          {/* Bottom slate-green accent bar filling taller desktop monitors seamlessly */}
-          <div className="h-3 lg:h-6 bg-[#64736C] w-full shrink-0" aria-hidden="true" />
-        </section>
-
-        {/* Right Clean Login Panel */}
-        <section className="lg:col-span-4 bg-white flex flex-col justify-start lg:justify-center p-4 sm:p-6 lg:p-5">
-          <div className="w-full max-w-[460px] mx-auto bg-white border border-slate-200 rounded-md shadow-2xs p-5 sm:p-6 space-y-5">
+    <div className="min-h-screen bg-[#F5F7FA] text-slate-900 flex flex-col justify-center items-center p-4 sm:p-6">
+      <div className="w-full max-w-[440px] bg-white border border-slate-200 rounded-md shadow-2xs p-5 sm:p-7 space-y-5">
             {/* Header Title */}
             <div className="space-y-2.5 text-center">
               <div className="inline-flex items-center justify-center gap-2 text-slate-800">
@@ -386,7 +260,6 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
                   Username
                 </label>
                 <input
-                  ref={usernameInputRef}
                   id="login-username"
                   type="text"
                   required
@@ -477,7 +350,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
               <div className="flex justify-end pt-0.5">
                 <button
                   type="button"
-                  onClick={() => setActiveModal('reset')}
+                  onClick={() => setShowResetModal(true)}
                   className="text-xs font-medium text-[#2563EB] hover:underline underline-offset-2"
                 >
                   Lupa Password ?
@@ -543,80 +416,10 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
                 dapat langsung masuk menggunakan Google untuk sinkronisasi otomatis antar perangkat.
               </p>
             </div>
-          </div>
-        </section>
-      </main>
-
-      {/* Modal: Panduan Aplikasi */}
-      {activeModal === 'panduan' && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="modal-panduan-title"
-        >
-          <div
-            className="fixed inset-0"
-            onClick={() => setActiveModal(null)}
-            aria-hidden="true"
-          />
-          <div className="relative z-10 w-full max-w-md bg-white border border-slate-200 rounded-md shadow-xl overflow-hidden">
-            <div className="px-5 py-3.5 bg-[#6C87A4] text-white flex items-center justify-between gap-3">
-              <h2 id="modal-panduan-title" className="text-sm font-bold">
-                Panduan Login Aplikasi
-              </h2>
-              <button
-                type="button"
-                onClick={() => setActiveModal(null)}
-                aria-label="Tutup panduan"
-                className="w-8 h-8 rounded flex items-center justify-center hover:bg-white/15"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-5 space-y-3 text-xs text-slate-700 leading-relaxed">
-              <div>
-                <p className="font-semibold text-slate-900">1. Admin &amp; Akun Google Terdaftar</p>
-                <p>
-                  Klik tombol <strong>Masuk via Google</strong> agar langsung terhubung ke 1
-                  database Cloud sekolah di semua perangkat.
-                </p>
-              </div>
-              <div>
-                <p className="font-semibold text-slate-900">
-                  2. Guru Mapel, Wali Kelas, &amp; Akun Input Rapor
-                </p>
-                <p>
-                  Masukkan <strong>Username</strong> dan <strong>Password</strong> yang diberikan
-                  oleh Admin sekolah, lalu klik tombol <strong>Masuk</strong>.
-                </p>
-              </div>
-              <div>
-                <p className="font-semibold text-slate-900">
-                  3. Sinkronisasi Akun Personal (Tanpa Google)
-                </p>
-                <p>
-                  Setelah menginput nilai melalui akun Username Login, gunakan fitur{' '}
-                  <strong>Salin Kode Sinkron</strong> atau <strong>Unduh Paket (.json)</strong> di
-                  dalam portal untuk dikirim ke Admin.
-                </p>
-              </div>
-              <div className="pt-2 flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => setActiveModal(null)}
-                  className="min-h-[38px] px-4 rounded-sm bg-[#6C87A4] hover:bg-[#5B7591] text-white font-semibold"
-                >
-                  Mengerti
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      </div>
 
       {/* Modal: Reset Password */}
-      {activeModal === 'reset' && (
+      {showResetModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
           role="dialog"
@@ -625,7 +428,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
         >
           <div
             className="fixed inset-0"
-            onClick={() => setActiveModal(null)}
+            onClick={() => setShowResetModal(false)}
             aria-hidden="true"
           />
           <div className="relative z-10 w-full max-w-md bg-white border border-slate-200 rounded-md shadow-xl overflow-hidden">
@@ -635,7 +438,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
               </h2>
               <button
                 type="button"
-                onClick={() => setActiveModal(null)}
+                onClick={() => setShowResetModal(false)}
                 aria-label="Tutup informasi reset password"
                 className="w-8 h-8 rounded flex items-center justify-center hover:bg-white/15"
               >
@@ -656,7 +459,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
               <div className="pt-2 flex justify-end">
                 <button
                   type="button"
-                  onClick={() => setActiveModal(null)}
+                  onClick={() => setShowResetModal(false)}
                   className="min-h-[38px] px-4 rounded-sm bg-[#6C87A4] hover:bg-[#5B7591] text-white font-semibold"
                 >
                   Tutup

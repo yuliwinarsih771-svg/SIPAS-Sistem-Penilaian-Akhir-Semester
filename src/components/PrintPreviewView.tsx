@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Loader2, Minus, Plus, Printer, Type } from 'lucide-react';
+import { Download, Loader2, Minus, Plus, Save, Type } from 'lucide-react';
 import {
   DEFAULT_REPORT_FONT_SIZE,
   REPORT_FONT_SIZE_OPTIONS,
@@ -16,7 +16,23 @@ import {
   Subject,
   WaliKelasAccount,
 } from '../types/sas';
+import { loadKelasXReportMeta } from '../utils/kelasXReportMeta';
+import {
+  KsSignaturePosition,
+  PrintLayoutSettings,
+  ShowWaliNameMode,
+  SignatureMode,
+  applySignatureModeToPrintOptions,
+  clampFirstPageNumber,
+  clampMarginMm,
+  deriveSignatureMode,
+  loadPrintLayoutSettings,
+  savePrintLayoutSettings,
+} from '../utils/printLayoutSettings';
+import { loadKotaTanggalOverride, saveKotaTanggalOverride } from '../utils/kotaTanggal';
+import { KotaTanggalEditor } from './KotaTanggalEditor';
 import { PrintableFinalReportSheet } from './PrintableFinalReportSheet';
+import { PrintableKelasXReportSheet } from './PrintableKelasXReportSheet';
 import { PrintableReportSheet } from './PrintableReportSheet';
 
 function hasFinalReportInputsOnly(st: Student): boolean {
@@ -45,6 +61,7 @@ interface PrintPreviewViewProps {
   onSelectClass: (className: string) => void;
   onSelectStudent: (studentId: string) => void;
   onUpdatePrintOptions: (updated: PrintOptions) => void;
+  onUpdateKotaTanggal?: (nextKotaTanggal: string) => void;
 }
 
 function sanitizeFileSegment(raw: string, fallback: string): string {
@@ -68,14 +85,40 @@ export function PrintPreviewView({
   onSelectClass,
   onSelectStudent,
   onUpdatePrintOptions,
+  onUpdateKotaTanggal,
 }: PrintPreviewViewProps) {
   const [printScope, setPrintScope] = useState<'single' | 'all'>('single');
-  const [startPageNo, setStartPageNo] = useState<number>(1);
+  const [layoutSettings, setLayoutSettings] = useState<PrintLayoutSettings>(() =>
+    loadPrintLayoutSettings()
+  );
+  const [localKotaTanggal, setLocalKotaTanggal] = useState<string | null>(() =>
+    onUpdateKotaTanggal ? null : loadKotaTanggalOverride()
+  );
+  const effectiveKotaTanggal = localKotaTanggal ?? school.kotaTanggal;
+
+  function handleSaveKotaTanggal(nextKotaTanggal: string) {
+    saveKotaTanggalOverride(nextKotaTanggal);
+    if (onUpdateKotaTanggal) {
+      setLocalKotaTanggal(null);
+      onUpdateKotaTanggal(nextKotaTanggal);
+    } else {
+      setLocalKotaTanggal(nextKotaTanggal);
+    }
+  }
+  const [useKelasXFormat, setUseKelasXFormat] = useState<boolean>(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [printBlockedHint, setPrintBlockedHint] = useState(false);
   const explicitSumatifChoiceRef = useRef<boolean>(false);
+
+  const updateLayoutSettings = (patch: Partial<PrintLayoutSettings>) => {
+    setLayoutSettings((prev) => {
+      const next: PrintLayoutSettings = { ...prev, ...patch };
+      savePrintLayoutSettings(next);
+      return next;
+    });
+  };
 
   const personalEntryByStudentId = useMemo(() => {
     const map = new Map<string, InputRaporEntry>();
@@ -91,6 +134,7 @@ export function PrintPreviewView({
   const rawReportFormat: ReportFormat =
     printOptions.reportFormat === 'rapor_akhir' ? 'rapor_akhir' : 'sumatif';
   const currentFontSize = normalizeReportFontSize(printOptions.fontSize);
+  const signatureMode = deriveSignatureMode(printOptions);
 
   function handleChangeFontSize(nextSize: number) {
     onUpdatePrintOptions({
@@ -109,7 +153,9 @@ export function PrintPreviewView({
     rawClassStudents.find((s) => s.id === selectedStudentId) ?? rawClassStudents[0];
 
   const shouldAutoRaporAkhir = useMemo(() => {
-    if (rawReportFormat === 'rapor_akhir' || explicitSumatifChoiceRef.current) return false;
+    if (useKelasXFormat || rawReportFormat === 'rapor_akhir' || explicitSumatifChoiceRef.current) {
+      return false;
+    }
     if (printScope === 'single' && rawSelectedStudent) {
       return hasFinalReportInputsOnly(rawSelectedStudent);
     }
@@ -120,7 +166,7 @@ export function PrintPreviewView({
         Object.values(s.scores ?? {}).some((arr) => Array.isArray(arr) && arr.length > 0)
       )
     );
-  }, [rawReportFormat, printScope, rawSelectedStudent, rawClassStudents]);
+  }, [useKelasXFormat, rawReportFormat, printScope, rawSelectedStudent, rawClassStudents]);
 
   const reportFormat: ReportFormat = shouldAutoRaporAkhir ? 'rapor_akhir' : rawReportFormat;
 
@@ -134,18 +180,21 @@ export function PrintPreviewView({
   }, [shouldAutoRaporAkhir]);
 
   const effectiveSubjects = useMemo(
-    () => (reportFormat === 'rapor_akhir' ? resolveRaporAkhirSubjects(subjects) : subjects),
-    [reportFormat, subjects]
+    () =>
+      useKelasXFormat || reportFormat === 'rapor_akhir'
+        ? resolveRaporAkhirSubjects(subjects)
+        : subjects,
+    [useKelasXFormat, reportFormat, subjects]
   );
 
   const effectiveStudents = useMemo(
     () =>
-      reportFormat === 'rapor_akhir'
+      useKelasXFormat || reportFormat === 'rapor_akhir'
         ? students.map((s) =>
             normalizeStudentEnrollmentForRapor(s, subjects, effectiveSubjects)
           )
         : students,
-    [reportFormat, students, subjects, effectiveSubjects]
+    [useKelasXFormat, reportFormat, students, subjects, effectiveSubjects]
   );
 
   const classStudents =
@@ -160,8 +209,16 @@ export function PrintPreviewView({
   const sheetsToRender =
     printScope === 'all' ? classStudents : selectedStudent ? [selectedStudent] : [];
 
+  const activeFormatKey: 'sumatif' | 'rapor_akhir' | 'kelas_x' = useKelasXFormat
+    ? 'kelas_x'
+    : reportFormat;
+
   function buildExportFilename(): string {
-    const prefix = reportFormat === 'rapor_akhir' ? 'Rapor' : 'Laporan_Sumatif';
+    const prefix = useKelasXFormat
+      ? 'Rapor_Kelas_X'
+      : reportFormat === 'rapor_akhir'
+        ? 'Rapor'
+        : 'Laporan_Sumatif';
     if (printScope === 'single' && selectedStudent) {
       return `${prefix}_${sanitizeFileSegment(selectedStudent.name, 'Siswa')}_${sanitizeFileSegment(
         selectedStudent.kelas || school.kelas,
@@ -173,6 +230,20 @@ export function PrintPreviewView({
         ? 'Semua_Kelas'
         : `Kelas_${sanitizeFileSegment(selectedClass, 'Semua')}`;
     return `${prefix}_${scopeLabel}.pdf`;
+  }
+
+  function handleGenerateClassReports() {
+    setActionError(null);
+    setPrintBlockedHint(false);
+    if (classStudents.length === 0) {
+      setActionError('Tidak ada siswa pada kelas yang dipilih.');
+      return;
+    }
+    setPrintScope('all');
+    const classLabel = selectedClass === 'ALL' ? 'Semua Kelas' : `Kelas ${selectedClass}`;
+    setActionNotice(
+      `Rapor ${classLabel} berhasil digenerate (${classStudents.length} siswa · ${printOptions.paperSize}, mulai halaman ${layoutSettings.firstPageNumber}). Siap dicetak.`
+    );
   }
 
   function handlePrint() {
@@ -225,6 +296,12 @@ export function PrintPreviewView({
       return;
     }
 
+    if (useKelasXFormat) {
+      // PrintableKelasXReportSheet uses browser print directly so 2-page layout matches exact scan
+      handlePrint();
+      return;
+    }
+
     setExportingPdf(true);
     setActionError(null);
     setActionNotice(null);
@@ -235,12 +312,13 @@ export function PrintPreviewView({
       const fileName = buildExportFilename();
       const totalPages = exportVectorReportPdf({
         students: sheetsToRender,
-        school,
+        school: { ...school, kotaTanggal: effectiveKotaTanggal },
         subjects: effectiveSubjects,
         printOptions: { ...printOptions, reportFormat },
         waliKelasAccounts,
-        startPageNumber: startPageNo,
+        startPageNumber: layoutSettings.firstPageNumber,
         fileName,
+        layoutSettings,
       });
       setActionNotice(
         `File PDF vektor "${fileName}" (${totalPages} halaman ${printOptions.paperSize}) berhasil diunduh.`
@@ -256,7 +334,7 @@ export function PrintPreviewView({
 
   if (students.length === 0) {
     return (
-      <div className="bg-white border border-slate-200 rounded-lg p-10 text-center">
+      <div className="bg-white border border-slate-200 rounded-md p-10 text-center">
         <p className="text-sm font-medium text-slate-700">
           Tidak ada data siswa untuk dicetak.
         </p>
@@ -267,273 +345,475 @@ export function PrintPreviewView({
     );
   }
 
+  const labelClass = 'block text-xs font-semibold text-slate-700 mb-1.5';
+  const fieldClass =
+    'w-full px-3 py-2 text-xs text-slate-800 bg-white border border-slate-300 rounded focus:outline-none focus:border-[#58728f] focus:ring-1 focus:ring-[#58728f]/20 transition-colors';
+
   return (
-    <div className="space-y-6 print:space-y-0">
-      {/* Dynamic @page paper size matching user selection */}
-      <style media="print">{`
-        @page {
-          size: ${printOptions.paperSize === 'F4' ? '215mm 330mm' : 'A4 portrait'};
+    <div className="space-y-4 print:space-y-0">
+      {/* Dynamic paper size and user-configured margins applied identically to screen preview & print */}
+      <style>{`
+        .print-preview-desk .report-sheet {
+          width: ${printOptions.paperSize === 'F4' ? '215mm' : '210mm'} !important;
+          min-height: ${printOptions.paperSize === 'F4' ? '330mm' : '297mm'} !important;
+          padding-top: ${layoutSettings.marginTopMm}mm !important;
+          padding-right: ${layoutSettings.marginRightMm}mm !important;
+          padding-bottom: ${layoutSettings.marginBottomMm}mm !important;
+          padding-left: ${layoutSettings.marginLeftMm}mm !important;
         }
-        .report-sheet {
-          min-height: ${printOptions.paperSize === 'F4' ? '306mm' : '274mm'};
+        @media print {
+          @page {
+            size: ${printOptions.paperSize === 'F4' ? '215mm 330mm' : '210mm 297mm'};
+            margin: 0;
+          }
+          .print-preview-desk .report-sheet {
+            width: ${printOptions.paperSize === 'F4' ? '215mm' : '210mm'} !important;
+            min-height: ${printOptions.paperSize === 'F4' ? '330mm' : '297mm'} !important;
+            padding-top: ${layoutSettings.marginTopMm}mm !important;
+            padding-right: ${layoutSettings.marginRightMm}mm !important;
+            padding-bottom: ${layoutSettings.marginBottomMm}mm !important;
+            padding-left: ${layoutSettings.marginLeftMm}mm !important;
+          }
         }
       `}</style>
 
-      {/* Print Controls Toolbar (Hidden when printing) */}
-      <div className="no-print bg-white border border-slate-200 rounded-lg p-4 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <select
-              value={selectedClass}
-              onChange={(e) => onSelectClass(e.target.value)}
-              aria-label="Filter Kelas Cetak"
-              className="px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
-            >
-              <option value="ALL">Semua Kelas ({students.length})</option>
-              {availableClasses.map((cls) => (
-                <option key={cls} value={cls}>
-                  Kelas {cls}
-                </option>
-              ))}
-            </select>
+      {/* Card 1: CETAK NILAI RAPOR SISWA + Pengaturan Hasil Cetak */}
+      <div className="no-print bg-white border border-slate-200 rounded-md shadow-xs overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200">
+          <h2 className="text-sm font-semibold tracking-wide text-slate-700 uppercase">
+            Cetak Nilai Rapor Siswa
+          </h2>
+        </div>
 
-            <div className="inline-flex items-center p-1 bg-slate-100 rounded-md">
-              <button
-                type="button"
-                onClick={() => setPrintScope('single')}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                  printScope === 'single'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Siswa Terpilih
-              </button>
-              <button
-                type="button"
-                onClick={() => setPrintScope('all')}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                  printScope === 'all'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {selectedClass === 'ALL'
-                  ? `Semua Siswa (${classStudents.length} Lembar)`
-                  : `Semua Siswa ${selectedClass} (${classStudents.length} Lembar)`}
-              </button>
+        <div className="px-5 py-4 space-y-5">
+          <div>
+            <h3 className="text-[13px] font-semibold text-slate-700 mb-3.5">
+              Pengaturan Hasil Cetak
+            </h3>
+
+            {/* Baris 1: 6 kolom pengaturan kertas, margin, halaman */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+              <div>
+                <label htmlFor="print-paper-size" className={labelClass}>
+                  Ukuran Kertas:
+                </label>
+                <select
+                  id="print-paper-size"
+                  value={printOptions.paperSize}
+                  onChange={(e) =>
+                    onUpdatePrintOptions({
+                      ...printOptions,
+                      paperSize: e.target.value as 'A4' | 'F4',
+                    })
+                  }
+                  className={fieldClass}
+                >
+                  <option value="A4">A4</option>
+                  <option value="F4">F4 / Folio</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="print-margin-left" className={labelClass}>
+                  Margin Kiri (mm):
+                </label>
+                <input
+                  id="print-margin-left"
+                  type="number"
+                  min={5}
+                  max={45}
+                  value={layoutSettings.marginLeftMm}
+                  onChange={(e) =>
+                    updateLayoutSettings({
+                      marginLeftMm: clampMarginMm(Number(e.target.value), 20),
+                    })
+                  }
+                  className={`${fieldClass} text-center tabular-nums`}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="print-margin-right" className={labelClass}>
+                  Margin Kanan (mm):
+                </label>
+                <input
+                  id="print-margin-right"
+                  type="number"
+                  min={5}
+                  max={45}
+                  value={layoutSettings.marginRightMm}
+                  onChange={(e) =>
+                    updateLayoutSettings({
+                      marginRightMm: clampMarginMm(Number(e.target.value), 20),
+                    })
+                  }
+                  className={`${fieldClass} text-center tabular-nums`}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="print-margin-top" className={labelClass}>
+                  Margin Atas (mm):
+                </label>
+                <input
+                  id="print-margin-top"
+                  type="number"
+                  min={5}
+                  max={45}
+                  value={layoutSettings.marginTopMm}
+                  onChange={(e) =>
+                    updateLayoutSettings({
+                      marginTopMm: clampMarginMm(Number(e.target.value), 20),
+                    })
+                  }
+                  className={`${fieldClass} text-center tabular-nums`}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="print-margin-bottom" className={labelClass}>
+                  Margin Bawah (mm):
+                </label>
+                <input
+                  id="print-margin-bottom"
+                  type="number"
+                  min={5}
+                  max={45}
+                  value={layoutSettings.marginBottomMm}
+                  onChange={(e) =>
+                    updateLayoutSettings({
+                      marginBottomMm: clampMarginMm(Number(e.target.value), 10),
+                    })
+                  }
+                  className={`${fieldClass} text-center tabular-nums`}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="print-first-page" className={labelClass}>
+                  Halaman Pertama:
+                </label>
+                <input
+                  id="print-first-page"
+                  type="number"
+                  min={1}
+                  max={99}
+                  value={layoutSettings.firstPageNumber}
+                  onChange={(e) =>
+                    updateLayoutSettings({
+                      firstPageNumber: clampFirstPageNumber(Number(e.target.value)),
+                    })
+                  }
+                  className={`${fieldClass} text-center tabular-nums`}
+                />
+              </div>
             </div>
 
-            {printScope === 'single' && selectedStudent && (
-              <div className="flex flex-wrap items-center gap-2">
+            {/* Baris 2: 4 kolom tanda tangan & pilih kelas */}
+            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div>
+                <label htmlFor="print-signature-mode" className={labelClass}>
+                  Isi Tanda Tangan:
+                </label>
                 <select
-                  value={selectedStudent.id}
-                  onChange={(e) => {
-                    explicitSumatifChoiceRef.current = false;
-                    onSelectStudent(e.target.value);
-                  }}
-                  className="px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700 min-w-[230px]"
+                  id="print-signature-mode"
+                  value={signatureMode}
+                  onChange={(e) =>
+                    onUpdatePrintOptions(
+                      applySignatureModeToPrintOptions(
+                        e.target.value as SignatureMode,
+                        printOptions
+                      )
+                    )
+                  }
+                  className={fieldClass}
                 >
-                  {classStudents.map((s) => {
-                    const hasPersonal =
-                      personalEntryByStudentId.has(s.id) || Boolean(s.lastInputByUsername);
-                    return (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.kelas} · {s.nis}){hasPersonal ? ' • Personal' : ''}
-                      </option>
-                    );
-                  })}
+                  <option value="none">Tanpa Tanda Tangan</option>
+                  <option value="qr">Dengan QR Code</option>
+                  <option value="parent_line">Garis Tanda Tangan Orang Tua</option>
+                  <option value="both">QR Code + Garis Orang Tua</option>
                 </select>
-                {(selectedStudent.lastInputByUsername ||
-                  personalEntryByStudentId.get(selectedStudent.id)?.accountUsername) && (
-                  <span className="text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded px-2 py-1">
-                    Inputan Akun Personal: @
-                    {selectedStudent.lastInputByUsername ||
-                      personalEntryByStudentId.get(selectedStudent.id)?.accountUsername}
-                  </span>
-                )}
               </div>
+
+              <div>
+                <label htmlFor="print-ks-position" className={labelClass}>
+                  Posisi Tanda Tangan KS:
+                </label>
+                <select
+                  id="print-ks-position"
+                  value={layoutSettings.ksSignaturePosition}
+                  onChange={(e) =>
+                    updateLayoutSettings({
+                      ksSignaturePosition: e.target.value as KsSignaturePosition,
+                    })
+                  }
+                  className={fieldClass}
+                >
+                  <option value="below_wali">Dibawah Wali Kelas</option>
+                  <option value="center">Ditengah (Bawah)</option>
+                  <option value="below_parent">Dibawah Orang Tua</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="print-wali-name" className={labelClass}>
+                  Tampil Nama Wali:
+                </label>
+                <select
+                  id="print-wali-name"
+                  value={layoutSettings.showWaliName}
+                  onChange={(e) =>
+                    updateLayoutSettings({
+                      showWaliName: e.target.value as ShowWaliNameMode,
+                    })
+                  }
+                  className={fieldClass}
+                >
+                  <option value="show">Isi Nama Wali Kelas</option>
+                  <option value="hide">Kosongkan Nama Wali Kelas</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="print-select-class" className={labelClass}>
+                  Pilih Kelas :
+                </label>
+                <select
+                  id="print-select-class"
+                  value={selectedClass}
+                  onChange={(e) => onSelectClass(e.target.value)}
+                  className={fieldClass}
+                >
+                  <option value="ALL">Semua Kelas ({students.length})</option>
+                  {availableClasses.map((cls) => (
+                    <option key={cls} value={cls}>
+                      {cls}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Opsi tambahan ringkas (format rapor, pilihan siswa, ukuran huruf) */}
+          <div className="pt-4 border-t border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="inline-flex items-center p-0.5 bg-slate-100 rounded border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setPrintScope('single')}
+                  className={`px-3 py-1 text-xs font-medium rounded-sm transition-colors whitespace-nowrap ${
+                    printScope === 'single'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Siswa Terpilih
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrintScope('all')}
+                  className={`px-3 py-1 text-xs font-medium rounded-sm transition-colors whitespace-nowrap ${
+                    printScope === 'all'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Semua Siswa ({classStudents.length})
+                </button>
+              </div>
+
+              {printScope === 'single' && selectedStudent && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={selectedStudent.id}
+                    onChange={(e) => {
+                      explicitSumatifChoiceRef.current = false;
+                      onSelectStudent(e.target.value);
+                    }}
+                    aria-label="Pilih Siswa"
+                    className="px-3 py-1.5 text-xs text-slate-800 bg-white border border-slate-300 rounded focus:outline-none focus:border-[#58728f] min-w-[210px]"
+                  >
+                    {classStudents.map((s) => {
+                      const hasPersonal =
+                        personalEntryByStudentId.has(s.id) || Boolean(s.lastInputByUsername);
+                      return (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.kelas} · {s.nis}){hasPersonal ? ' • Personal' : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  {(selectedStudent.lastInputByUsername ||
+                    personalEntryByStudentId.get(selectedStudent.id)?.accountUsername) && (
+                    <span className="text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded px-2 py-1">
+                      Akun Personal: @
+                      {selectedStudent.lastInputByUsername ||
+                        personalEntryByStudentId.get(selectedStudent.id)?.accountUsername}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700">
+              <div className="inline-flex items-center p-0.5 bg-slate-100 rounded border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseKelasXFormat(false);
+                    explicitSumatifChoiceRef.current = true;
+                    onUpdatePrintOptions({ ...printOptions, reportFormat: 'sumatif' });
+                  }}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-sm transition-colors whitespace-nowrap ${
+                    activeFormatKey === 'sumatif'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Sumatif
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseKelasXFormat(false);
+                    explicitSumatifChoiceRef.current = false;
+                    onUpdatePrintOptions({ ...printOptions, reportFormat: 'rapor_akhir' });
+                  }}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-sm transition-colors whitespace-nowrap ${
+                    activeFormatKey === 'rapor_akhir'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Rapor Nilai Jadi
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseKelasXFormat(true);
+                    explicitSumatifChoiceRef.current = false;
+                  }}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-sm transition-colors whitespace-nowrap ${
+                    activeFormatKey === 'kelas_x'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Format Kelas X (2 Hal)
+                </button>
+              </div>
+
+              <div className="inline-flex items-center gap-1.5">
+                <Type className="w-3.5 h-3.5 text-slate-500" />
+                <div className="inline-flex items-center border border-slate-300 rounded bg-white overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => handleChangeFontSize(currentFontSize - 0.5)}
+                    disabled={currentFontSize <= REPORT_FONT_SIZE_OPTIONS[0]}
+                    aria-label="Perkecil ukuran huruf"
+                    className="px-1.5 py-1 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <Minus className="w-3 h-3" />
+                  </button>
+                  <select
+                    value={currentFontSize}
+                    onChange={(e) => handleChangeFontSize(Number(e.target.value))}
+                    aria-label="Ukuran Huruf Rapor"
+                    className="px-2 py-1 text-xs font-medium text-slate-800 bg-white border-x border-slate-200 focus:outline-none"
+                  >
+                    {REPORT_FONT_SIZE_OPTIONS.map((size) => (
+                      <option key={size} value={size}>
+                        {size} pt{size === DEFAULT_REPORT_FONT_SIZE ? ' (Std)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => handleChangeFontSize(currentFontSize + 0.5)}
+                    disabled={
+                      currentFontSize >= REPORT_FONT_SIZE_OPTIONS[REPORT_FONT_SIZE_OPTIONS.length - 1]
+                    }
+                    aria-label="Perbesar ukuran huruf"
+                    className="px-1.5 py-1 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+
+              {!useKelasXFormat && (
+                <label className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+                  <input
+                    type="checkbox"
+                    checked={printOptions.showOverallAverageRow}
+                    onChange={(e) =>
+                      onUpdatePrintOptions({
+                        ...printOptions,
+                        showOverallAverageRow: e.target.checked,
+                      })
+                    }
+                    className="accent-[#6b86a3] rounded"
+                  />
+                  <span>Baris Rata-rata</span>
+                </label>
+              )}
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <KotaTanggalEditor
+              value={effectiveKotaTanggal}
+              onSave={handleSaveKotaTanggal}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Card 2: Bar Aksi Generate & Cetak Langsung Rapor */}
+      <div className="no-print bg-white border border-slate-200 rounded-md shadow-xs px-5 py-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {!useKelasXFormat && (
+              <button
+                type="button"
+                onClick={() => void handleSavePdf()}
+                disabled={exportingPdf || sheetsToRender.length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                {exportingPdf ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                {exportingPdf ? 'Menyiapkan PDF...' : 'Unduh PDF'}
+              </button>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <div className="inline-flex items-center p-1 bg-slate-100 rounded-md">
-              <button
-                type="button"
-                onClick={() => {
-                  explicitSumatifChoiceRef.current = true;
-                  onUpdatePrintOptions({ ...printOptions, reportFormat: 'sumatif' });
-                }}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                  reportFormat === 'sumatif'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Laporan Sumatif
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  explicitSumatifChoiceRef.current = false;
-                  onUpdatePrintOptions({ ...printOptions, reportFormat: 'rapor_akhir' });
-                }}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                  reportFormat === 'rapor_akhir'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Rapor Nilai Jadi
-              </button>
-            </div>
+          <div className="flex flex-wrap items-center gap-2.5 ml-auto">
+            <button
+              type="button"
+              onClick={handleGenerateClassReports}
+              disabled={exportingPdf || classStudents.length === 0}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#6b86a3] hover:bg-[#58728f] rounded transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Generate Rapor Kelas ini
+            </button>
+
+            <span className="hidden sm:inline-block h-5 w-px bg-slate-300" aria-hidden="true" />
 
             <button
               type="button"
               onClick={handlePrint}
               disabled={exportingPdf || sheetsToRender.length === 0}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#6b86a3] hover:bg-[#58728f] rounded transition-colors whitespace-nowrap disabled:opacity-50"
             >
-              <Printer className="w-4 h-4" />
-              Cetak
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleSavePdf()}
-              disabled={exportingPdf || sheetsToRender.length === 0}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-            >
-              {exportingPdf ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Download className="w-4 h-4" />
-              )}
-              {exportingPdf ? 'Menyiapkan PDF...' : 'Simpan PDF'}
+              <Download className="w-3.5 h-3.5" />
+              Cetak Langsung Rapor
             </button>
           </div>
-        </div>
-
-        {/* Fine-tune options */}
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-700">
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={printOptions.showOverallAverageRow}
-              onChange={(e) =>
-                onUpdatePrintOptions({
-                  ...printOptions,
-                  showOverallAverageRow: e.target.checked,
-                })
-              }
-              className="accent-blue-800 rounded"
-            />
-            Tampilkan baris Rata-rata Akhir Siswa di tabel rapor
-          </label>
-
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={printOptions.showQrSignatures}
-              onChange={(e) =>
-                onUpdatePrintOptions({
-                  ...printOptions,
-                  showQrSignatures: e.target.checked,
-                })
-              }
-              className="accent-blue-800 rounded"
-            />
-            Tampilkan QR Code tanda tangan
-          </label>
-
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={printOptions.showParentSignLine}
-              onChange={(e) =>
-                onUpdatePrintOptions({
-                  ...printOptions,
-                  showParentSignLine: e.target.checked,
-                })
-              }
-              className="accent-blue-800 rounded"
-            />
-            Garis tanda tangan Orang Tua/Wali
-          </label>
-
-          <div className="inline-flex items-center gap-2">
-            <span className="text-slate-500">Ukuran Kertas:</span>
-            <select
-              value={printOptions.paperSize}
-              onChange={(e) =>
-                onUpdatePrintOptions({
-                  ...printOptions,
-                  paperSize: e.target.value as 'A4' | 'F4',
-                })
-              }
-              className="px-2 py-1 text-xs border border-slate-200 rounded bg-white focus:outline-none focus:border-blue-700"
-            >
-              <option value="A4">A4 (210 × 297 mm)</option>
-              <option value="F4">F4 / Folio (215 × 330 mm)</option>
-            </select>
-          </div>
-
-          <div className="inline-flex items-center gap-1.5">
-            <Type className="w-3.5 h-3.5 text-slate-500" />
-            <span className="text-slate-500">Ukuran Huruf:</span>
-            <div className="inline-flex items-center border border-slate-200 rounded bg-white overflow-hidden">
-              <button
-                type="button"
-                onClick={() => handleChangeFontSize(currentFontSize - 0.5)}
-                disabled={currentFontSize <= REPORT_FONT_SIZE_OPTIONS[0]}
-                aria-label="Perkecil ukuran huruf"
-                title="Perkecil ukuran huruf"
-                className="px-1.5 py-1 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 disabled:pointer-events-none transition-colors"
-              >
-                <Minus className="w-3 h-3" />
-              </button>
-              <select
-                value={currentFontSize}
-                onChange={(e) => handleChangeFontSize(Number(e.target.value))}
-                aria-label="Ukuran Huruf Rapor"
-                className="px-2 py-1 text-xs font-medium text-slate-900 bg-white border-x border-slate-200 focus:outline-none focus:bg-slate-50"
-              >
-                {REPORT_FONT_SIZE_OPTIONS.map((size) => (
-                  <option key={size} value={size}>
-                    {size} pt{size === DEFAULT_REPORT_FONT_SIZE ? ' (Standar)' : ''}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => handleChangeFontSize(currentFontSize + 0.5)}
-                disabled={
-                  currentFontSize >= REPORT_FONT_SIZE_OPTIONS[REPORT_FONT_SIZE_OPTIONS.length - 1]
-                }
-                aria-label="Perbesar ukuran huruf"
-                title="Perbesar ukuran huruf"
-                className="px-1.5 py-1 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 disabled:pointer-events-none transition-colors"
-              >
-                <Plus className="w-3 h-3" />
-              </button>
-            </div>
-          </div>
-
-          {reportFormat === 'rapor_akhir' && (
-            <div className="inline-flex items-center gap-2">
-              <span className="text-slate-500">Mulai Halaman:</span>
-              <input
-                type="number"
-                min={1}
-                max={20}
-                value={startPageNo}
-                onChange={(e) =>
-                  setStartPageNo(Math.max(1, Math.min(20, Math.floor(Number(e.target.value) || 1))))
-                }
-                className="w-16 px-2 py-1 text-xs font-mono-num border border-slate-200 rounded bg-white focus:outline-none focus:border-blue-700"
-              />
-            </div>
-          )}
         </div>
 
         {(actionNotice || actionError || printBlockedHint) && (
@@ -543,19 +823,21 @@ export function PrintPreviewView({
             )}
             {actionError && <p className="text-xs font-medium text-red-700">{actionError}</p>}
             {printBlockedHint && (
-              <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-900">
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-900">
                 <span>
                   Dialog cetak browser dibatasi oleh jendela pratinjau. Gunakan tombol{' '}
-                  <strong>Simpan PDF</strong> untuk mengunduh file PDF vektor siap cetak.
+                  <strong>Unduh PDF</strong> atau buka aplikasi di tab baru untuk mencetak langsung.
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void handleSavePdf()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-800 rounded hover:bg-blue-900 whitespace-nowrap shrink-0"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Unduh PDF Vektor
-                </button>
+                {!useKelasXFormat && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSavePdf()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#6b86a3] rounded hover:bg-[#58728f] whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Unduh PDF
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -563,7 +845,7 @@ export function PrintPreviewView({
       </div>
 
       {/* Printable Preview Desk */}
-      <div className="print-only-container bg-slate-200/70 p-4 sm:p-8 rounded-lg overflow-x-auto print:overflow-visible space-y-8 print:bg-transparent print:p-0 print:space-y-0">
+      <div className="print-only-container print-preview-desk bg-slate-200/70 p-4 sm:p-8 rounded-md overflow-x-auto print:overflow-visible space-y-8 print:bg-transparent print:p-0 print:space-y-0">
         {sheetsToRender.map((student) => {
           const stClass = (student.kelas || school.kelas || '').trim().toLowerCase();
           const matchedWali = waliKelasAccounts.find(
@@ -572,29 +854,59 @@ export function PrintPreviewView({
           const effectiveSchool = matchedWali
             ? {
                 ...school,
+                kotaTanggal: effectiveKotaTanggal,
                 waliKelasNama: matchedWali.fullName || school.waliKelasNama,
                 waliKelasNip: matchedWali.nip || school.waliKelasNip,
               }
-            : school;
+            : { ...school, kotaTanggal: effectiveKotaTanggal };
+
+          const showWaliName = layoutSettings.showWaliName === 'show';
+
+          if (useKelasXFormat) {
+            const kelasXMeta = loadKelasXReportMeta(student.id, student.kelas || school.kelas);
+            return (
+              <PrintableKelasXReportSheet
+                key={student.id}
+                student={student}
+                school={effectiveSchool}
+                subjects={effectiveSubjects}
+                paperSize={printOptions.paperSize}
+                fontSize={currentFontSize}
+                showQrSignatures={printOptions.showQrSignatures}
+                showParentSignLine={printOptions.showParentSignLine}
+                startPageNumber={layoutSettings.firstPageNumber}
+                kenaikanKelas={kelasXMeta?.kenaikanKelas}
+                ekskulPredicates={kelasXMeta?.ekskulPredicates}
+                ksSignaturePosition={layoutSettings.ksSignaturePosition}
+                showWaliName={showWaliName}
+              />
+            );
+          }
 
           return reportFormat === 'rapor_akhir' ? (
-            <PrintableFinalReportSheet
-              key={student.id}
-              student={student}
-              school={effectiveSchool}
-              subjects={effectiveSubjects}
-              printOptions={{ ...printOptions, reportFormat }}
-              startPageNumber={startPageNo}
-            />
+            <div key={student.id} className="report-student-bundle space-y-8 print:space-y-0">
+              <PrintableFinalReportSheet
+                student={student}
+                school={effectiveSchool}
+                subjects={effectiveSubjects}
+                printOptions={{ ...printOptions, reportFormat }}
+                startPageNumber={layoutSettings.firstPageNumber}
+                ksSignaturePosition={layoutSettings.ksSignaturePosition}
+                showWaliName={showWaliName}
+              />
+            </div>
           ) : (
-            <PrintableReportSheet
-              key={student.id}
-              student={student}
-              school={effectiveSchool}
-              subjects={effectiveSubjects}
-              printOptions={{ ...printOptions, reportFormat }}
-              pageNumber={1}
-            />
+            <div key={student.id} className="report-student-bundle space-y-8 print:space-y-0">
+              <PrintableReportSheet
+                student={student}
+                school={effectiveSchool}
+                subjects={effectiveSubjects}
+                printOptions={{ ...printOptions, reportFormat }}
+                pageNumber={layoutSettings.firstPageNumber}
+                ksSignaturePosition={layoutSettings.ksSignaturePosition}
+                showWaliName={showWaliName}
+              />
+            </div>
           );
         })}
       </div>

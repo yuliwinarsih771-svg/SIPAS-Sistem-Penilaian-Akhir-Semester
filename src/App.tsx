@@ -2833,6 +2833,9 @@ export default function App() {
                   });
                   setActiveTab('cetak');
                 }}
+                onUpdateKotaTanggal={(nextKotaTanggal) =>
+                  handleUpdateSchool({ ...database.school, kotaTanggal: nextKotaTanggal })
+                }
               />
             )}
 
@@ -2857,6 +2860,9 @@ export default function App() {
                   });
                   setActiveTab('cetak');
                 }}
+                onUpdateKotaTanggal={(nextKotaTanggal) =>
+                  handleUpdateSchool({ ...database.school, kotaTanggal: nextKotaTanggal })
+                }
               />
             )}
 
@@ -2936,6 +2942,9 @@ export default function App() {
                 onSelectClass={setSelectedClass}
                 onSelectStudent={setSelectedStudentId}
                 onUpdatePrintOptions={handleUpdatePrintOptions}
+                onUpdateKotaTanggal={(nextKotaTanggal) =>
+                  handleUpdateSchool({ ...database.school, kotaTanggal: nextKotaTanggal })
+                }
               />
             )}
 

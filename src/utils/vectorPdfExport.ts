@@ -25,6 +25,7 @@ import {
   groupSubjects,
   resolveCompetencyNote,
 } from './calculations';
+import { KsSignaturePosition, PrintLayoutSettings } from './printLayoutSettings';
 
 interface JsPdfWithAutoTable extends jsPDF {
   lastAutoTable?: {
@@ -325,10 +326,13 @@ function drawFinalReportForStudent(
   startPageNumber: number,
   pageWidth: number,
   pageHeight: number,
-  isFirstPageOfDoc: boolean
+  isFirstPageOfDoc: boolean,
+  layoutSettings?: PrintLayoutSettings
 ) {
-  const marginX = 14;
+  const marginX = layoutSettings ? Math.max(8, Math.min(30, layoutSettings.marginLeftMm)) : 14;
   const contentWidth = pageWidth - marginX * 2;
+  const ksPosition: KsSignaturePosition = layoutSettings?.ksSignaturePosition ?? 'center';
+  const showWaliName = layoutSettings ? layoutSettings.showWaliName === 'show' : true;
   const fontScale = normalizeReportFontSize(printOptions.fontSize) / DEFAULT_REPORT_FONT_SIZE;
 
   const enrolledSet =
@@ -818,33 +822,47 @@ function drawFinalReportForStudent(
     drawVectorQrCode(doc, waliQrPayload, rightSignX + 4, y3 + 6, 14.5);
   }
   const waliNameY = y3 + 24;
-  doc.setFont('helvetica', 'bold');
-  const waliName = school.waliKelasNama || '-';
-  doc.text(waliName, rightSignX, waliNameY);
-  const waliWidth = doc.getTextWidth(waliName);
-  doc.setLineWidth(0.25);
-  doc.line(rightSignX, waliNameY + 0.8, rightSignX + waliWidth, waliNameY + 0.8);
-
-  doc.setFont('helvetica', 'normal');
+  if (showWaliName) {
+    doc.setFont('helvetica', 'bold');
+    const waliName = school.waliKelasNama || '-';
+    doc.text(waliName, rightSignX, waliNameY);
+    const waliWidth = doc.getTextWidth(waliName);
+    doc.setLineWidth(0.25);
+    doc.line(rightSignX, waliNameY + 0.8, rightSignX + waliWidth, waliNameY + 0.8);
+    doc.setFont('helvetica', 'normal');
+    doc.text(`NIP ${school.waliKelasNip || '-'}`, rightSignX, waliNameY + 4.2);
+  } else {
+    doc.setFont('helvetica', 'normal');
+    doc.text('.................................', rightSignX, waliNameY);
+    doc.text('NIP ...................................', rightSignX, waliNameY + 4.2);
+  }
   const waliNipY = waliNameY + 4.2;
-  doc.text(`NIP ${school.waliKelasNip || '-'}`, rightSignX, waliNipY);
 
-  // Kepala Sekolah centered in the middle, positioned 1 cm (10mm) below Wali Kelas NIP
+  // Kepala Sekolah position matches Pengaturan Hasil Cetak
   const kepsekY = waliNipY + 10;
-  const centerX = pageWidth / 2;
-  doc.text('Kepala Sekolah', centerX, kepsekY, { align: 'center' });
+  const kepsekAnchorX =
+    ksPosition === 'below_wali'
+      ? rightSignX
+      : ksPosition === 'below_parent'
+        ? leftSignX
+        : pageWidth / 2;
+  const kepsekAlign: 'left' | 'center' = ksPosition === 'center' ? 'center' : 'left';
+  doc.text('Kepala Sekolah', kepsekAnchorX, kepsekY, { align: kepsekAlign });
   if (printOptions.showQrSignatures) {
-    drawVectorQrCode(doc, kepsekQrPayload, centerX - 7.25, kepsekY + 2, 14.5);
+    const qrX = ksPosition === 'center' ? kepsekAnchorX - 7.25 : kepsekAnchorX + 4;
+    drawVectorQrCode(doc, kepsekQrPayload, qrX, kepsekY + 2, 14.5);
   }
   const kepsekNameY = kepsekY + 20;
   doc.setFont('helvetica', 'bold');
   const kepsekName = school.kepalaSekolahNama || '-';
-  doc.text(kepsekName, centerX, kepsekNameY, { align: 'center' });
+  doc.text(kepsekName, kepsekAnchorX, kepsekNameY, { align: kepsekAlign });
   const kepsekWidth = doc.getTextWidth(kepsekName);
-  doc.line(centerX - kepsekWidth / 2, kepsekNameY + 0.8, centerX + kepsekWidth / 2, kepsekNameY + 0.8);
+  const lineStartX =
+    ksPosition === 'center' ? kepsekAnchorX - kepsekWidth / 2 : kepsekAnchorX;
+  doc.line(lineStartX, kepsekNameY + 0.8, lineStartX + kepsekWidth, kepsekNameY + 0.8);
   doc.setFont('helvetica', 'normal');
-  doc.text(`NIP ${school.kepalaSekolahNip || '-'}`, centerX, kepsekNameY + 4.2, {
-    align: 'center',
+  doc.text(`NIP ${school.kepalaSekolahNip || '-'}`, kepsekAnchorX, kepsekNameY + 4.2, {
+    align: kepsekAlign,
   });
 
   drawSheetFooter(
@@ -868,10 +886,13 @@ function drawSumatifReportForStudent(
   printOptions: PrintOptions,
   pageWidth: number,
   pageHeight: number,
-  isFirstPageOfDoc: boolean
+  isFirstPageOfDoc: boolean,
+  layoutSettings?: PrintLayoutSettings
 ) {
-  const marginX = 14;
+  const marginX = layoutSettings ? Math.max(8, Math.min(30, layoutSettings.marginLeftMm)) : 14;
   const contentWidth = pageWidth - marginX * 2;
+  const ksPosition: KsSignaturePosition = layoutSettings?.ksSignaturePosition ?? 'center';
+  const showWaliName = layoutSettings ? layoutSettings.showWaliName === 'show' : true;
   const fontScale = normalizeReportFontSize(printOptions.fontSize) / DEFAULT_REPORT_FONT_SIZE;
   const grouped = groupSubjects(subjects);
   const overall = calculateStudentOverallWithKkm(student, subjects, school.kkmDefault);
@@ -1102,32 +1123,46 @@ function drawSumatifReportForStudent(
     drawVectorQrCode(doc, waliQrPayload, rightSignX + 4, y + 6, 14);
   }
   const waliNameY = y + 23;
-  doc.setFont('helvetica', 'bold');
-  const waliName = school.waliKelasNama || '-';
-  doc.text(waliName, rightSignX, waliNameY);
-  const waliW = doc.getTextWidth(waliName);
-  doc.setLineWidth(0.25);
-  doc.line(rightSignX, waliNameY + 0.8, rightSignX + waliW, waliNameY + 0.8);
-  doc.setFont('helvetica', 'normal');
+  if (showWaliName) {
+    doc.setFont('helvetica', 'bold');
+    const waliName = school.waliKelasNama || '-';
+    doc.text(waliName, rightSignX, waliNameY);
+    const waliW = doc.getTextWidth(waliName);
+    doc.setLineWidth(0.25);
+    doc.line(rightSignX, waliNameY + 0.8, rightSignX + waliW, waliNameY + 0.8);
+    doc.setFont('helvetica', 'normal');
+    doc.text(`NIP. ${school.waliKelasNip || '-'}`, rightSignX, waliNameY + 4.2);
+  } else {
+    doc.setFont('helvetica', 'normal');
+    doc.text('.................................', rightSignX, waliNameY);
+    doc.text('NIP. ...................................', rightSignX, waliNameY + 4.2);
+  }
   const waliNipY = waliNameY + 4.2;
-  doc.text(`NIP. ${school.waliKelasNip || '-'}`, rightSignX, waliNipY);
 
   const kepsekY = waliNipY + 10;
-  const centerX = pageWidth / 2;
-  doc.text('Mengetahui', centerX, kepsekY, { align: 'center' });
-  doc.text('Kepala Sekolah', centerX, kepsekY + 4, { align: 'center' });
+  const kepsekAnchorX =
+    ksPosition === 'below_wali'
+      ? rightSignX
+      : ksPosition === 'below_parent'
+        ? leftSignX
+        : pageWidth / 2;
+  const kepsekAlign: 'left' | 'center' = ksPosition === 'center' ? 'center' : 'left';
+  doc.text('Mengetahui', kepsekAnchorX, kepsekY, { align: kepsekAlign });
+  doc.text('Kepala Sekolah', kepsekAnchorX, kepsekY + 4, { align: kepsekAlign });
   if (printOptions.showQrSignatures) {
-    drawVectorQrCode(doc, kepsekQrPayload, centerX - 7, kepsekY + 5.8, 14);
+    const qrX = ksPosition === 'center' ? kepsekAnchorX - 7 : kepsekAnchorX + 4;
+    drawVectorQrCode(doc, kepsekQrPayload, qrX, kepsekY + 5.8, 14);
   }
   const kepsekNameY = kepsekY + 23;
   doc.setFont('helvetica', 'bold');
   const kepsekName = school.kepalaSekolahNama || '-';
-  doc.text(kepsekName, centerX, kepsekNameY, { align: 'center' });
+  doc.text(kepsekName, kepsekAnchorX, kepsekNameY, { align: kepsekAlign });
   const kepsekW = doc.getTextWidth(kepsekName);
-  doc.line(centerX - kepsekW / 2, kepsekNameY + 0.8, centerX + kepsekW / 2, kepsekNameY + 0.8);
+  const lineStartX = ksPosition === 'center' ? kepsekAnchorX - kepsekW / 2 : kepsekAnchorX;
+  doc.line(lineStartX, kepsekNameY + 0.8, lineStartX + kepsekW, kepsekNameY + 0.8);
   doc.setFont('helvetica', 'normal');
-  doc.text(`NIP. ${school.kepalaSekolahNip || '-'}`, centerX, kepsekNameY + 4.2, {
-    align: 'center',
+  doc.text(`NIP. ${school.kepalaSekolahNip || '-'}`, kepsekAnchorX, kepsekNameY + 4.2, {
+    align: kepsekAlign,
   });
 
   drawSheetFooter(
@@ -1151,6 +1186,7 @@ export function exportVectorReportPdf(params: {
   waliKelasAccounts: WaliKelasAccount[];
   startPageNumber: number;
   fileName: string;
+  layoutSettings?: PrintLayoutSettings;
 }): number {
   const {
     students,
@@ -1160,6 +1196,7 @@ export function exportVectorReportPdf(params: {
     waliKelasAccounts,
     startPageNumber,
     fileName,
+    layoutSettings,
   } = params;
 
   const isF4 = printOptions.paperSize === 'F4';
@@ -1198,7 +1235,8 @@ export function exportVectorReportPdf(params: {
         startPageNumber,
         pageWidth,
         pageHeight,
-        idx === 0
+        idx === 0,
+        layoutSettings
       );
     } else {
       drawSumatifReportForStudent(
@@ -1209,7 +1247,8 @@ export function exportVectorReportPdf(params: {
         printOptions,
         pageWidth,
         pageHeight,
-        idx === 0
+        idx === 0,
+        layoutSettings
       );
     }
   });

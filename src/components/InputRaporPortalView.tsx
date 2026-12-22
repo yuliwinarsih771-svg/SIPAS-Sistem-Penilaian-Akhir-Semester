@@ -1253,10 +1253,12 @@ export function InputRaporPortalView({
             <div className="space-y-5 print:space-y-0">
               <style media="print">{`
                 @page {
-                  size: ${localPrintOptions.paperSize === 'F4' ? '215mm 330mm' : 'A4 portrait'};
+                  size: ${localPrintOptions.paperSize === 'F4' ? '215mm 330mm' : '210mm 297mm'};
+                  margin: 0;
                 }
                 .report-sheet {
-                  min-height: ${localPrintOptions.paperSize === 'F4' ? '306mm' : '274mm'};
+                  width: ${localPrintOptions.paperSize === 'F4' ? '215mm' : '210mm'} !important;
+                  min-height: ${localPrintOptions.paperSize === 'F4' ? '330mm' : '297mm'} !important;
                 }
               `}</style>
 
@@ -1536,7 +1538,7 @@ export function InputRaporPortalView({
 
         {/* TAB 3: INPUT & EDIT DATA RAPOR */}
         {portalTab === 'input' && (
-          <div className="no-print bg-white text-slate-900 rounded-2xl p-2 sm:p-4 shadow-xl border border-slate-200">
+          <div className="bg-white text-slate-900 rounded-2xl p-2 sm:p-4 shadow-xl border border-slate-200 print:bg-white print:p-0 print:rounded-none print:border-0 print:shadow-none">
             <FinalReportInputView
               students={effectiveStudents}
               subjects={effectiveSubjects}
