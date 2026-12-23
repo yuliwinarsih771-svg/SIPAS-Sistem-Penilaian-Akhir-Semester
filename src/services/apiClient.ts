@@ -385,6 +385,38 @@ export async function clearGoogleSheetConfigApi(): Promise<void> {
   });
 }
 
+export interface AppsScriptConfigPayload {
+  webAppUrl: string;
+  secretKey: string;
+  autoSyncEnabled: boolean;
+  spreadsheetTitle?: string;
+  spreadsheetUrl?: string;
+  lastSyncedAt: string | null;
+  lastSyncSummary?: string | null;
+  lastSyncError?: string | null;
+}
+
+export async function fetchAppsScriptConfigApi(): Promise<{
+  appsScriptConfig: AppsScriptConfigPayload | null;
+}> {
+  return apiFetch('/api/admin/apps-script-config');
+}
+
+export async function saveAppsScriptConfigApi(
+  config: AppsScriptConfigPayload
+): Promise<{ appsScriptConfig: AppsScriptConfigPayload }> {
+  return apiFetch('/api/admin/apps-script-config', {
+    method: 'PUT',
+    body: JSON.stringify(config),
+  });
+}
+
+export async function clearAppsScriptConfigApi(): Promise<void> {
+  await apiFetch('/api/admin/apps-script-config', {
+    method: 'DELETE',
+  });
+}
+
 // --- Personal Input Rapor Jadi Account APIs ---
 
 export interface SaveInputRaporAccountPayload {
@@ -461,6 +493,8 @@ export async function syncInputRaporPacketApi(payload: {
 }): Promise<{
   syncedStudents: number;
   syncedEntries: number;
+  sheetSynced?: boolean;
+  sheetError?: string;
   school: SchoolConfig;
   printOptions?: PrintOptions;
   subjects: Subject[];

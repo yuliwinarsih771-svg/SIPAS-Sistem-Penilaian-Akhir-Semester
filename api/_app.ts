@@ -238,6 +238,17 @@ interface GoogleSheetConfigRecord {
   linkedByEmail?: string;
 }
 
+interface AppsScriptConfigRecord {
+  webAppUrl: string;
+  secretKey: string;
+  autoSyncEnabled: boolean;
+  spreadsheetTitle?: string;
+  spreadsheetUrl?: string;
+  lastSyncedAt: string | null;
+  lastSyncSummary?: string | null;
+  lastSyncError?: string | null;
+}
+
 interface PendingTeacherScoreSync {
   studentId: string;
   subjectId: string;
@@ -274,6 +285,7 @@ interface StoreData {
   inputRaporAccounts?: InputRaporAccountRecord[];
   inputRaporEntries?: InputRaporEntryRecord[];
   googleSheetConfig?: GoogleSheetConfigRecord | null;
+  appsScriptConfig?: AppsScriptConfigRecord | null;
   pendingTeacherScores?: PendingTeacherScoreSync[];
   pendingWaliNotes?: PendingWaliNoteSync[];
   pendingInputRaporStudents?: PendingInputRaporStudentSync[];
@@ -1138,6 +1150,301 @@ function upsertServerInputRaporEntry(
   store.inputRaporEntries = filtered;
 }
 
+function isValidAppsScriptWebAppUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname === 'script.google.com' &&
+      /^\/macros\/s\/[a-zA-Z0-9_-]+\/exec$/.test(parsed.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function ensurePersonalAccountInStore(
+  store: StoreData,
+  operatorMeta: { id: string; username: string; fullName: string } | null
+): void {
+  if (!operatorMeta || !operatorMeta.username) return;
+  if (!Array.isArray(store.inputRaporAccounts)) store.inputRaporAccounts = [];
+  const lowerUser = operatorMeta.username.trim().toLowerCase();
+  const exists = store.inputRaporAccounts.some(
+    (a) => a.id === operatorMeta.id || a.username.toLowerCase() === lowerUser
+  );
+  if (!exists) {
+    store.inputRaporAccounts.push({
+      id: operatorMeta.id,
+      username: lowerUser,
+      email: '',
+      passwordHash: '',
+      fullName: sanitizeStr(operatorMeta.fullName, 100, operatorMeta.username),
+      note: 'Tersimpan otomatis dari akun personal',
+      active: true,
+    });
+  }
+}
+
+let appsScriptRelayChain: Promise<void> = Promise.resolve();
+
+async function fetchAppsScriptJson(
+  webAppUrl: string,
+  payload: Record<string, unknown>,
+  timeoutMs = 20000
+): Promise<Record<string, unknown>> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(webAppUrl.trim(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      redirect: 'follow',
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const text = await resp.text();
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (!resp.ok || parsed.ok === false) {
+      throw new Error(
+        typeof parsed.error === 'string' && parsed.error
+          ? parsed.error
+          : `Gagal menghubungi Apps Script (${resp.status}).`
+      );
+    }
+    return parsed;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function relayPersonalDataToAppsScript(
+  storeSnapshot: {
+    accountMeta?: { id: string; username: string; fullName: string } | null;
+    students: StudentRecord[];
+    entries: InputRaporEntryRecord[];
+  }
+): Promise<{ synced: boolean; error?: string }> {
+  let result: { synced: boolean; error?: string } = { synced: false };
+
+  const task = async () => {
+    const currentStore = readStore();
+    const cfg = currentStore.appsScriptConfig;
+    if (!cfg?.webAppUrl || !isValidAppsScriptWebAppUrl(cfg.webAppUrl)) {
+      return;
+    }
+    const secret = cfg.secretKey?.trim() || '';
+    try {
+      // Load latest full database first so partial personal saves NEVER overwrite existing Sheet rows.
+      const loaded = await fetchAppsScriptJson(cfg.webAppUrl, { action: 'load', secret });
+      const remoteDb = (loaded.database && typeof loaded.database === 'object'
+        ? loaded.database
+        : {}) as Record<string, unknown>;
+
+      const remoteSchool =
+        remoteDb.school && typeof remoteDb.school === 'object'
+          ? ({ ...currentStore.school, ...(remoteDb.school as Record<string, unknown>) } as SchoolConfig)
+          : { ...currentStore.school };
+      const remotePrintOptions =
+        remoteDb.printOptions && typeof remoteDb.printOptions === 'object'
+          ? { ...currentStore.printOptions, ...(remoteDb.printOptions as Record<string, unknown>) }
+          : currentStore.printOptions;
+      const remoteClasses = Array.isArray(remoteDb.classes) ? remoteDb.classes : [];
+      const remoteSubjects =
+        Array.isArray(remoteDb.subjects) && remoteDb.subjects.length > 0
+          ? remoteDb.subjects
+          : currentStore.subjects.map(toClientSubject);
+      const remoteWali = Array.isArray(remoteDb.waliKelasAccounts)
+        ? remoteDb.waliKelasAccounts
+        : getClientWaliKelasList(currentStore);
+
+      // Merge inputRaporAccounts (never drop existing accounts)
+      const accMap = new Map<string, Record<string, unknown>>();
+      for (const raw of Array.isArray(remoteDb.inputRaporAccounts) ? remoteDb.inputRaporAccounts : []) {
+        if (!raw || typeof raw !== 'object') continue;
+        const r = raw as Record<string, unknown>;
+        const id = sanitizeStr(r.id, 128, '');
+        const username = sanitizeStr(r.username, 40, '').toLowerCase();
+        if (!id && !username) continue;
+        accMap.set(username || id, { ...r, id: id || `irap_${username}`, username: username || id });
+      }
+      for (const acc of getClientInputRaporList(currentStore)) {
+        const key = acc.username.toLowerCase() || acc.id;
+        if (!accMap.has(key)) accMap.set(key, { ...acc });
+      }
+      if (storeSnapshot.accountMeta?.username) {
+        const lowerUser = storeSnapshot.accountMeta.username.toLowerCase();
+        if (!accMap.has(lowerUser)) {
+          accMap.set(lowerUser, {
+            id: storeSnapshot.accountMeta.id,
+            username: lowerUser,
+            email: '',
+            fullName: sanitizeStr(storeSnapshot.accountMeta.fullName, 100, lowerUser),
+            note: 'Tersimpan otomatis dari akun personal',
+            active: true,
+            hasPassword: true,
+          });
+        }
+      }
+
+      // Merge students by id / nisn / name+kelas
+      const mergedStudents: StudentRecord[] = [];
+      const addOrMergeStudent = (incoming: StudentRecord) => {
+        if (!incoming?.name) return;
+        const incId = incoming.id || '';
+        const incNisn = (incoming.nisn ?? '').trim();
+        const incName = incoming.name.trim().toUpperCase();
+        const incKelas = (incoming.kelas || remoteSchool.kelas || '').trim().toLowerCase();
+        let matchIdx = incId ? mergedStudents.findIndex((s) => s.id === incId) : -1;
+        if (matchIdx === -1 && incNisn && incNisn !== '-') {
+          matchIdx = mergedStudents.findIndex((s) => (s.nisn ?? '').trim() === incNisn);
+        }
+        if (matchIdx === -1 && incName && incKelas) {
+          matchIdx = mergedStudents.findIndex(
+            (s) =>
+              s.name.trim().toUpperCase() === incName &&
+              (s.kelas || '').trim().toLowerCase() === incKelas
+          );
+        }
+        if (matchIdx === -1) {
+          mergedStudents.push({ ...incoming });
+          return;
+        }
+        const prev = mergedStudents[matchIdx];
+        const nextScores = { ...(prev.scores ?? {}) };
+        for (const [k, v] of Object.entries(incoming.scores ?? {})) {
+          if (Array.isArray(v) && v.length > 0) nextScores[k] = v;
+        }
+        const nextFinal = { ...(prev.finalScores ?? {}), ...(incoming.finalScores ?? {}) };
+        const nextNotes = { ...(prev.competencyNotes ?? {}), ...(incoming.competencyNotes ?? {}) };
+        const incAtt = incoming.attendance ?? { sakit: 0, izin: 0, tanpaKeterangan: 0 };
+        const hasIncAtt = incAtt.sakit > 0 || incAtt.izin > 0 || incAtt.tanpaKeterangan > 0;
+        const enrolled = Array.from(
+          new Set([
+            ...(prev.enrolledSubjectIds ?? []),
+            ...(incoming.enrolledSubjectIds ?? []),
+            ...Object.keys(nextFinal),
+            ...Object.keys(nextNotes),
+          ])
+        ).slice(0, 40);
+        mergedStudents[matchIdx] = {
+          ...prev,
+          ...incoming,
+          id: prev.id || incoming.id,
+          nis: incoming.nis && incoming.nis !== '-' ? incoming.nis : prev.nis,
+          nisn: incoming.nisn || prev.nisn,
+          scores: nextScores,
+          ...(Object.keys(nextFinal).length > 0 ? { finalScores: nextFinal } : {}),
+          ...(Object.keys(nextNotes).length > 0 ? { competencyNotes: nextNotes } : {}),
+          enrolledSubjectIds: enrolled.length > 0 ? enrolled : prev.enrolledSubjectIds,
+          attendance: hasIncAtt ? incAtt : prev.attendance,
+          catatan: incoming.catatan || prev.catatan,
+          kokurikuler: incoming.kokurikuler || prev.kokurikuler,
+          tanggapanOrangTua: incoming.tanggapanOrangTua || prev.tanggapanOrangTua,
+          ekstrakurikuler:
+            incoming.ekstrakurikuler && incoming.ekstrakurikuler.length > 0
+              ? incoming.ekstrakurikuler
+              : prev.ekstrakurikuler,
+          lastInputByAccountId: incoming.lastInputByAccountId || prev.lastInputByAccountId,
+          lastInputByUsername: incoming.lastInputByUsername || prev.lastInputByUsername,
+        };
+      };
+
+      for (const rawStu of Array.isArray(remoteDb.students) ? remoteDb.students : []) {
+        if (rawStu && typeof rawStu === 'object') {
+          addOrMergeStudent(rawStu as StudentRecord);
+        }
+      }
+      for (const localStu of storeSnapshot.students) {
+        addOrMergeStudent(localStu);
+      }
+
+      // Merge inputRaporEntries (keep newest per account+student)
+      const entryMap = new Map<string, InputRaporEntryRecord>();
+      const addEntry = (e: InputRaporEntryRecord) => {
+        if (!e?.studentId) return;
+        const key = `${(e.accountId || e.accountUsername || 'op').toLowerCase()}__${e.studentId}`;
+        const prev = entryMap.get(key);
+        if (!prev || (e.updatedAt ?? '') >= (prev.updatedAt ?? '')) {
+          entryMap.set(key, e);
+        }
+      };
+      for (const rawE of Array.isArray(remoteDb.inputRaporEntries) ? remoteDb.inputRaporEntries : []) {
+        if (rawE && typeof rawE === 'object') addEntry(rawE as InputRaporEntryRecord);
+      }
+      for (const localE of storeSnapshot.entries) {
+        addEntry(localE);
+      }
+
+      const classSet = new Set<string>(Array.isArray(remoteSchool.classes) ? remoteSchool.classes : []);
+      for (const c of currentStore.school.classes ?? []) {
+        if (c?.trim()) classSet.add(c.trim());
+      }
+      for (const st of mergedStudents) {
+        if (st.kelas?.trim()) classSet.add(st.kelas.trim());
+      }
+      remoteSchool.classes = Array.from(classSet).sort((a, b) => a.localeCompare(b));
+
+      const syncRes = await fetchAppsScriptJson(cfg.webAppUrl, {
+        action: 'sync',
+        secret,
+        source: 'auto',
+        database: {
+          school: remoteSchool,
+          printOptions: remotePrintOptions,
+          classes: remoteClasses,
+          subjects: remoteSubjects,
+          waliKelasAccounts: remoteWali,
+          inputRaporAccounts: Array.from(accMap.values()),
+          students: mergedStudents,
+          inputRaporEntries: Array.from(entryMap.values()),
+        },
+      });
+
+      const refreshedStore = readStore();
+      if (refreshedStore.appsScriptConfig) {
+        const syncedAt =
+          typeof syncRes.syncedAt === 'string' && syncRes.syncedAt
+            ? syncRes.syncedAt
+            : new Date().toISOString();
+        refreshedStore.appsScriptConfig = {
+          ...refreshedStore.appsScriptConfig,
+          spreadsheetTitle:
+            typeof syncRes.spreadsheetTitle === 'string'
+              ? syncRes.spreadsheetTitle
+              : refreshedStore.appsScriptConfig.spreadsheetTitle,
+          spreadsheetUrl:
+            typeof syncRes.spreadsheetUrl === 'string'
+              ? syncRes.spreadsheetUrl
+              : refreshedStore.appsScriptConfig.spreadsheetUrl,
+          lastSyncedAt: syncedAt,
+          lastSyncSummary: `${mergedStudents.length} siswa · ${accMap.size} akun personal · ${entryMap.size} entri personal`,
+          lastSyncError: null,
+        };
+        writeStore(refreshedStore);
+      }
+      result = { synced: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal meneruskan data akun personal ke Google Sheets.';
+      const refreshedStore = readStore();
+      if (refreshedStore.appsScriptConfig) {
+        refreshedStore.appsScriptConfig = {
+          ...refreshedStore.appsScriptConfig,
+          lastSyncError: msg,
+        };
+        writeStore(refreshedStore);
+      }
+      result = { synced: false, error: msg };
+    }
+  };
+
+  appsScriptRelayChain = appsScriptRelayChain.then(task, task);
+  await appsScriptRelayChain;
+  return result;
+}
+
 // --- Auth Middlewares ---
 async function requireAuth(
   req: AuthenticatedRequest,
@@ -1936,6 +2243,7 @@ export function createApiApp(): Express {
 
       const nowIso = new Date().toISOString();
       if (operatorMeta) {
+        ensurePersonalAccountInStore(store, operatorMeta);
         upsertServerInputRaporEntry(store, operatorMeta, newStudent, 'manual', nowIso);
       }
 
@@ -1956,6 +2264,16 @@ export function createApiApp(): Express {
       store.pendingInputRaporStudents = pending;
 
       writeStore(store);
+      if (store.appsScriptConfig?.webAppUrl) {
+        const latestEntries = (store.inputRaporEntries ?? []).filter(
+          (e) => e.studentId === newStudent.id && (!operatorMeta || e.accountId === operatorMeta.id)
+        );
+        void relayPersonalDataToAppsScript({
+          accountMeta: operatorMeta,
+          students: [newStudent],
+          entries: latestEntries,
+        }).catch(() => {});
+      }
       res.json({ student: newStudent });
     }
   );
@@ -2074,6 +2392,7 @@ export function createApiApp(): Express {
 
       const nowIso = new Date().toISOString();
       if (operatorMeta) {
+        ensurePersonalAccountInStore(store, operatorMeta);
         upsertServerInputRaporEntry(store, operatorMeta, updatedStudent, 'manual', nowIso);
       }
 
@@ -2094,6 +2413,17 @@ export function createApiApp(): Express {
       store.pendingInputRaporStudents = pending;
 
       writeStore(store);
+      if (store.appsScriptConfig?.webAppUrl) {
+        const latestEntries = (store.inputRaporEntries ?? []).filter(
+          (e) =>
+            e.studentId === updatedStudent.id && (!operatorMeta || e.accountId === operatorMeta.id)
+        );
+        void relayPersonalDataToAppsScript({
+          accountMeta: operatorMeta,
+          students: [updatedStudent],
+          entries: latestEntries,
+        }).catch(() => {});
+      }
       res.json({ student: updatedStudent });
     }
   );
@@ -2101,7 +2431,7 @@ export function createApiApp(): Express {
   app.post(
     '/api/input-rapor/sync',
     requireAuth,
-    (req: AuthenticatedRequest, res: Response) => {
+    async (req: AuthenticatedRequest, res: Response) => {
       const authUser = req.authUser!;
       if (authUser.role !== 'input_rapor' && authUser.role !== 'admin') {
         res.status(403).json({ error: 'Akses ditolak. Khusus akun Input Data Rapor Jadi.' });
@@ -2426,9 +2756,26 @@ export function createApiApp(): Express {
         fullName: w.fullName,
         nip: w.nip,
       }));
+      let sheetSynced = false;
+      let sheetError: string | undefined;
+      if (store.appsScriptConfig?.webAppUrl) {
+        const syncedStudentsList = Array.from(syncedStudentIds)
+          .map((sid) => store.students.find((s) => s.id === sid))
+          .filter((s): s is StudentRecord => Boolean(s));
+        const relayRes = await relayPersonalDataToAppsScript({
+          accountMeta: operatorMeta,
+          students: syncedStudentsList,
+          entries: scopedEntries,
+        });
+        sheetSynced = relayRes.synced;
+        sheetError = relayRes.error;
+      }
+
       res.json({
         syncedStudents: syncedStudentIds.size,
         syncedEntries,
+        sheetSynced,
+        ...(sheetError ? { sheetError } : {}),
         school: { ...store.school, classes: getAllKnownClasses(store) },
         printOptions: store.printOptions,
         subjects: store.subjects.map(toClientSubject),
@@ -4141,6 +4488,7 @@ export function createApiApp(): Express {
       fresh.inputRaporAccounts = prevStore.inputRaporAccounts ?? [];
       fresh.inputRaporEntries = [];
       fresh.googleSheetConfig = prevStore.googleSheetConfig ?? null;
+      fresh.appsScriptConfig = prevStore.appsScriptConfig ?? null;
 
       writeStore(fresh);
       res.json({
@@ -4206,6 +4554,64 @@ export function createApiApp(): Express {
     (_req: AuthenticatedRequest, res: Response) => {
       const store = readStore();
       store.googleSheetConfig = null;
+      writeStore(store);
+      res.json({ ok: true });
+    }
+  );
+
+  app.get(
+    '/api/admin/apps-script-config',
+    requireAuth,
+    requireAdmin,
+    (_req: AuthenticatedRequest, res: Response) => {
+      const store = readStore();
+      res.json({ appsScriptConfig: store.appsScriptConfig ?? null });
+    }
+  );
+
+  app.put(
+    '/api/admin/apps-script-config',
+    requireAuth,
+    requireAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const rawUrl = sanitizeStr(req.body?.webAppUrl, 400, '');
+      if (!isValidAppsScriptWebAppUrl(rawUrl)) {
+        res.status(400).json({
+          error:
+            'URL Web App Apps Script tidak valid. Gunakan URL https://script.google.com/macros/s/.../exec.',
+        });
+        return;
+      }
+      const nextConfig: AppsScriptConfigRecord = {
+        webAppUrl: rawUrl.trim(),
+        secretKey: sanitizeStr(req.body?.secretKey, 160, ''),
+        autoSyncEnabled: req.body?.autoSyncEnabled !== false,
+        ...(sanitizeStr(req.body?.spreadsheetTitle, 160, '')
+          ? { spreadsheetTitle: sanitizeStr(req.body?.spreadsheetTitle, 160, '') }
+          : {}),
+        ...(sanitizeStr(req.body?.spreadsheetUrl, 300, '').startsWith(
+          'https://docs.google.com/spreadsheets/'
+        )
+          ? { spreadsheetUrl: sanitizeStr(req.body?.spreadsheetUrl, 300, '') }
+          : {}),
+        lastSyncedAt: sanitizeStr(req.body?.lastSyncedAt, 64, '') || null,
+        lastSyncSummary: sanitizeStr(req.body?.lastSyncSummary, 240, '') || null,
+        lastSyncError: sanitizeStr(req.body?.lastSyncError, 240, '') || null,
+      };
+      const store = readStore();
+      store.appsScriptConfig = nextConfig;
+      writeStore(store);
+      res.json({ appsScriptConfig: nextConfig });
+    }
+  );
+
+  app.delete(
+    '/api/admin/apps-script-config',
+    requireAuth,
+    requireAdmin,
+    (_req: AuthenticatedRequest, res: Response) => {
+      const store = readStore();
+      store.appsScriptConfig = null;
       writeStore(store);
       res.json({ ok: true });
     }

@@ -106,6 +106,7 @@ import {
   batchSaveTeacherSubjectScoresApi,
   bulkProvisionTeacherAccountsApi,
   bulkProvisionWaliKelasAccountsApi,
+  clearAppsScriptConfigApi,
   clearGoogleSheetConfigApi,
   createInputRaporAccountApi,
   createInputRaporStudentApi,
@@ -113,6 +114,7 @@ import {
   deleteInputRaporAccountApi,
   deleteStudentApi,
   fetchAdminBootstrap,
+  fetchAppsScriptConfigApi,
   fetchGoogleSheetConfigApi,
   fetchInputRaporWorkspace,
   fetchPendingInputRaporStudentsApi,
@@ -126,6 +128,7 @@ import {
   loginWithGoogleToken,
   resetDatabaseApi,
   restoreDatabaseApi,
+  saveAppsScriptConfigApi,
   saveGoogleSheetConfigApi,
   saveSchoolConfigApi,
   saveSubjectsListApi,
@@ -411,6 +414,41 @@ export default function App() {
       return null;
     }
 
+    async function syncAppsScriptConfigFromServer(useCloudAuth: boolean): Promise<void> {
+      try {
+        const localCfg = loadAppsScriptConfig();
+        const res = useCloudAuth
+          ? await runWithAdminServerAuth(() => fetchAppsScriptConfigApi())
+          : await fetchAppsScriptConfigApi();
+        if (cancelled) return;
+        if (res.appsScriptConfig?.webAppUrl) {
+          if (!localCfg) {
+            setAppsScriptConfig(res.appsScriptConfig);
+            saveAppsScriptConfig(res.appsScriptConfig);
+          } else if (
+            localCfg.webAppUrl !== res.appsScriptConfig.webAppUrl ||
+            localCfg.secretKey !== res.appsScriptConfig.secretKey ||
+            localCfg.autoSyncEnabled !== res.appsScriptConfig.autoSyncEnabled
+          ) {
+            // Keep server in sync with Admin's latest local Apps Script config
+            await (useCloudAuth
+              ? runWithAdminServerAuth(() => saveAppsScriptConfigApi(localCfg))
+              : saveAppsScriptConfigApi(localCfg)
+            ).catch(() => {});
+          }
+          return;
+        }
+        if (localCfg) {
+          await (useCloudAuth
+            ? runWithAdminServerAuth(() => saveAppsScriptConfigApi(localCfg))
+            : saveAppsScriptConfigApi(localCfg)
+          ).catch(() => {});
+        }
+      } catch {
+        // Non-fatal: server relay simply uses whatever is persisted once reachable
+      }
+    }
+
     async function loadWorkspace() {
       try {
         if (authUser?.authProvider === 'firebase') {
@@ -484,6 +522,8 @@ export default function App() {
                 }
               }
             );
+
+            void syncAppsScriptConfigFromServer(true);
 
             if (authUser.email?.trim().toLowerCase() === PRIMARY_ADMIN_EMAIL) {
               adminEmailsUnsubRef.current = subscribeAdminEmailsFirestore(
@@ -577,6 +617,7 @@ export default function App() {
           );
           hasCheckedSheetMigrationRef.current = false;
           void syncGoogleSheetConfigFromServer(false);
+          void syncAppsScriptConfigFromServer(false);
         } else if (authUser?.role === 'walikelas') {
           const data = await fetchWaliKelasWorkspace();
           if (cancelled) return;
@@ -2619,7 +2660,12 @@ export default function App() {
         waliKelasAccounts: synced.waliKelasAccounts,
         inputRaporEntries: synced.inputRaporEntries ?? [],
       });
-      return `Sinkron berhasil: ${synced.syncedStudents} data siswa & ${synced.syncedEntries} entri rapor dari akun personal ditarik dan disimpan ke database (total ${synced.students.length} siswa).`;
+      const sheetNote = synced.sheetSynced
+        ? ' dan otomatis tersimpan ke Google Sheets.'
+        : synced.sheetError
+          ? ` (Google Sheets belum terbarui: ${synced.sheetError})`
+          : '.';
+      return `Sinkron berhasil: ${synced.syncedStudents} data siswa & ${synced.syncedEntries} entri rapor dari akun personal tersimpan ke database (total ${synced.students.length} siswa)${sheetNote}`;
     }
 
     const data = await fetchInputRaporWorkspace();
@@ -3524,6 +3570,17 @@ export default function App() {
                   setAppsScriptConfig(next);
                   if (next?.lastSyncedAt) {
                     lastAppsScriptSigRef.current = computeDatabaseSignature(databaseRef.current);
+                  }
+                  if (next?.webAppUrl) {
+                    void (isCloudMode
+                      ? runWithAdminServerAuth(() => saveAppsScriptConfigApi(next))
+                      : saveAppsScriptConfigApi(next)
+                    ).catch(() => {});
+                  } else {
+                    void (isCloudMode
+                      ? runWithAdminServerAuth(() => clearAppsScriptConfigApi())
+                      : clearAppsScriptConfigApi()
+                    ).catch(() => {});
                   }
                 }}
                 isCloudMode={isCloudMode}

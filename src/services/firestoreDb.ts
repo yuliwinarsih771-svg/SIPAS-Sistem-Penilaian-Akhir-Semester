@@ -2565,6 +2565,20 @@ export async function addStudentFirestore(
         createdAt: serverTimestamp(),
       })
     );
+    const accStuLinkId = makeJoinDocId(safeAccountId, id);
+    ops.push((batch) =>
+      batch.set(
+        doc(db, 'accountStudentLinks', accStuLinkId),
+        buildAccountStudentLinkPayload(
+          opMeta,
+          student,
+          classId,
+          entryFields.filledSubjectsCount,
+          options?.source ?? 'manual',
+          entryFields.averageFinalScore
+        )
+      )
+    );
   }
 
   const subjectById = buildResolvedSubjectMap(currentDb.subjects);
