@@ -16,6 +16,9 @@ import {
 
 const APPS_SCRIPT_STORAGE_KEY = 'raporsas_apps_script_config_v1';
 
+export const DEFAULT_APPS_SCRIPT_WEB_APP_URL =
+  'https://script.google.com/macros/s/AKfycbwu1jsjZ4MLjHPcRsrge1Ns4xmhB4hoaU2Ne2VOb5ZuDQ1Nl59DqwLJ8POPvo8tr6DxJg/exec';
+
 export interface AppsScriptConfig {
   webAppUrl: string;
   secretKey: string;
@@ -592,55 +595,82 @@ function syncFullDatabaseToSheet(ss, db, source) {
   ]);
   writeTab(ss, TABS.WALI, waliRows);
 
-  // 5. Akun Input Rapor (pastikan akun yang disebut di siswa/entri personal ikut tercatat)
+  // 5. Akun Input Rapor (deduplikasi berdasarkan username, utamakan ID asli daripada irap_<username>)
+  const isFallbackId = (id, uname) => {
+    const cleanId = String(id || '').trim().toLowerCase();
+    const cleanU = String(uname || '').trim().toLowerCase();
+    return !cleanId || (cleanU && cleanId === 'irap_' + cleanU);
+  };
   const mergedInputAccountMap = {};
+  const registerMergedInputAccount = (aidRaw, unameRaw, email, fullName, note, active, hasPassword) => {
+    const uname = String(unameRaw || '').trim().toLowerCase();
+    const aid = String(aidRaw || (uname ? 'irap_' + uname : '')).trim();
+    const key = uname || aid.toLowerCase();
+    if (!key) return;
+    const prev = mergedInputAccountMap[key];
+    if (!prev) {
+      mergedInputAccountMap[key] = {
+        id: aid || key,
+        username: uname || aid,
+        email: email || '',
+        fullName: fullName || uname || aid,
+        note: note || '',
+        active: active !== false,
+        hasPassword: Boolean(hasPassword),
+      };
+      return;
+    }
+    const prevFallback = isFallbackId(prev.id, prev.username);
+    const curFallback = isFallbackId(aid, uname);
+    const bestId = prevFallback && !curFallback ? aid : prev.id;
+    mergedInputAccountMap[key] = {
+      id: bestId || aid || prev.id,
+      username: prev.username || uname || aid,
+      email: prev.email || email || '',
+      fullName: prev.fullName || fullName || uname || aid,
+      note: (prev.note && String(prev.note).toLowerCase().indexOf('otomatis') === -1) ? prev.note : (note || prev.note || ''),
+      active: prev.active !== false && active !== false,
+      hasPassword: Boolean(prev.hasPassword || hasPassword),
+    };
+  };
   inputAccounts.forEach((a) => {
     if (!a || (!a.id && !a.username)) return;
-    const uname = String(a.username || '').trim().toLowerCase();
-    const aid = String(a.id || ('irap_' + uname)).trim();
-    const key = uname || aid;
-    mergedInputAccountMap[key] = {
-      id: aid,
-      username: uname || aid,
-      email: a.email || '',
-      fullName: a.fullName || uname || aid,
-      note: a.note || '',
-      active: a.active !== false,
-      hasPassword: Boolean(a.hasPassword),
-    };
+    registerMergedInputAccount(a.id, a.username, a.email, a.fullName, a.note, a.active, a.hasPassword);
   });
   personalEntries.forEach((en) => {
     if (!en) return;
-    const uname = String(en.accountUsername || '').trim().toLowerCase();
-    const aid = String(en.accountId || (uname ? 'irap_' + uname : '')).trim();
-    const key = uname || aid;
-    if (!key || mergedInputAccountMap[key]) return;
-    mergedInputAccountMap[key] = {
-      id: aid || key,
-      username: uname || aid,
-      email: '',
-      fullName: en.accountName || uname || aid,
-      note: 'Tercatat otomatis dari entri rapor personal',
-      active: true,
-      hasPassword: true,
-    };
+    registerMergedInputAccount(
+      en.accountId,
+      en.accountUsername,
+      '',
+      en.accountName,
+      'Tercatat otomatis dari entri rapor personal',
+      true,
+      true
+    );
   });
   students.forEach((st) => {
     if (!st || (!st.lastInputByAccountId && !st.lastInputByUsername)) return;
-    const uname = String(st.lastInputByUsername || '').trim().toLowerCase();
-    const aid = String(st.lastInputByAccountId || (uname ? 'irap_' + uname : '')).trim();
-    const key = uname || aid;
-    if (!key || mergedInputAccountMap[key]) return;
-    mergedInputAccountMap[key] = {
-      id: aid || key,
-      username: uname || aid,
-      email: '',
-      fullName: uname || aid,
-      note: 'Tercatat otomatis dari data siswa personal',
-      active: true,
-      hasPassword: true,
-    };
+    registerMergedInputAccount(
+      st.lastInputByAccountId,
+      st.lastInputByUsername,
+      '',
+      st.lastInputByUsername,
+      'Tercatat otomatis dari data siswa personal',
+      true,
+      true
+    );
   });
+  const resolveCanonicalAccId = (rawId, rawUname) => {
+    const uname = String(rawUname || '').trim().toLowerCase();
+    if (uname && mergedInputAccountMap[uname]) return mergedInputAccountMap[uname].id;
+    const cleaned = String(rawId || '').trim();
+    if (cleaned.toLowerCase().indexOf('irap_') === 0) {
+      const guess = cleaned.slice(5).toLowerCase();
+      if (mergedInputAccountMap[guess]) return mergedInputAccountMap[guess].id;
+    }
+    return cleaned;
+  };
   const inputAccountRows = Object.keys(mergedInputAccountMap).map((k) => {
     const a = mergedInputAccountMap[k];
     return [
@@ -674,7 +704,7 @@ function syncFullDatabaseToSheet(ss, db, source) {
     st.kokurikuler || '',
     st.tanggapanOrangTua || '',
     JSON.stringify(st.enrolledSubjectIds || []),
-    st.lastInputByAccountId || '',
+    resolveCanonicalAccId(st.lastInputByAccountId, st.lastInputByUsername) || '',
     st.lastInputByUsername || '',
   ]);
   writeTab(ss, TABS.STUDENTS, studentRows);
@@ -745,22 +775,31 @@ function syncFullDatabaseToSheet(ss, db, source) {
   writeTab(ss, TABS.FINAL, finalRows);
   writeTab(ss, TABS.EKSKUL, ekskulRows);
 
-  // 10. Entri Rapor Personal (lengkapi otomatis dari siswa yang sudah beratribusi akun personal)
+  // 10. Entri Rapor Personal (lengkapi otomatis & canonicalize ID akun personal)
   const mergedPersonalEntryMap = {};
   personalEntries.forEach((en) => {
     if (!en || !en.studentId) return;
-    const accKey = String(en.accountUsername || en.accountId || '').trim().toLowerCase();
+    const accUser = String(en.accountUsername || '').trim().toLowerCase();
+    const canonicalId = resolveCanonicalAccId(en.accountId, accUser);
+    const accMeta = accUser ? mergedInputAccountMap[accUser] : null;
+    const accKey = accUser || String(canonicalId || en.accountId || '').trim().toLowerCase();
     const eKey = accKey + '__' + String(en.studentId).trim();
+    const normalizedEn = Object.assign({}, en, {
+      id: (canonicalId || accKey) + '__' + String(en.studentId).trim(),
+      accountId: canonicalId || en.accountId,
+      accountUsername: en.accountUsername || (accMeta && accMeta.username) || accKey,
+      accountName: en.accountName || (accMeta && accMeta.fullName) || accKey,
+    });
     const prev = mergedPersonalEntryMap[eKey];
-    if (!prev || String(en.updatedAt || '') >= String(prev.updatedAt || '')) {
-      mergedPersonalEntryMap[eKey] = en;
+    if (!prev || String(normalizedEn.updatedAt || '') >= String(prev.updatedAt || '')) {
+      mergedPersonalEntryMap[eKey] = normalizedEn;
     }
   });
   students.forEach((st) => {
     if (!st || !st.id || (!st.lastInputByAccountId && !st.lastInputByUsername)) return;
     const uname = String(st.lastInputByUsername || '').trim().toLowerCase();
-    const accMeta = mergedInputAccountMap[uname] || mergedInputAccountMap[st.lastInputByAccountId] || null;
-    const accId = (accMeta && accMeta.id) || String(st.lastInputByAccountId || ('irap_' + uname)).trim();
+    const accMeta = mergedInputAccountMap[uname] || null;
+    const accId = resolveCanonicalAccId(st.lastInputByAccountId, uname) || (uname ? 'irap_' + uname : '');
     const accUser = (accMeta && accMeta.username) || uname || accId;
     const eKey = accUser.toLowerCase() + '__' + String(st.id).trim();
     if (mergedPersonalEntryMap[eKey]) return;
@@ -927,12 +966,14 @@ function readFullDatabaseFromSheet(ss) {
       hasPassword: parseBool(r[6], false),
     }));
 
-  const inputRaporAccounts = readTabRows(ss, TABS.INPUT_ACCOUNTS)
+  const inputRaporAccMap = {};
+  readTabRows(ss, TABS.INPUT_ACCOUNTS)
     .filter((r) => String(r[0] || '').trim() || String(r[1] || '').trim())
-    .map((r) => {
+    .forEach((r) => {
       const uname = String(r[1] || r[0] || '').trim().toLowerCase();
-      return {
-        id: String(r[0] || ('irap_' + uname)).trim(),
+      const candidateId = String(r[0] || ('irap_' + uname)).trim();
+      const candidate = {
+        id: candidateId,
         username: uname,
         email: String(r[2] || '').trim().toLowerCase(),
         fullName: String(r[3] || uname).trim(),
@@ -940,7 +981,24 @@ function readFullDatabaseFromSheet(ss) {
         active: parseBool(r[5], true),
         hasPassword: parseBool(r[6], false),
       };
+      const prev = inputRaporAccMap[uname];
+      if (!prev) {
+        inputRaporAccMap[uname] = candidate;
+        return;
+      }
+      const prevIsFallback = !prev.id || prev.id.toLowerCase() === 'irap_' + uname;
+      const curIsFallback = !candidateId || candidateId.toLowerCase() === 'irap_' + uname;
+      inputRaporAccMap[uname] = {
+        id: prevIsFallback && !curIsFallback ? candidateId : prev.id,
+        username: uname,
+        email: prev.email || candidate.email,
+        fullName: prev.fullName || candidate.fullName,
+        note: (prev.note && prev.note.toLowerCase().indexOf('otomatis') === -1) ? prev.note : (candidate.note || prev.note),
+        active: prev.active && candidate.active,
+        hasPassword: prev.hasPassword || candidate.hasPassword,
+      };
     });
+  const inputRaporAccounts = Object.keys(inputRaporAccMap).map((k) => inputRaporAccMap[k]);
 
   const sumatifMap = {};
   readTabRows(ss, TABS.SUMATIF).forEach((r) => {
@@ -1101,13 +1159,28 @@ async function callAppsScriptPost<T>(
     );
   }
 
-  const res = await fetch(webAppUrl.trim(), {
-    method: 'POST',
-    // Use text/plain to keep CORS simple (no OPTIONS preflight blocked by Apps Script)
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    redirect: 'follow',
-    body: JSON.stringify(payload),
-  });
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 45000);
+  let res: Response;
+  try {
+    res = await fetch(webAppUrl.trim(), {
+      method: 'POST',
+      // Use text/plain to keep CORS simple (no OPTIONS preflight blocked by Apps Script)
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      redirect: 'follow',
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error(
+        'Koneksi ke Google Apps Script terlalu lama (timeout 45 detik). Pastikan Web App aktif lalu coba lagi.'
+      );
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
 
   const text = await res.text();
   let parsed: { ok?: boolean; error?: string } & T;

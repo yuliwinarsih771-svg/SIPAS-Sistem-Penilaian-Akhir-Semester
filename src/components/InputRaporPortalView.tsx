@@ -71,6 +71,7 @@ interface InputRaporPortalViewProps {
   onCreateStudentReport: (studentData: Omit<Student, 'id'>) => Promise<Student>;
   onSaveExistingStudent: (updated: Student) => Promise<void>;
   onSyncNow?: () => Promise<string>;
+  sheetSaveFeedback?: { type: 'success' | 'error'; text: string; nonce: number } | null;
   onSignOut: () => void;
 }
 
@@ -124,6 +125,7 @@ export function InputRaporPortalView({
   onCreateStudentReport,
   onSaveExistingStudent,
   onSyncNow,
+  sheetSaveFeedback = null,
   onSignOut,
 }: InputRaporPortalViewProps) {
   const [portalTab, setPortalTab] = useState<PortalTab>('beranda');
@@ -151,6 +153,17 @@ export function InputRaporPortalView({
     studentId?: string;
     nonce: number;
   } | null>(null);
+
+  useEffect(() => {
+    if (!sheetSaveFeedback) return;
+    if (sheetSaveFeedback.type === 'success') {
+      setActionError(null);
+      setActionNotice(sheetSaveFeedback.text);
+    } else {
+      setActionNotice(null);
+      setActionError(sheetSaveFeedback.text);
+    }
+  }, [sheetSaveFeedback?.nonce]);
 
   useEffect(() => {
     if (hasCustomizedOptionsRef.current) return;

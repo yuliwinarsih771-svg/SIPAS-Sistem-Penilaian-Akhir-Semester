@@ -756,7 +756,37 @@ function createInitialStore(): StoreData {
         catatan: 'Capaian belajar sangat baik di seluruh mata pelajaran.',
       },
     ],
+    appsScriptConfig: isValidAppsScriptWebAppUrl(DEFAULT_APPS_SCRIPT_WEB_APP_URL)
+      ? {
+          webAppUrl: DEFAULT_APPS_SCRIPT_WEB_APP_URL,
+          secretKey: '',
+          autoSyncEnabled: true,
+          lastSyncedAt: null,
+        }
+      : null,
   };
+}
+
+const DEFAULT_APPS_SCRIPT_WEB_APP_URL =
+  process.env.APPS_SCRIPT_WEB_APP_URL?.trim() ||
+  'https://script.google.com/macros/s/AKfycbwu1jsjZ4MLjHPcRsrge1Ns4xmhB4hoaU2Ne2VOb5ZuDQ1Nl59DqwLJ8POPvo8tr6DxJg/exec';
+
+function isFallbackPersonalAccountId(id: string, username: string): boolean {
+  const cleanId = id.trim().toLowerCase();
+  const cleanUser = username.trim().toLowerCase();
+  return !cleanId || (Boolean(cleanUser) && cleanId === `irap_${cleanUser}`);
+}
+
+function pickCanonicalAccountId(idA: string, idB: string, username: string): string {
+  const a = idA.trim();
+  const b = idB.trim();
+  if (!a) return b || `irap_${username.trim().toLowerCase()}`;
+  if (!b) return a;
+  const aFallback = isFallbackPersonalAccountId(a, username);
+  const bFallback = isFallbackPersonalAccountId(b, username);
+  if (aFallback && !bFallback) return b;
+  if (!aFallback && bFallback) return a;
+  return a;
 }
 
 function readStore(): StoreData {
@@ -770,7 +800,19 @@ function readStore(): StoreData {
   }
   try {
     const raw = fs.readFileSync(STORE_PATH, 'utf8');
-    return JSON.parse(raw) as StoreData;
+    const parsed = JSON.parse(raw) as StoreData;
+    if (
+      parsed.appsScriptConfig === undefined &&
+      isValidAppsScriptWebAppUrl(DEFAULT_APPS_SCRIPT_WEB_APP_URL)
+    ) {
+      parsed.appsScriptConfig = {
+        webAppUrl: DEFAULT_APPS_SCRIPT_WEB_APP_URL,
+        secretKey: '',
+        autoSyncEnabled: true,
+        lastSyncedAt: null,
+      };
+    }
+    return parsed;
   } catch {
     const initial = createInitialStore();
     writeStore(initial);
@@ -1017,21 +1059,25 @@ function resolveOperatorAccountMeta(
   authUser: AuthSessionPayload
 ): { id: string; username: string; fullName: string } | null {
   if (authUser.role !== 'input_rapor') return null;
-  const matched = (store.inputRaporAccounts ?? []).find(
+  const lowerUser = authUser.username.trim().toLowerCase();
+  const candidates = (store.inputRaporAccounts ?? []).filter(
     (acc) =>
       (authUser.accountId && acc.id === authUser.accountId) ||
-      acc.username.toLowerCase() === authUser.username.toLowerCase()
+      acc.username.trim().toLowerCase() === lowerUser
   );
-  if (matched) {
+  if (candidates.length > 0) {
+    const preferred =
+      candidates.find((acc) => !isFallbackPersonalAccountId(acc.id, acc.username)) ??
+      candidates[0];
     return {
-      id: matched.id,
-      username: matched.username,
-      fullName: matched.fullName || authUser.displayName,
+      id: preferred.id,
+      username: preferred.username,
+      fullName: preferred.fullName || authUser.displayName,
     };
   }
   return {
-    id: authUser.accountId || `irap_${authUser.username}`,
-    username: authUser.username,
+    id: authUser.accountId || `irap_${lowerUser}`,
+    username: lowerUser,
     fullName: authUser.displayName,
   };
 }
@@ -1172,10 +1218,10 @@ function ensurePersonalAccountInStore(
   if (!operatorMeta || !operatorMeta.username) return;
   if (!Array.isArray(store.inputRaporAccounts)) store.inputRaporAccounts = [];
   const lowerUser = operatorMeta.username.trim().toLowerCase();
-  const exists = store.inputRaporAccounts.some(
-    (a) => a.id === operatorMeta.id || a.username.toLowerCase() === lowerUser
+  const existingIdx = store.inputRaporAccounts.findIndex(
+    (a) => a.id === operatorMeta.id || a.username.trim().toLowerCase() === lowerUser
   );
-  if (!exists) {
+  if (existingIdx === -1) {
     store.inputRaporAccounts.push({
       id: operatorMeta.id,
       username: lowerUser,
@@ -1185,6 +1231,16 @@ function ensurePersonalAccountInStore(
       note: 'Tersimpan otomatis dari akun personal',
       active: true,
     });
+    return;
+  }
+  const existing = store.inputRaporAccounts[existingIdx];
+  const canonicalId = pickCanonicalAccountId(existing.id, operatorMeta.id, lowerUser);
+  if (canonicalId !== existing.id) {
+    store.inputRaporAccounts[existingIdx] = {
+      ...existing,
+      id: canonicalId,
+      fullName: existing.fullName || sanitizeStr(operatorMeta.fullName, 100, lowerUser),
+    };
   }
 }
 
@@ -1193,7 +1249,7 @@ let appsScriptRelayChain: Promise<void> = Promise.resolve();
 async function fetchAppsScriptJson(
   webAppUrl: string,
   payload: Record<string, unknown>,
-  timeoutMs = 20000
+  timeoutMs = 45000
 ): Promise<Record<string, unknown>> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1206,7 +1262,14 @@ async function fetchAppsScriptJson(
       signal: controller.signal,
     });
     const text = await resp.text();
-    const parsed = JSON.parse(text) as Record<string, unknown>;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      throw new Error(
+        'Respon dari Google Apps Script bukan JSON valid. Pastikan Deployment disetel "Siapa saja" dan URL berakhiran /exec.'
+      );
+    }
     if (!resp.ok || parsed.ok === false) {
       throw new Error(
         typeof parsed.error === 'string' && parsed.error
@@ -1215,6 +1278,13 @@ async function fetchAppsScriptJson(
       );
     }
     return parsed;
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error(
+        'Koneksi ke Google Apps Script terlalu lama (timeout). Coba ulangi beberapa saat lagi.'
+      );
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -1260,34 +1330,92 @@ async function relayPersonalDataToAppsScript(
         ? remoteDb.waliKelasAccounts
         : getClientWaliKelasList(currentStore);
 
-      // Merge inputRaporAccounts (never drop existing accounts)
+      // Merge inputRaporAccounts by lowercase username, always preferring real account IDs over fallback irap_<username>
       const accMap = new Map<string, Record<string, unknown>>();
+      const mergeAccountIntoMap = (raw: Record<string, unknown>) => {
+        const rawId = sanitizeStr(raw.id, 128, '');
+        const rawUsername = sanitizeStr(raw.username, 40, '').toLowerCase();
+        if (!rawId && !rawUsername) return;
+        const uname = rawUsername || rawId.replace(/^irap_/i, '').toLowerCase();
+        const key = uname || rawId.toLowerCase();
+        const candidateId = rawId || `irap_${uname}`;
+        const prev = accMap.get(key);
+        if (!prev) {
+          accMap.set(key, {
+            ...raw,
+            id: candidateId,
+            username: uname || candidateId,
+          });
+          return;
+        }
+        const prevId = sanitizeStr(prev.id, 128, '');
+        const prevNote = sanitizeStr(prev.note, 200, '');
+        const curNote = sanitizeStr(raw.note, 200, '');
+        const canonicalId = pickCanonicalAccountId(prevId, candidateId, uname);
+        accMap.set(key, {
+          ...prev,
+          ...raw,
+          id: canonicalId,
+          username: uname || prev.username,
+          email: sanitizeStr(prev.email, 120, '') || sanitizeStr(raw.email, 120, ''),
+          fullName:
+            sanitizeStr(prev.fullName, 100, '') ||
+            sanitizeStr(raw.fullName, 100, '') ||
+            uname,
+          note:
+            prevNote && !prevNote.toLowerCase().includes('otomatis')
+              ? prevNote
+              : curNote || prevNote,
+          active: prev.active !== false && raw.active !== false,
+          hasPassword: Boolean(prev.hasPassword || raw.hasPassword),
+        });
+      };
+
       for (const raw of Array.isArray(remoteDb.inputRaporAccounts) ? remoteDb.inputRaporAccounts : []) {
-        if (!raw || typeof raw !== 'object') continue;
-        const r = raw as Record<string, unknown>;
-        const id = sanitizeStr(r.id, 128, '');
-        const username = sanitizeStr(r.username, 40, '').toLowerCase();
-        if (!id && !username) continue;
-        accMap.set(username || id, { ...r, id: id || `irap_${username}`, username: username || id });
+        if (raw && typeof raw === 'object') mergeAccountIntoMap(raw as Record<string, unknown>);
       }
       for (const acc of getClientInputRaporList(currentStore)) {
-        const key = acc.username.toLowerCase() || acc.id;
-        if (!accMap.has(key)) accMap.set(key, { ...acc });
+        mergeAccountIntoMap(acc as unknown as Record<string, unknown>);
       }
       if (storeSnapshot.accountMeta?.username) {
-        const lowerUser = storeSnapshot.accountMeta.username.toLowerCase();
-        if (!accMap.has(lowerUser)) {
-          accMap.set(lowerUser, {
-            id: storeSnapshot.accountMeta.id,
-            username: lowerUser,
-            email: '',
-            fullName: sanitizeStr(storeSnapshot.accountMeta.fullName, 100, lowerUser),
-            note: 'Tersimpan otomatis dari akun personal',
-            active: true,
-            hasPassword: true,
-          });
-        }
+        mergeAccountIntoMap({
+          id: storeSnapshot.accountMeta.id,
+          username: storeSnapshot.accountMeta.username.toLowerCase(),
+          email: '',
+          fullName: sanitizeStr(
+            storeSnapshot.accountMeta.fullName,
+            100,
+            storeSnapshot.accountMeta.username
+          ),
+          note: 'Tersimpan otomatis dari akun personal',
+          active: true,
+          hasPassword: true,
+        });
       }
+
+      const canonicalIdByUsername = new Map<string, string>();
+      const canonicalAccByUsername = new Map<string, { id: string; username: string; fullName: string }>();
+      for (const [unameKey, acc] of accMap.entries()) {
+        const cid = sanitizeStr(acc.id, 128, `irap_${unameKey}`);
+        const cname = sanitizeStr(acc.fullName, 100, unameKey);
+        const cuser = sanitizeStr(acc.username, 40, unameKey).toLowerCase();
+        canonicalIdByUsername.set(cuser, cid);
+        canonicalAccByUsername.set(cuser, { id: cid, username: cuser, fullName: cname });
+      }
+      const resolveCanonicalAccountId = (rawId?: string, rawUsername?: string): string => {
+        const uname = (rawUsername ?? '').trim().toLowerCase();
+        if (uname && canonicalIdByUsername.has(uname)) {
+          return canonicalIdByUsername.get(uname)!;
+        }
+        const cleanedId = (rawId ?? '').trim();
+        if (cleanedId.toLowerCase().startsWith('irap_')) {
+          const guessUser = cleanedId.slice(5).toLowerCase();
+          if (canonicalIdByUsername.has(guessUser)) {
+            return canonicalIdByUsername.get(guessUser)!;
+          }
+        }
+        return cleanedId;
+      };
 
       // Merge students by id / nisn / name+kelas
       const mergedStudents: StudentRecord[] = [];
@@ -1309,7 +1437,13 @@ async function relayPersonalDataToAppsScript(
           );
         }
         if (matchIdx === -1) {
-          mergedStudents.push({ ...incoming });
+          const normUser = (incoming.lastInputByUsername ?? '').trim().toLowerCase();
+          const normAccId = resolveCanonicalAccountId(incoming.lastInputByAccountId, normUser);
+          mergedStudents.push({
+            ...incoming,
+            ...(normAccId ? { lastInputByAccountId: normAccId } : {}),
+            ...(normUser ? { lastInputByUsername: normUser } : {}),
+          });
           return;
         }
         const prev = mergedStudents[matchIdx];
@@ -1329,6 +1463,9 @@ async function relayPersonalDataToAppsScript(
             ...Object.keys(nextNotes),
           ])
         ).slice(0, 40);
+        const rawLastUser = (incoming.lastInputByUsername || prev.lastInputByUsername || '').trim().toLowerCase();
+        const rawLastAccId = incoming.lastInputByAccountId || prev.lastInputByAccountId || '';
+        const canonicalLastAccId = resolveCanonicalAccountId(rawLastAccId, rawLastUser);
         mergedStudents[matchIdx] = {
           ...prev,
           ...incoming,
@@ -1347,8 +1484,8 @@ async function relayPersonalDataToAppsScript(
             incoming.ekstrakurikuler && incoming.ekstrakurikuler.length > 0
               ? incoming.ekstrakurikuler
               : prev.ekstrakurikuler,
-          lastInputByAccountId: incoming.lastInputByAccountId || prev.lastInputByAccountId,
-          lastInputByUsername: incoming.lastInputByUsername || prev.lastInputByUsername,
+          lastInputByAccountId: canonicalLastAccId || undefined,
+          lastInputByUsername: rawLastUser || undefined,
         };
       };
 
@@ -1361,14 +1498,30 @@ async function relayPersonalDataToAppsScript(
         addOrMergeStudent(localStu);
       }
 
-      // Merge inputRaporEntries (keep newest per account+student)
+      // Merge inputRaporEntries keyed by canonical username (or ID) + studentId, keeping newest & canonical IDs
       const entryMap = new Map<string, InputRaporEntryRecord>();
       const addEntry = (e: InputRaporEntryRecord) => {
         if (!e?.studentId) return;
-        const key = `${(e.accountId || e.accountUsername || 'op').toLowerCase()}__${e.studentId}`;
+        const rawUser = (e.accountUsername || '').trim().toLowerCase();
+        const canonicalId = resolveCanonicalAccountId(e.accountId, rawUser);
+        const userFromMap = rawUser || (() => {
+          for (const [uname, cid] of canonicalIdByUsername.entries()) {
+            if (cid === canonicalId) return uname;
+          }
+          return '';
+        })();
+        const accMeta = userFromMap ? canonicalAccByUsername.get(userFromMap) : undefined;
+        const normalizedEntry: InputRaporEntryRecord = {
+          ...e,
+          id: `${canonicalId || userFromMap || 'op'}__${e.studentId}`,
+          accountId: canonicalId || e.accountId,
+          accountUsername: userFromMap || e.accountUsername,
+          accountName: e.accountName || accMeta?.fullName || userFromMap || '',
+        };
+        const key = `${(userFromMap || canonicalId || 'op').toLowerCase()}__${e.studentId}`;
         const prev = entryMap.get(key);
-        if (!prev || (e.updatedAt ?? '') >= (prev.updatedAt ?? '')) {
-          entryMap.set(key, e);
+        if (!prev || (normalizedEntry.updatedAt ?? '') >= (prev.updatedAt ?? '')) {
+          entryMap.set(key, normalizedEntry);
         }
       };
       for (const rawE of Array.isArray(remoteDb.inputRaporEntries) ? remoteDb.inputRaporEntries : []) {
@@ -1376,6 +1529,46 @@ async function relayPersonalDataToAppsScript(
       }
       for (const localE of storeSnapshot.entries) {
         addEntry(localE);
+      }
+
+      // Ensure every student attributed to a personal account has a corresponding inputRaporEntry
+      const nowIso = new Date().toISOString();
+      for (const st of mergedStudents) {
+        const uname = (st.lastInputByUsername ?? '').trim().toLowerCase();
+        const accId = resolveCanonicalAccountId(st.lastInputByAccountId, uname);
+        if (!uname && !accId) continue;
+        const key = `${(uname || accId).toLowerCase()}__${st.id}`;
+        if (entryMap.has(key)) continue;
+        const accMeta = uname ? canonicalAccByUsername.get(uname) : undefined;
+        const { subjectEntries, averageFinalScore } = buildServerSubjectEntries(currentStore, st);
+        entryMap.set(key, {
+          id: `${accId || uname}__${st.id}`,
+          accountId: accId || `irap_${uname}`,
+          accountUsername: uname || accMeta?.username || accId,
+          accountName: accMeta?.fullName || uname || accId,
+          studentId: st.id,
+          studentName: st.name,
+          nis: st.nis,
+          ...(st.nisn ? { nisn: st.nisn } : {}),
+          kelas: st.kelas,
+          ...(st.semester || remoteSchool.semester ? { semester: st.semester || remoteSchool.semester } : {}),
+          ...(st.tahunPelajaran || remoteSchool.tahunPelajaran
+            ? { tahunPelajaran: st.tahunPelajaran || remoteSchool.tahunPelajaran }
+            : {}),
+          filledSubjectsCount: countFilledStudentSubjects(st),
+          ...(averageFinalScore !== undefined ? { averageFinalScore } : {}),
+          ...(st.enrolledSubjectIds?.length ? { enrolledSubjectIds: st.enrolledSubjectIds } : {}),
+          ...(subjectEntries.length > 0 ? { subjectEntries } : {}),
+          ...(st.kokurikuler ? { kokurikuler: st.kokurikuler } : {}),
+          ...(st.ekstrakurikuler?.length ? { ekstrakurikuler: st.ekstrakurikuler } : {}),
+          ...(st.tanggapanOrangTua ? { tanggapanOrangTua: st.tanggapanOrangTua } : {}),
+          sakit: st.attendance?.sakit ?? 0,
+          izin: st.attendance?.izin ?? 0,
+          tanpaKeterangan: st.attendance?.tanpaKeterangan ?? 0,
+          catatan: st.catatan ?? '',
+          source: 'sync',
+          updatedAt: nowIso,
+        });
       }
 
       const classSet = new Set<string>(Array.isArray(remoteSchool.classes) ? remoteSchool.classes : []);
@@ -1428,6 +1621,7 @@ async function relayPersonalDataToAppsScript(
       result = { synced: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal meneruskan data akun personal ke Google Sheets.';
+      console.warn('[AppsScript Relay]', msg);
       const refreshedStore = readStore();
       if (refreshedStore.appsScriptConfig) {
         refreshedStore.appsScriptConfig = {

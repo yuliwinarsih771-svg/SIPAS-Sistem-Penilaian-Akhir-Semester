@@ -5156,12 +5156,23 @@ export async function syncAndBackfillOneToManyFirestore(
   // so entries/students attributed by username or legacy IDs are never dropped.
   const inputAccById = new Map<string, InputRaporAccount>();
   const inputAccByUsername = new Map<string, InputRaporAccount>();
+  const isFallbackInputAccountId = (id: string, uname: string): boolean =>
+    !id || (Boolean(uname) && id.toLowerCase() === `irap_${uname}`);
   const registerInputAccount = (a: InputRaporAccount) => {
     const safeId = toFirestoreDocId(a.id, 'irap');
-    inputAccById.set(safeId, { ...a, id: safeId });
+    const normalized = { ...a, id: safeId };
+    inputAccById.set(safeId, normalized);
     const uname = clampStr(a.username, 40, '').toLowerCase();
-    if (uname && !inputAccByUsername.has(uname)) {
-      inputAccByUsername.set(uname, { ...a, id: safeId });
+    if (!uname) return;
+    const prev = inputAccByUsername.get(uname);
+    if (!prev) {
+      inputAccByUsername.set(uname, normalized);
+      return;
+    }
+    const prevIsFallback = isFallbackInputAccountId(prev.id, uname);
+    const curIsFallback = isFallbackInputAccountId(safeId, uname);
+    if (prevIsFallback && !curIsFallback) {
+      inputAccByUsername.set(uname, normalized);
     }
   };
   for (const a of mergedInputAccounts) registerInputAccount(a);

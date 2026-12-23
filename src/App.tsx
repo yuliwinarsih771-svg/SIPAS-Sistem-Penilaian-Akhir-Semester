@@ -232,6 +232,11 @@ export default function App() {
   const [appsScriptConfig, setAppsScriptConfig] = useState<AppsScriptConfig | null>(() =>
     loadAppsScriptConfig()
   );
+  const [operatorSheetFeedback, setOperatorSheetFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+    nonce: number;
+  } | null>(null);
   const [adminEmailInvites, setAdminEmailInvites] = useState<AdminEmailAccess[]>([]);
   const [previewTeacherSubjectId, setPreviewTeacherSubjectId] = useState<string | null>(null);
   const [pendingScoresFlushed, setPendingScoresFlushed] = useState(false);
@@ -2091,6 +2096,19 @@ export default function App() {
       ...prev,
       students: [...prev.students, res.student],
     }));
+    if (res.sheetSynced) {
+      setOperatorSheetFeedback({
+        type: 'success',
+        text: `Data "${res.student.name}" berhasil tersimpan ke database & Google Sheets.`,
+        nonce: Date.now(),
+      });
+    } else if (res.sheetError) {
+      setOperatorSheetFeedback({
+        type: 'error',
+        text: `Data "${res.student.name}" tersimpan di server, tetapi Google Sheets belum terbarui: ${res.sheetError}`,
+        nonce: Date.now(),
+      });
+    }
     return res.student;
   }
 
@@ -2117,6 +2135,19 @@ export default function App() {
       ...prev,
       students: prev.students.map((s) => (s.id === updated.id ? res.student : s)),
     }));
+    if (res.sheetSynced) {
+      setOperatorSheetFeedback({
+        type: 'success',
+        text: `Perubahan "${res.student.name}" berhasil tersimpan ke database & Google Sheets.`,
+        nonce: Date.now(),
+      });
+    } else if (res.sheetError) {
+      setOperatorSheetFeedback({
+        type: 'error',
+        text: `Perubahan "${res.student.name}" tersimpan di server, tetapi Google Sheets belum terbarui: ${res.sheetError}`,
+        nonce: Date.now(),
+      });
+    }
   }
 
   async function handleSaveTeacherScore(studentId: string, subjectId: string, scores: number[]) {
@@ -2927,6 +2958,7 @@ export default function App() {
           onCreateStudentReport={handleOperatorCreateStudentReport}
           onSaveExistingStudent={handleOperatorSaveStudentNow}
           onSyncNow={handleOperatorSyncDatabase}
+          sheetSaveFeedback={operatorSheetFeedback}
           onSignOut={handleSignOut}
         />
       </Suspense>

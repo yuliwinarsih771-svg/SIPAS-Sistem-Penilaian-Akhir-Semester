@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Code2,
@@ -16,6 +16,7 @@ import { SasDatabase } from '../types/sas';
 import {
   APPS_SCRIPT_TABS,
   AppsScriptConfig,
+  DEFAULT_APPS_SCRIPT_WEB_APP_URL,
   buildAppsScriptCode,
   isValidAppsScriptUrl,
   loadDatabaseFromAppsScript,
@@ -62,8 +63,17 @@ export function AppsScriptDatabaseCard({
   onRestoreDatabase,
 }: AppsScriptDatabaseCardProps) {
   const appName = getAppName(database.school.appName);
-  const [webAppUrl, setWebAppUrl] = useState(config?.webAppUrl ?? '');
+  const [webAppUrl, setWebAppUrl] = useState(
+    config?.webAppUrl ?? DEFAULT_APPS_SCRIPT_WEB_APP_URL
+  );
   const [secretKey, setSecretKey] = useState(config?.secretKey ?? '');
+
+  useEffect(() => {
+    if (config?.webAppUrl) {
+      setWebAppUrl(config.webAppUrl);
+      setSecretKey(config.secretKey ?? '');
+    }
+  }, [config?.webAppUrl, config?.secretKey]);
   const [showCode, setShowCode] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
