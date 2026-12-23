@@ -5003,29 +5003,136 @@ export async function syncAndBackfillOneToManyFirestore(
       lastInputByUsername: parsedCloudStu.lastInputByUsername || prev.lastInputByUsername,
     });
   }
+  // Identity lookup to prevent duplicating students when personal accounts sync records
+  // created locally with a different temporary ID.
+  const studentIdByNisn = new Map<string, string>();
+  const studentIdByNameKelas = new Map<string, string>();
+  const registerStudentIdentity = (st: Student) => {
+    const nisn = clampStr(st.nisn, 30, '').trim();
+    if (nisn && nisn !== '-' && !studentIdByNisn.has(nisn)) {
+      studentIdByNisn.set(nisn, st.id);
+    }
+    const normName = clampStr(st.name, 120, '').trim().toUpperCase();
+    const normKelas = clampStr(st.kelas, 30, '').trim().toLowerCase();
+    if (normName && normKelas) {
+      const key = `${normName}__${normKelas}`;
+      if (!studentIdByNameKelas.has(key)) studentIdByNameKelas.set(key, st.id);
+    }
+  };
+  for (const st of mergedStudentsMap.values()) {
+    registerStudentIdentity(st);
+  }
+  const serverStudentIdRemap = new Map<string, string>();
+  const findCanonicalStudentId = (srvSt: {
+    id?: string;
+    nisn?: string;
+    name?: string;
+    kelas?: string;
+  }): string | undefined => {
+    if (srvSt.id) {
+      const safe = toFirestoreDocId(srvSt.id, 'stu');
+      if (mergedStudentsMap.has(safe)) return safe;
+    }
+    const nisn = clampStr(srvSt.nisn, 30, '').trim();
+    if (nisn && nisn !== '-' && studentIdByNisn.has(nisn)) {
+      return studentIdByNisn.get(nisn);
+    }
+    const normName = clampStr(srvSt.name, 120, '').trim().toUpperCase();
+    const normKelas = clampStr(srvSt.kelas, 30, '').trim().toLowerCase();
+    if (normName && normKelas) {
+      return studentIdByNameKelas.get(`${normName}__${normKelas}`);
+    }
+    return undefined;
+  };
+
   for (const srvSt of serverSnapshot?.students ?? []) {
-    const sid = toFirestoreDocId(srvSt.id, 'stu');
-    const existing = mergedStudentsMap.get(sid);
-    if (!existing) {
-      mergedStudentsMap.set(sid, { ...srvSt, id: sid });
+    const rawSid = toFirestoreDocId(srvSt.id, 'stu');
+    const canonicalId = findCanonicalStudentId(srvSt);
+    if (!canonicalId) {
+      const created: Student = { ...srvSt, id: rawSid };
+      mergedStudentsMap.set(rawSid, created);
+      registerStudentIdentity(created);
       summary.personalPulled += 1;
       continue;
     }
-    // Non-destructive fill: merge any missing subject scores/notes/report metadata from server
-    const nextFinal = { ...(srvSt.finalScores ?? {}), ...(existing.finalScores ?? {}) };
-    const nextNotes = { ...(srvSt.competencyNotes ?? {}), ...(existing.competencyNotes ?? {}) };
+    if (rawSid !== canonicalId) {
+      serverStudentIdRemap.set(rawSid, canonicalId);
+    }
+    const existing = mergedStudentsMap.get(canonicalId)!;
+    const isPersonalAttributed = Boolean(srvSt.lastInputByAccountId || srvSt.lastInputByUsername);
+    // Merge all non-empty personal-account fields without clobbering existing Cloud data
+    const nextFinal = isPersonalAttributed
+      ? { ...(existing.finalScores ?? {}), ...(srvSt.finalScores ?? {}) }
+      : { ...(srvSt.finalScores ?? {}), ...(existing.finalScores ?? {}) };
+    const nextNotes = isPersonalAttributed
+      ? { ...(existing.competencyNotes ?? {}), ...(srvSt.competencyNotes ?? {}) }
+      : { ...(srvSt.competencyNotes ?? {}), ...(existing.competencyNotes ?? {}) };
     const nextScores = { ...(srvSt.scores ?? {}), ...(existing.scores ?? {}) };
+    const nextEnrolled = Array.from(
+      new Set([
+        ...(existing.enrolledSubjectIds ?? []),
+        ...(srvSt.enrolledSubjectIds ?? []),
+        ...Object.keys(nextFinal),
+        ...Object.keys(nextNotes),
+      ])
+    ).slice(0, 40);
+    const srvAttHasData =
+      (srvSt.attendance?.sakit ?? 0) > 0 ||
+      (srvSt.attendance?.izin ?? 0) > 0 ||
+      (srvSt.attendance?.tanpaKeterangan ?? 0) > 0;
+    const existingAttZero =
+      (existing.attendance?.sakit ?? 0) === 0 &&
+      (existing.attendance?.izin ?? 0) === 0 &&
+      (existing.attendance?.tanpaKeterangan ?? 0) === 0;
+    const nextAttendance =
+      srvAttHasData && (existingAttZero || isPersonalAttributed)
+        ? srvSt.attendance
+        : existing.attendance;
     const hasNewPersonalData =
-      Object.keys(srvSt.finalScores ?? {}).some((k) => existing.finalScores?.[k] === undefined) ||
-      Object.keys(srvSt.competencyNotes ?? {}).some((k) => !existing.competencyNotes?.[k]) ||
+      Object.keys(srvSt.finalScores ?? {}).some(
+        (k) => existing.finalScores?.[k] !== srvSt.finalScores?.[k]
+      ) ||
+      Object.keys(srvSt.competencyNotes ?? {}).some(
+        (k) => Boolean(srvSt.competencyNotes?.[k]) && existing.competencyNotes?.[k] !== srvSt.competencyNotes?.[k]
+      ) ||
+      Boolean(srvSt.kokurikuler?.trim() && !existing.kokurikuler?.trim()) ||
+      Boolean(srvSt.tanggapanOrangTua?.trim() && !existing.tanggapanOrangTua?.trim()) ||
+      Boolean(srvSt.ekstrakurikuler?.length && !existing.ekstrakurikuler?.length) ||
+      Boolean(srvSt.catatan?.trim() && !existing.catatan?.trim()) ||
+      Boolean(srvAttHasData && existingAttZero) ||
       Boolean(srvSt.lastInputByAccountId && !existing.lastInputByAccountId);
     if (hasNewPersonalData) summary.personalPulled += 1;
-    mergedStudentsMap.set(sid, {
+    mergedStudentsMap.set(canonicalId, {
       ...srvSt,
       ...existing,
+      id: canonicalId,
+      enrolledSubjectIds: nextEnrolled,
       scores: nextScores,
       ...(Object.keys(nextFinal).length > 0 ? { finalScores: nextFinal } : {}),
       ...(Object.keys(nextNotes).length > 0 ? { competencyNotes: nextNotes } : {}),
+      attendance: nextAttendance,
+      catatan: existing.catatan?.trim() ? existing.catatan : srvSt.catatan,
+      ...(existing.kokurikuler?.trim() || srvSt.kokurikuler?.trim()
+        ? { kokurikuler: existing.kokurikuler?.trim() ? existing.kokurikuler : srvSt.kokurikuler }
+        : {}),
+      ...(existing.ekstrakurikuler?.length || srvSt.ekstrakurikuler?.length
+        ? {
+            ekstrakurikuler: existing.ekstrakurikuler?.length
+              ? existing.ekstrakurikuler
+              : srvSt.ekstrakurikuler,
+          }
+        : {}),
+      ...(existing.tanggapanOrangTua?.trim() || srvSt.tanggapanOrangTua?.trim()
+        ? {
+            tanggapanOrangTua: existing.tanggapanOrangTua?.trim()
+              ? existing.tanggapanOrangTua
+              : srvSt.tanggapanOrangTua,
+          }
+        : {}),
+      ...(existing.semester || srvSt.semester ? { semester: existing.semester || srvSt.semester } : {}),
+      ...(existing.tahunPelajaran || srvSt.tahunPelajaran
+        ? { tahunPelajaran: existing.tahunPelajaran || srvSt.tahunPelajaran }
+        : {}),
       lastInputByAccountId: existing.lastInputByAccountId || srvSt.lastInputByAccountId,
       lastInputByUsername: existing.lastInputByUsername || srvSt.lastInputByUsername,
     });
@@ -5035,14 +5142,15 @@ export async function syncAndBackfillOneToManyFirestore(
   // so entries/students attributed by username or legacy IDs are never dropped.
   const inputAccById = new Map<string, InputRaporAccount>();
   const inputAccByUsername = new Map<string, InputRaporAccount>();
-  for (const a of mergedInputAccounts) {
+  const registerInputAccount = (a: InputRaporAccount) => {
     const safeId = toFirestoreDocId(a.id, 'irap');
-    inputAccById.set(safeId, a);
+    inputAccById.set(safeId, { ...a, id: safeId });
     const uname = clampStr(a.username, 40, '').toLowerCase();
     if (uname && !inputAccByUsername.has(uname)) {
-      inputAccByUsername.set(uname, a);
+      inputAccByUsername.set(uname, { ...a, id: safeId });
     }
-  }
+  };
+  for (const a of mergedInputAccounts) registerInputAccount(a);
   const resolveInputAccount = (
     rawAccountId?: string,
     rawUsername?: string
@@ -5060,12 +5168,40 @@ export async function syncAndBackfillOneToManyFirestore(
   };
 
   // Merge raporEntries from currentDb + serverSnapshot + direct/collectionGroup Cloud raporEntries
-  // keeping newest updatedAt per (canonicalAccountId, studentId).
+  // keeping newest updatedAt per (canonicalAccountId, canonicalStudentId).
   const candidateByKey = new Map<string, InputRaporEntry>();
   const registerEntry = (entry: InputRaporEntry) => {
-    const resolved = resolveInputAccount(entry.accountId, entry.accountUsername);
+    const rawUname = clampStr(entry.accountUsername, 40, '').toLowerCase();
+    let resolved = resolveInputAccount(entry.accountId, rawUname);
+    // Auto-promote missing personal account referenced by a synced entry so it is persisted
+    // to /inputRaporAccounts and never silently dropped in Stage 7.
+    if (!resolved && isValidCredentialUsername(rawUname)) {
+      const promotedId = toFirestoreDocId(entry.accountId || `irap_${rawUname}`, 'irap');
+      const promoted: InputRaporAccount = {
+        id: promotedId,
+        username: rawUname,
+        email: '',
+        fullName: clampStr(entry.accountName, 100, rawUname),
+        note: 'Dipulihkan otomatis saat sinkronisasi akun personal',
+        active: true,
+        hasPassword: false,
+      };
+      mergedInputAccountsMap.set(promotedId, promoted);
+      mergedInputAccounts.push(promoted);
+      registerInputAccount(promoted);
+      resolved = { canonicalId: promotedId, account: promoted };
+    }
     const accId = resolved ? resolved.canonicalId : toFirestoreDocId(entry.accountId, 'irap');
-    const stuId = toFirestoreDocId(entry.studentId, 'stu');
+    const rawStuId = toFirestoreDocId(entry.studentId, 'stu');
+    const mappedByIdentity =
+      serverStudentIdRemap.get(rawStuId) ||
+      findCanonicalStudentId({
+        id: rawStuId,
+        nisn: entry.nisn,
+        name: entry.studentName,
+        kelas: entry.kelas,
+      });
+    const stuId = mappedByIdentity || rawStuId;
     const key = `${accId}__${stuId}`;
     const normalized: InputRaporEntry = {
       ...entry,

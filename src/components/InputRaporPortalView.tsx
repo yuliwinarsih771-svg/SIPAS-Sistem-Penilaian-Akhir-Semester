@@ -375,6 +375,7 @@ export function InputRaporPortalView({
     setActionNotice(null);
     try {
       const msg = await onSyncNow();
+      setSyncPacketTick((t) => t + 1);
       setActionNotice(msg);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Gagal menyinkronkan data.');
@@ -841,7 +842,7 @@ export function InputRaporPortalView({
         {portalTab === 'beranda' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
             {/* Floating Royal-Navy Student / Account ID Card */}
-            <div className="order-1 lg:order-1 lg:col-span-6 relative z-10 rounded-2xl overflow-hidden border border-white/15 shadow-2xl shadow-black/40 bg-gradient-to-br from-[#0F2B70] via-[#13388F] to-[#0B1E4F] flex flex-col">
+            <div className="order-1 lg:order-1 lg:col-span-6 min-w-0 relative z-10 rounded-2xl overflow-hidden border border-white/15 shadow-2xl shadow-black/40 bg-gradient-to-br from-[#0F2B70] via-[#13388F] to-[#0B1E4F] flex flex-col">
               {/* Top Card Brand Row */}
               <div className="px-4 sm:px-5 pt-3.5 pb-2.5 flex items-center justify-between gap-2 border-b border-white/10">
                 <div className="flex items-center gap-2 min-w-0">
@@ -939,7 +940,7 @@ export function InputRaporPortalView({
             </div>
 
             {/* Welcome / Sync Banner Card (Below Semua Menu on Mobile, Beside ID Card on Desktop) */}
-            <div className="order-3 lg:order-2 lg:col-span-6 rounded-2xl bg-gradient-to-br from-white via-[#F4F8FF] to-[#E5EFFF] text-slate-900 border border-blue-200/80 shadow-xl p-4 sm:p-5 flex flex-col justify-between gap-4">
+            <div className="order-3 lg:order-2 lg:col-span-6 min-w-0 rounded-2xl bg-gradient-to-br from-white via-[#F4F8FF] to-[#E5EFFF] text-slate-900 border border-blue-200/80 shadow-xl p-4 sm:p-5 flex flex-col justify-between gap-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="space-y-1.5 min-w-0 flex-1">
                   <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#0B33A8]">
@@ -957,10 +958,8 @@ export function InputRaporPortalView({
                     <span className="font-semibold tabular-nums">
                       {syncPacket.students.length} siswa
                     </span>{' '}
-                    tercatat siap dicetak (Halaman 1–3).{' '}
-                    {!email
-                      ? 'Kirim Kode Sinkron atau Paket (.json) ke Admin agar data masuk permanen.'
-                      : 'Anda dapat sinkron langsung atau kirim paket cadangan ke Admin.'}
+                    tercatat siap dicetak (Halaman 1–3). Klik <strong>Sinkron</strong> agar data
+                    akun personal ditarik &amp; disimpan permanen ke database.
                   </p>
                 </div>
 
@@ -1000,10 +999,21 @@ export function InputRaporPortalView({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 pt-1">
+                {onSyncNow && (
+                  <button
+                    type="button"
+                    disabled={syncingData}
+                    onClick={() => void handleTriggerSync()}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm transition whitespace-nowrap disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${syncingData ? 'animate-spin' : ''}`} />
+                    {syncingData ? 'Menarik & Menyimpan...' : 'Sinkronkan ke Database'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void handleCopySyncCode()}
-                  className="flex-1 min-w-[140px] min-h-[44px] px-3.5 rounded-xl bg-white border border-blue-200 text-slate-900 hover:bg-blue-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+                  className="flex-1 min-w-[130px] min-h-[42px] px-3 rounded-xl bg-white border border-blue-200 text-slate-900 hover:bg-blue-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap"
                 >
                   {copiedSyncCode ? (
                     <>
@@ -1020,7 +1030,7 @@ export function InputRaporPortalView({
                 <button
                   type="button"
                   onClick={handleDownloadSyncPacket}
-                  className="flex-1 min-w-[140px] min-h-[44px] px-3.5 rounded-xl bg-[#0D4BE1] hover:bg-[#0B33A8] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm transition whitespace-nowrap"
+                  className="flex-1 min-w-[130px] min-h-[42px] px-3 rounded-xl bg-[#0D4BE1] hover:bg-[#0B33A8] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm transition whitespace-nowrap"
                 >
                   <Download className="w-4 h-4" />
                   Unduh Paket (.json)

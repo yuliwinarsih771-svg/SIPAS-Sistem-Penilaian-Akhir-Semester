@@ -133,6 +133,7 @@ import {
   saveTeacherSubjectScoreApi,
   saveWaliKelasAccountApi,
   setAuthToken,
+  syncInputRaporPacketApi,
   updateInputRaporAccountApi,
   updateInputRaporStudentApi,
   updateStudentApi,
@@ -162,6 +163,7 @@ import {
 import {
   PersonalSyncPacket,
   buildAccountRecordFromPacket,
+  buildPersonalSyncPacket,
 } from './utils/personalSyncPacket';
 import {
   AppsScriptConfig,
@@ -237,6 +239,7 @@ export default function App() {
   const hasFlushedPendingScoresRef = useRef(false);
   const hasRunOneToManyBackfillRef = useRef(false);
   const flushInFlightRef = useRef(false);
+  const flushPromiseRef = useRef<Promise<void> | null>(null);
   const flushPendingNowRef = useRef<(() => Promise<void>) | null>(null);
   const lastServerSyncSigRef = useRef('');
   const lastPulledServerPersonalSigRef = useRef('');
@@ -687,10 +690,14 @@ export default function App() {
     if (!isCloudMode || authUser?.role !== 'admin' || !dataReady) return;
 
     let cancelled = false;
-    async function flushPendingTeacherScores() {
-      if (flushInFlightRef.current || cancelled) return;
+    async function flushPendingTeacherScores(): Promise<void> {
+      if (flushInFlightRef.current) {
+        if (flushPromiseRef.current) await flushPromiseRef.current.catch(() => null);
+        return;
+      }
+      if (cancelled) return;
       flushInFlightRef.current = true;
-
+      const runFlush = (async () => {
       try {
         const hasToken = await ensureServerAdminToken(false).catch(() => false);
         if (!hasToken || cancelled) return;
@@ -873,7 +880,11 @@ export default function App() {
         console.warn('Sinkronisasi antrean nilai gagal:', err);
       } finally {
         flushInFlightRef.current = false;
+        flushPromiseRef.current = null;
       }
+      })();
+      flushPromiseRef.current = runFlush;
+      await runFlush;
     }
 
     flushPendingNowRef.current = flushPendingTeacherScores;
@@ -2120,9 +2131,65 @@ export default function App() {
       const refreshedToken = await ensureServerAdminToken(true).catch(() => false);
       const hasServerToken =
         refreshedToken || (await ensureServerAdminToken(false).catch(() => false));
+      // Wait for any background flush, then explicitly drain pending personal account queue
       await flushPendingNowRef.current?.();
+      let pendingPersonalPulled = 0;
       let serverSnapshot: SasDatabase | null = null;
       if (hasServerToken) {
+        const pendingRes = await fetchPendingInputRaporStudentsApi().catch(() => null);
+        const pendingItems = pendingRes?.pending ?? [];
+        if (pendingItems.length > 0) {
+          const currentDb = databaseRef.current;
+          const processedAck: Array<{ studentId: string; updatedAt: string }> = [];
+          const { updateStudentFirestore } = await loadFirestoreDb();
+          const raporSubjects = resolveRaporAkhirSubjects(currentDb.subjects);
+          const seenSubIds = new Set(currentDb.subjects.map((s) => s.id));
+          const mergedDbForSync: SasDatabase = {
+            ...currentDb,
+            subjects: [
+              ...currentDb.subjects,
+              ...raporSubjects.filter((s) => !seenSubIds.has(s.id)),
+            ],
+          };
+          for (const item of pendingItems) {
+            try {
+              const matchedAcc = (currentDb.inputRaporAccounts ?? []).find(
+                (acc) =>
+                  (item.accountId && acc.id === item.accountId) ||
+                  (item.username && acc.username.toLowerCase() === item.username.toLowerCase()) ||
+                  (item.student.lastInputByAccountId && acc.id === item.student.lastInputByAccountId)
+              );
+              const operatorAccount = matchedAcc
+                ? {
+                    id: matchedAcc.id,
+                    username: matchedAcc.username,
+                    fullName: matchedAcc.fullName || item.displayName || matchedAcc.username,
+                  }
+                : item.accountId && item.username
+                  ? {
+                      id: item.accountId,
+                      username: item.username,
+                      fullName: item.displayName || item.username,
+                    }
+                  : undefined;
+              await updateStudentFirestore(
+                item.student,
+                mergedDbForSync,
+                operatorAccount ? { operatorAccount, source: 'sync' } : undefined
+              );
+              processedAck.push({
+                studentId: item.student.id,
+                updatedAt: item.updatedAt,
+              });
+              pendingPersonalPulled += 1;
+            } catch (err) {
+              console.warn(`Gagal menarik siswa antrean personal (${item.student.id}):`, err);
+            }
+          }
+          if (processedAck.length > 0) {
+            await ackPendingInputRaporStudentsApi(processedAck).catch(() => null);
+          }
+        }
         serverSnapshot = await fetchAdminBootstrap().catch(async () => {
           const retried = await ensureServerAdminToken(true).catch(() => false);
           return retried ? fetchAdminBootstrap().catch(() => null) : null;
@@ -2150,6 +2217,39 @@ export default function App() {
       if (hasServerToken) {
         await restoreDatabaseApi(nextDb).catch(() => null);
       }
+      let sheetNote = '';
+      if (appsScriptConfig?.webAppUrl && !appsScriptSyncInFlightRef.current) {
+        appsScriptSyncInFlightRef.current = true;
+        try {
+          const res = await syncDatabaseToAppsScript(appsScriptConfig, nextDb, 'manual');
+          lastAppsScriptSigRef.current = computeDatabaseSignature(nextDb);
+          setAppsScriptConfig((prev) => {
+            if (!prev) return null;
+            const nextCfg: AppsScriptConfig = {
+              ...prev,
+              spreadsheetTitle: res.spreadsheetTitle || prev.spreadsheetTitle,
+              spreadsheetUrl: res.spreadsheetUrl || prev.spreadsheetUrl,
+              lastSyncedAt: res.syncedAt || new Date().toISOString(),
+              lastSyncSummary: `${res.counts.students} siswa · ${res.counts.subjects} mapel · ${res.counts.sumatifEntries + res.counts.finalEntries} entri nilai`,
+              lastSyncError: null,
+            };
+            saveAppsScriptConfig(nextCfg);
+            return nextCfg;
+          });
+          sheetNote = ' Google Sheets juga diperbarui.';
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Gagal update ke Google Sheets.';
+          setAppsScriptConfig((prev) => {
+            if (!prev) return null;
+            const nextCfg: AppsScriptConfig = { ...prev, lastSyncError: msg };
+            saveAppsScriptConfig(nextCfg);
+            return nextCfg;
+          });
+          sheetNote = ` Catatan Google Sheets: ${msg}`;
+        } finally {
+          appsScriptSyncInFlightRef.current = false;
+        }
+      }
       const entryCount = (nextDb.inputRaporEntries ?? []).length;
       const accountCount = (nextDb.inputRaporAccounts ?? []).length;
       const activeAccountNames = new Set(
@@ -2162,8 +2262,9 @@ export default function App() {
           !activeAccountNames.has(a.username.trim().toLowerCase()) &&
           !activeAccountNames.has(a.id.trim().toLowerCase())
       );
+      const totalPulled = pendingPersonalPulled + summary.personalPulled;
       const total =
-        summary.personalPulled +
+        totalPulled +
         summary.subjectsSynced +
         summary.classesSynced +
         summary.waliLinksSynced +
@@ -2178,12 +2279,12 @@ export default function App() {
       if (total === 0) {
         const emptyHint =
           emptyAccounts.length > 0
-            ? ` Belum ada data Cloud dari akun: ${emptyAccounts.map((a) => `@${a.username}`).join(', ')}. Jika akun memakai Username Login, minta pemilik akun klik Salin Kode Sinkron atau Unduh Paket (.json) lalu impor melalui tombol Impor Paket Akun di menu Akun Input Rapor.`
+            ? ` Belum ada data Cloud dari akun: ${emptyAccounts.map((a) => `@${a.username}`).join(', ')}. Minta pemilik akun klik tombol Sinkron di portalnya agar data terkirim ke database.`
             : '';
-        return `Semua data akun personal, data induk, dan relasi sudah ditarik & tersinkron permanen (${entryCount} entri personal dari ${activeAccountNames.size}/${accountCount} akun, ${nextDb.students.length} siswa).${emptyHint}`;
+        return `Semua data akun personal, data induk, dan relasi sudah ditarik & tersinkron permanen (${entryCount} entri personal dari ${activeAccountNames.size}/${accountCount} akun, ${nextDb.students.length} siswa).${sheetNote}${emptyHint}`;
       }
       const parts: string[] = [];
-      if (summary.personalPulled > 0) parts.push(`${summary.personalPulled} ditarik dari akun personal`);
+      if (totalPulled > 0) parts.push(`${totalPulled} ditarik dari akun personal`);
       if (summary.subjectsSynced > 0) parts.push(`${summary.subjectsSynced} mapel`);
       if (summary.classesSynced > 0) parts.push(`${summary.classesSynced} kelas`);
       if (summary.waliLinksSynced > 0) parts.push(`${summary.waliLinksSynced} tautan wali`);
@@ -2203,16 +2304,42 @@ export default function App() {
         emptyAccounts.length > 0
           ? ` Belum ada entri Cloud dari: ${emptyAccounts.map((a) => `@${a.username}`).join(', ')}.`
           : '';
-      return `Sinkronisasi selesai (${parts.join(', ')}) — total ${entryCount} entri personal dari ${activeAccountNames.size}/${accountCount} akun, ${nextDb.students.length} siswa.${emptyHint}`;
+      return `Sinkronisasi selesai (${parts.join(', ')}) — total ${entryCount} entri personal dari ${activeAccountNames.size}/${accountCount} akun, ${nextDb.students.length} siswa.${sheetNote}${emptyHint}`;
     }
 
     const latest = await fetchAdminBootstrap();
     setDatabase(latest);
+    let sheetNote = '';
+    if (appsScriptConfig?.webAppUrl && !appsScriptSyncInFlightRef.current) {
+      appsScriptSyncInFlightRef.current = true;
+      try {
+        const res = await syncDatabaseToAppsScript(appsScriptConfig, latest, 'manual');
+        lastAppsScriptSigRef.current = computeDatabaseSignature(latest);
+        setAppsScriptConfig((prev) => {
+          if (!prev) return null;
+          const nextCfg: AppsScriptConfig = {
+            ...prev,
+            spreadsheetTitle: res.spreadsheetTitle || prev.spreadsheetTitle,
+            spreadsheetUrl: res.spreadsheetUrl || prev.spreadsheetUrl,
+            lastSyncedAt: res.syncedAt || new Date().toISOString(),
+            lastSyncSummary: `${res.counts.students} siswa · ${res.counts.subjects} mapel · ${res.counts.sumatifEntries + res.counts.finalEntries} entri nilai`,
+            lastSyncError: null,
+          };
+          saveAppsScriptConfig(nextCfg);
+          return nextCfg;
+        });
+        sheetNote = ' Google Sheets juga diperbarui.';
+      } catch (err) {
+        sheetNote = ` Catatan Google Sheets: ${err instanceof Error ? err.message : 'Gagal update.'}`;
+      } finally {
+        appsScriptSyncInFlightRef.current = false;
+      }
+    }
     const stuSubLinks = latest.students.reduce(
       (acc, st) => acc + new Set([...(st.enrolledSubjectIds ?? []), ...Object.keys(st.scores ?? {}), ...Object.keys(st.finalScores ?? {})]).size,
       0
     );
-    return `Data tersinkron permanen (${latest.students.length} siswa, ${(latest.inputRaporEntries ?? []).length} entri rapor akun personal, ${stuSubLinks} relasi siswa-mapel).`;
+    return `Data tersinkron permanen (${latest.students.length} siswa, ${(latest.inputRaporEntries ?? []).length} entri rapor akun personal, ${stuSubLinks} relasi siswa-mapel).${sheetNote}`;
   }
 
   async function handleImportPersonalSyncPacket(packet: PersonalSyncPacket): Promise<string> {
@@ -2335,12 +2462,75 @@ export default function App() {
   }
 
   async function handleOperatorSyncDatabase(): Promise<string> {
+    const baseDb = databaseRef.current;
+    const raporSubjects = resolveRaporAkhirSubjects(baseDb.subjects);
+    const seenSubIds = new Set(baseDb.subjects.map((s) => s.id));
+    const mergedSubjects = [
+      ...baseDb.subjects,
+      ...raporSubjects.filter((s) => !seenSubIds.has(s.id)),
+    ];
+    const packet = buildPersonalSyncPacket({
+      accountId: authUser?.accountId,
+      username: authUser?.username || 'operator',
+      displayName: authUser?.displayName || authUser?.username || 'Operator',
+      students: baseDb.students,
+      subjects: mergedSubjects,
+      inputRaporEntries: baseDb.inputRaporEntries ?? [],
+    });
+
     if (isCloudMode) {
-      const { pullInputRaporDatabaseOnce } = await loadFirestoreDb();
+      const { addStudentFirestore, pullInputRaporDatabaseOnce, updateStudentFirestore } =
+        await loadFirestoreDb();
+      const operatorAccount = resolveCloudOperatorAccount();
+      const mergedDb: SasDatabase = { ...baseDb, subjects: mergedSubjects };
+      const existingById = new Map(baseDb.students.map((s) => [s.id, s]));
+      let savedCount = 0;
+
+      for (const stu of packet.students) {
+        try {
+          if (existingById.has(stu.id)) {
+            await updateStudentFirestore(stu, mergedDb, {
+              isLimitedOperator: true,
+              operatorAccount,
+              source: 'sync',
+            });
+          } else {
+            const { id: _ignoreId, ...createPayload } = stu;
+            void _ignoreId;
+            await addStudentFirestore(createPayload, mergedDb, {
+              isLimitedOperator: true,
+              operatorAccount,
+              source: 'sync',
+            });
+          }
+          savedCount += 1;
+        } catch (err) {
+          console.warn(`Gagal menyimpan siswa akun personal (${stu.name}) ke Cloud:`, err);
+        }
+      }
+
       const freshDb = await pullInputRaporDatabaseOnce(DEFAULT_DATABASE, authUser?.accountId);
       setDatabase(freshDb);
-      return `Data cloud berhasil ditarik & disinkronkan (${freshDb.students.length} siswa, ${freshDb.subjects.length} mapel, ${(freshDb.inputRaporEntries ?? []).length} entri).`;
+      return `Sinkron berhasil: ${savedCount} siswa akun personal tersimpan ke database cloud (total ${freshDb.students.length} siswa, ${(freshDb.inputRaporEntries ?? []).length} entri).`;
     }
+
+    if (packet.students.length > 0 || packet.inputRaporEntries.length > 0) {
+      const synced = await syncInputRaporPacketApi({
+        students: packet.students,
+        inputRaporEntries: packet.inputRaporEntries,
+        schoolClasses: packet.schoolClasses,
+      });
+      setDatabase({
+        school: synced.school,
+        subjects: synced.subjects,
+        students: synced.students,
+        printOptions: synced.printOptions ?? DEFAULT_DATABASE.printOptions,
+        waliKelasAccounts: synced.waliKelasAccounts,
+        inputRaporEntries: synced.inputRaporEntries ?? [],
+      });
+      return `Sinkron berhasil: ${synced.syncedStudents} data siswa & ${synced.syncedEntries} entri rapor dari akun personal ditarik dan disimpan ke database (total ${synced.students.length} siswa).`;
+    }
+
     const data = await fetchInputRaporWorkspace();
     setDatabase({
       school: data.school,

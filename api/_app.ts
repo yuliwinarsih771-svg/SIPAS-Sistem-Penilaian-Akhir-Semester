@@ -2098,6 +2098,347 @@ export function createApiApp(): Express {
     }
   );
 
+  app.post(
+    '/api/input-rapor/sync',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const authUser = req.authUser!;
+      if (authUser.role !== 'input_rapor' && authUser.role !== 'admin') {
+        res.status(403).json({ error: 'Akses ditolak. Khusus akun Input Data Rapor Jadi.' });
+        return;
+      }
+
+      const store = readStore();
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const rawStudents = Array.isArray(body.students) ? body.students.slice(0, 300) : [];
+      const rawEntries = Array.isArray(body.inputRaporEntries)
+        ? body.inputRaporEntries.slice(0, 300)
+        : [];
+      const rawClasses = Array.isArray(body.schoolClasses) ? body.schoolClasses.slice(0, 60) : [];
+      const nowIso = new Date().toISOString();
+
+      const operatorMeta =
+        resolveOperatorAccountMeta(store, authUser) ?? {
+          id: authUser.accountId || `irap_${authUser.username}`,
+          username: authUser.username,
+          fullName: authUser.displayName || authUser.username,
+        };
+
+      // Ensure personal account exists in store.inputRaporAccounts for Admin reconciliation
+      if (authUser.role === 'input_rapor') {
+        if (!Array.isArray(store.inputRaporAccounts)) store.inputRaporAccounts = [];
+        const hasAcc = store.inputRaporAccounts.some(
+          (a) =>
+            a.id === operatorMeta.id ||
+            a.username.toLowerCase() === operatorMeta.username.toLowerCase()
+        );
+        if (!hasAcc) {
+          store.inputRaporAccounts.push({
+            id: operatorMeta.id,
+            username: operatorMeta.username,
+            email: '',
+            passwordHash: '',
+            fullName: sanitizeStr(operatorMeta.fullName, 100, operatorMeta.username),
+            note: 'Sinkron otomatis dari akun personal',
+            active: true,
+          });
+        }
+      }
+
+      const findExistingStudentIndex = (candidate: {
+        id?: string;
+        nisn?: string;
+        nis?: string;
+        name?: string;
+        kelas?: string;
+      }): number => {
+        if (candidate.id) {
+          const byId = store.students.findIndex((s) => s.id === candidate.id);
+          if (byId !== -1) return byId;
+        }
+        const nisn = (candidate.nisn ?? '').trim();
+        if (nisn && nisn !== '-') {
+          const byNisn = store.students.findIndex((s) => (s.nisn ?? '').trim() === nisn);
+          if (byNisn !== -1) return byNisn;
+        }
+        const normName = (candidate.name ?? '').trim().toUpperCase();
+        const normKelas = (candidate.kelas ?? '').trim().toLowerCase();
+        const nis = (candidate.nis ?? '').trim();
+        if (nis && nis !== '-' && normName) {
+          const byNisName = store.students.findIndex(
+            (s) =>
+              (s.nis ?? '').trim() === nis &&
+              (s.name ?? '').trim().toUpperCase() === normName &&
+              (!normKelas || (s.kelas ?? '').trim().toLowerCase() === normKelas)
+          );
+          if (byNisName !== -1) return byNisName;
+        }
+        if (normName && normKelas) {
+          const byNameKelas = store.students.findIndex(
+            (s) =>
+              (s.name ?? '').trim().toUpperCase() === normName &&
+              (s.kelas ?? '').trim().toLowerCase() === normKelas
+          );
+          if (byNameKelas !== -1) return byNameKelas;
+        }
+        return -1;
+      };
+
+      const pendingMap = new Map<string, PendingInputRaporStudentSync>();
+      for (const item of store.pendingInputRaporStudents ?? []) {
+        pendingMap.set(item.student.id, item);
+      }
+
+      const clsSet = new Set<string>(store.school.classes ?? [store.school.kelas]);
+      for (const c of rawClasses) {
+        const cleaned = sanitizeStr(c, 30, '');
+        if (cleaned) clsSet.add(cleaned);
+      }
+
+      const defaultSubjectIds = store.subjects.map((s) => s.id);
+      const syncedStudentIds = new Set<string>();
+      const remappedIds = new Map<string, string>();
+      let syncedEntries = 0;
+
+      const upsertMergedStudent = (rawStu: Record<string, unknown>, entryUpdatedAt?: string) => {
+        const rawId = sanitizeStr(rawStu.id, 128, '');
+        const cleanName = sanitizeStr(rawStu.name, 120, '').toUpperCase();
+        if (!cleanName) return;
+        const cleanNis = sanitizeStr(rawStu.nis, 30, '-');
+        const cleanNisn = sanitizeStr(rawStu.nisn, 30, '');
+        const cleanKelas = sanitizeStr(rawStu.kelas, 30, store.school.kelas);
+        if (cleanKelas) clsSet.add(cleanKelas);
+
+        const existingIdx = findExistingStudentIndex({
+          id: rawId,
+          nisn: cleanNisn,
+          nis: cleanNis,
+          name: cleanName,
+          kelas: cleanKelas,
+        });
+        const existing = existingIdx >= 0 ? store.students[existingIdx] : undefined;
+        const targetId = existing?.id || rawId || `stu_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        if (rawId && rawId !== targetId) {
+          remappedIds.set(rawId, targetId);
+        }
+
+        const nextScores: Record<string, number[]> = { ...(existing?.scores ?? {}) };
+        if (rawStu.scores && typeof rawStu.scores === 'object') {
+          for (const [subId, arr] of Object.entries(rawStu.scores as Record<string, unknown>)) {
+            const cleanArr = sanitizeScores(arr);
+            if (cleanArr.length > 0) nextScores[subId] = cleanArr;
+          }
+        }
+        const incomingFinal = sanitizeFinalScores(rawStu.finalScores);
+        const nextFinalScores = {
+          ...(existing?.finalScores ?? {}),
+          ...(incomingFinal ?? {}),
+        };
+        const incomingNotes = sanitizeCompetencyNotes(rawStu.competencyNotes);
+        const nextCompetencyNotes = {
+          ...(existing?.competencyNotes ?? {}),
+          ...(incomingNotes ?? {}),
+        };
+        const incomingEnrolled = Array.isArray(rawStu.enrolledSubjectIds)
+          ? rawStu.enrolledSubjectIds.map((v) => sanitizeStr(v, 128, '')).filter(Boolean).slice(0, 40)
+          : [];
+        const enrolledMerged = Array.from(
+          new Set([
+            ...(existing?.enrolledSubjectIds ?? []),
+            ...incomingEnrolled,
+            ...Object.keys(nextFinalScores),
+            ...Object.keys(nextCompetencyNotes),
+          ])
+        ).slice(0, 40);
+        const att = (rawStu.attendance && typeof rawStu.attendance === 'object'
+          ? rawStu.attendance
+          : {}) as Record<string, unknown>;
+        const incSakit = Math.max(0, Math.min(365, Math.floor(Number(att.sakit) || 0)));
+        const incIzin = Math.max(0, Math.min(365, Math.floor(Number(att.izin) || 0)));
+        const incAlpa = Math.max(0, Math.min(365, Math.floor(Number(att.tanpaKeterangan) || 0)));
+        const hasIncAtt = incSakit > 0 || incIzin > 0 || incAlpa > 0;
+        const nextAttendance = hasIncAtt
+          ? { sakit: incSakit, izin: incIzin, tanpaKeterangan: incAlpa }
+          : existing?.attendance ?? { sakit: 0, izin: 0, tanpaKeterangan: 0 };
+
+        const incCatatan = sanitizeStr(rawStu.catatan, 500, '');
+        const incKokurikuler = sanitizeStr(rawStu.kokurikuler, 1500, '');
+        const incEkskul = sanitizeEkstrakurikuler(rawStu.ekstrakurikuler);
+        const incTanggapan = sanitizeStr(rawStu.tanggapanOrangTua, 500, '');
+        const incSchoolName = sanitizeStr(rawStu.namaSekolah, 120, '');
+        const incAddress = sanitizeStr(rawStu.alamatSekolah, 200, '');
+        const incFase = sanitizeStr(rawStu.fase, 10, '');
+        const incSemester = sanitizeStr(rawStu.semester, 10, '');
+        const incTahun = sanitizeStr(rawStu.tahunPelajaran, 20, '');
+
+        const mergedStudent: StudentRecord = {
+          id: targetId,
+          name: cleanName,
+          nis: cleanNis !== '-' ? cleanNis : existing?.nis || '-',
+          nisn: cleanNisn || existing?.nisn || '',
+          kelas: cleanKelas || existing?.kelas || store.school.kelas,
+          ...((incSchoolName || existing?.namaSekolah)
+            ? { namaSekolah: (incSchoolName || existing?.namaSekolah || '').toUpperCase() }
+            : {}),
+          ...((incAddress || existing?.alamatSekolah)
+            ? { alamatSekolah: (incAddress || existing?.alamatSekolah || '').toUpperCase() }
+            : {}),
+          ...((incFase || existing?.fase) ? { fase: incFase || existing?.fase } : {}),
+          ...((incSemester || existing?.semester)
+            ? { semester: incSemester || existing?.semester }
+            : {}),
+          ...((incTahun || existing?.tahunPelajaran)
+            ? { tahunPelajaran: incTahun || existing?.tahunPelajaran }
+            : {}),
+          enrolledSubjectIds: enrolledMerged.length > 0 ? enrolledMerged : defaultSubjectIds,
+          scores: nextScores,
+          ...(Object.keys(nextFinalScores).length > 0 ? { finalScores: nextFinalScores } : {}),
+          ...(Object.keys(nextCompetencyNotes).length > 0
+            ? { competencyNotes: nextCompetencyNotes }
+            : {}),
+          attendance: nextAttendance,
+          catatan: incCatatan || existing?.catatan || '',
+          ...((incKokurikuler || existing?.kokurikuler)
+            ? { kokurikuler: incKokurikuler || existing?.kokurikuler }
+            : {}),
+          ...(incEkskul.length > 0
+            ? { ekstrakurikuler: incEkskul }
+            : existing?.ekstrakurikuler?.length
+              ? { ekstrakurikuler: existing.ekstrakurikuler }
+              : {}),
+          ...((incTanggapan || existing?.tanggapanOrangTua)
+            ? { tanggapanOrangTua: incTanggapan || existing?.tanggapanOrangTua }
+            : {}),
+          lastInputByAccountId: operatorMeta.id,
+          lastInputByUsername: operatorMeta.username,
+        };
+
+        if (existingIdx >= 0) {
+          store.students[existingIdx] = mergedStudent;
+        } else {
+          store.students.push(mergedStudent);
+        }
+
+        const ts = entryUpdatedAt && !Number.isNaN(Date.parse(entryUpdatedAt))
+          ? new Date(entryUpdatedAt).toISOString()
+          : nowIso;
+        upsertServerInputRaporEntry(store, operatorMeta, mergedStudent, 'sync', ts);
+        pendingMap.set(mergedStudent.id, {
+          student: mergedStudent,
+          accountId: operatorMeta.id,
+          username: operatorMeta.username,
+          displayName: operatorMeta.fullName,
+          updatedAt: ts,
+        });
+        syncedStudentIds.add(mergedStudent.id);
+        syncedEntries += 1;
+      };
+
+      for (const item of rawStudents) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        upsertMergedStudent(item as Record<string, unknown>);
+      }
+
+      // Also absorb any personal rapor entries whose student wasn't included in rawStudents
+      for (const item of rawEntries) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const entry = item as Record<string, unknown>;
+        const origStuId = sanitizeStr(entry.studentId, 128, '');
+        const mappedStuId = remappedIds.get(origStuId) || origStuId;
+        const studentName = sanitizeStr(entry.studentName, 120, '').toUpperCase();
+        if (!studentName) continue;
+        const subEntries = sanitizeSubjectEntriesList(entry.subjectEntries);
+        const finalScores: Record<string, number> = {};
+        const competencyNotes: Record<string, string> = {};
+        for (const se of subEntries) {
+          if (typeof se.finalScore === 'number' && Number.isFinite(se.finalScore)) {
+            finalScores[se.subjectId] = se.finalScore;
+          }
+          if (se.competencyNote) competencyNotes[se.subjectId] = se.competencyNote;
+        }
+        const entryUpdatedAt = sanitizeStr(entry.updatedAt, 64, nowIso);
+        if (mappedStuId && syncedStudentIds.has(mappedStuId)) {
+          // Ensure any extra subject entries merge into the already-synced student
+          const idx = store.students.findIndex((s) => s.id === mappedStuId);
+          if (idx >= 0) {
+            const st = store.students[idx];
+            const nextFinal = { ...(st.finalScores ?? {}), ...finalScores };
+            const nextNotes = { ...(st.competencyNotes ?? {}), ...competencyNotes };
+            const nextStu: StudentRecord = {
+              ...st,
+              ...(Object.keys(nextFinal).length > 0 ? { finalScores: nextFinal } : {}),
+              ...(Object.keys(nextNotes).length > 0 ? { competencyNotes: nextNotes } : {}),
+            };
+            store.students[idx] = nextStu;
+            upsertServerInputRaporEntry(store, operatorMeta, nextStu, 'sync', entryUpdatedAt);
+            pendingMap.set(nextStu.id, {
+              student: nextStu,
+              accountId: operatorMeta.id,
+              username: operatorMeta.username,
+              displayName: operatorMeta.fullName,
+              updatedAt: entryUpdatedAt,
+            });
+          }
+          continue;
+        }
+        upsertMergedStudent(
+          {
+            id: mappedStuId,
+            name: studentName,
+            nis: entry.nis,
+            nisn: entry.nisn,
+            kelas: entry.kelas,
+            semester: entry.semester,
+            tahunPelajaran: entry.tahunPelajaran,
+            enrolledSubjectIds: entry.enrolledSubjectIds,
+            finalScores,
+            competencyNotes,
+            attendance: {
+              sakit: entry.sakit,
+              izin: entry.izin,
+              tanpaKeterangan: entry.tanpaKeterangan,
+            },
+            catatan: entry.catatan,
+            kokurikuler: entry.kokurikuler,
+            ekstrakurikuler: entry.ekstrakurikuler,
+            tanggapanOrangTua: entry.tanggapanOrangTua,
+          },
+          entryUpdatedAt
+        );
+      }
+
+      store.school.classes = Array.from(clsSet).filter(Boolean).sort((a, b) => a.localeCompare(b));
+      store.pendingInputRaporStudents = Array.from(pendingMap.values());
+      writeStore(store);
+
+      const scopedEntries =
+        authUser.role === 'admin'
+          ? (store.inputRaporEntries ?? [])
+          : (store.inputRaporEntries ?? []).filter(
+              (e) =>
+                e.accountId === operatorMeta.id ||
+                e.accountUsername.toLowerCase() === authUser.username.toLowerCase()
+            );
+      const publicWaliProfiles = getClientWaliKelasList(store).map((w) => ({
+        id: w.id,
+        className: w.className,
+        username: w.username,
+        fullName: w.fullName,
+        nip: w.nip,
+      }));
+      res.json({
+        syncedStudents: syncedStudentIds.size,
+        syncedEntries,
+        school: { ...store.school, classes: getAllKnownClasses(store) },
+        printOptions: store.printOptions,
+        subjects: store.subjects.map(toClientSubject),
+        students: store.students,
+        waliKelasAccounts: publicWaliProfiles,
+        inputRaporEntries: scopedEntries,
+      });
+    }
+  );
+
   function synthesizeStudentFromInputRaporEntry(
     entry: InputRaporEntryRecord,
     defaultKelas: string

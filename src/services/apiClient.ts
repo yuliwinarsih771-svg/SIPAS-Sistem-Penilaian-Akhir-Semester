@@ -454,6 +454,26 @@ export async function updateInputRaporStudentApi(
   });
 }
 
+export async function syncInputRaporPacketApi(payload: {
+  students: Student[];
+  inputRaporEntries: InputRaporEntry[];
+  schoolClasses?: string[];
+}): Promise<{
+  syncedStudents: number;
+  syncedEntries: number;
+  school: SchoolConfig;
+  printOptions?: PrintOptions;
+  subjects: Subject[];
+  students: Student[];
+  waliKelasAccounts?: WaliKelasAccount[];
+  inputRaporEntries?: InputRaporEntry[];
+}> {
+  return apiFetch('/api/input-rapor/sync', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export interface PendingInputRaporStudentSync {
   student: Student;
   accountId?: string;
