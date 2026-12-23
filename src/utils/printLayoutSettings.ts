@@ -14,7 +14,8 @@ export interface PrintLayoutSettings {
   showWaliName: ShowWaliNameMode;
 }
 
-const STORAGE_KEY = 'raporsas_print_layout_settings_v1';
+const STORAGE_KEY = 'raporsas_print_layout_settings_v2';
+const LEGACY_STORAGE_KEY = 'raporsas_print_layout_settings_v1';
 
 export const DEFAULT_PRINT_LAYOUT_SETTINGS: PrintLayoutSettings = {
   marginLeftMm: 20,
@@ -22,7 +23,7 @@ export const DEFAULT_PRINT_LAYOUT_SETTINGS: PrintLayoutSettings = {
   marginTopMm: 20,
   marginBottomMm: 10,
   firstPageNumber: 1,
-  ksSignaturePosition: 'below_wali',
+  ksSignaturePosition: 'center',
   showWaliName: 'show',
 };
 
@@ -34,23 +35,40 @@ function clampNumber(value: unknown, fallback: number, min: number, max: number)
 
 export function loadPrintLayoutSettings(): PrintLayoutSettings {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_PRINT_LAYOUT_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<PrintLayoutSettings>;
-    return {
-      marginLeftMm: clampNumber(parsed.marginLeftMm, 20, 5, 45),
-      marginRightMm: clampNumber(parsed.marginRightMm, 20, 5, 45),
-      marginTopMm: clampNumber(parsed.marginTopMm, 20, 5, 45),
-      marginBottomMm: clampNumber(parsed.marginBottomMm, 10, 5, 45),
-      firstPageNumber: clampNumber(parsed.firstPageNumber, 1, 1, 99),
-      ksSignaturePosition:
-        parsed.ksSignaturePosition === 'center' ||
-        parsed.ksSignaturePosition === 'below_parent' ||
-        parsed.ksSignaturePosition === 'below_wali'
-          ? parsed.ksSignaturePosition
-          : 'below_wali',
-      showWaliName: parsed.showWaliName === 'hide' ? 'hide' : 'show',
-    };
+    const rawV2 = window.localStorage.getItem(STORAGE_KEY);
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2) as Partial<PrintLayoutSettings>;
+      return {
+        marginLeftMm: clampNumber(parsed.marginLeftMm, 20, 5, 45),
+        marginRightMm: clampNumber(parsed.marginRightMm, 20, 5, 45),
+        marginTopMm: clampNumber(parsed.marginTopMm, 20, 5, 45),
+        marginBottomMm: clampNumber(parsed.marginBottomMm, 10, 5, 45),
+        firstPageNumber: clampNumber(parsed.firstPageNumber, 1, 1, 99),
+        ksSignaturePosition:
+          parsed.ksSignaturePosition === 'center' ||
+          parsed.ksSignaturePosition === 'below_parent' ||
+          parsed.ksSignaturePosition === 'below_wali'
+            ? parsed.ksSignaturePosition
+            : 'center',
+        showWaliName: parsed.showWaliName === 'hide' ? 'hide' : 'show',
+      };
+    }
+
+    const rawV1 = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (rawV1) {
+      const parsed = JSON.parse(rawV1) as Partial<PrintLayoutSettings>;
+      return {
+        marginLeftMm: clampNumber(parsed.marginLeftMm, 20, 5, 45),
+        marginRightMm: clampNumber(parsed.marginRightMm, 20, 5, 45),
+        marginTopMm: clampNumber(parsed.marginTopMm, 20, 5, 45),
+        marginBottomMm: clampNumber(parsed.marginBottomMm, 10, 5, 45),
+        firstPageNumber: clampNumber(parsed.firstPageNumber, 1, 1, 99),
+        ksSignaturePosition: 'center',
+        showWaliName: parsed.showWaliName === 'hide' ? 'hide' : 'show',
+      };
+    }
+
+    return DEFAULT_PRINT_LAYOUT_SETTINGS;
   } catch {
     return DEFAULT_PRINT_LAYOUT_SETTINGS;
   }

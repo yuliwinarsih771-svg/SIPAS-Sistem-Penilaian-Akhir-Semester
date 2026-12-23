@@ -217,6 +217,7 @@ export interface SasDatabase {
 }
 
 export type ActiveTab =
+  | 'beranda'
   | 'kelas'
   | 'rekap'
   | 'import'

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Loader2, Minus, Plus, Save, Type } from 'lucide-react';
+import { Download, ExternalLink, Loader2, Minus, Plus, Printer, Save, Type } from 'lucide-react';
 import {
   DEFAULT_REPORT_FONT_SIZE,
   REPORT_FONT_SIZE_OPTIONS,
@@ -29,6 +29,7 @@ import {
   loadPrintLayoutSettings,
   savePrintLayoutSettings,
 } from '../utils/printLayoutSettings';
+import { printReportDirectly } from '../utils/directPrint';
 import { loadKotaTanggalOverride, saveKotaTanggalOverride } from '../utils/kotaTanggal';
 import { KotaTanggalEditor } from './KotaTanggalEditor';
 import { PrintableFinalReportSheet } from './PrintableFinalReportSheet';
@@ -111,6 +112,7 @@ export function PrintPreviewView({
   const [actionError, setActionError] = useState<string | null>(null);
   const [printBlockedHint, setPrintBlockedHint] = useState(false);
   const explicitSumatifChoiceRef = useRef<boolean>(false);
+  const printContainerRef = useRef<HTMLDivElement>(null);
 
   const updateLayoutSettings = (patch: Partial<PrintLayoutSettings>) => {
     setLayoutSettings((prev) => {
@@ -181,7 +183,7 @@ export function PrintPreviewView({
 
   const effectiveSubjects = useMemo(
     () =>
-      useKelasXFormat || reportFormat === 'rapor_akhir'
+      !useKelasXFormat && reportFormat === 'rapor_akhir'
         ? resolveRaporAkhirSubjects(subjects)
         : subjects,
     [useKelasXFormat, reportFormat, subjects]
@@ -189,7 +191,7 @@ export function PrintPreviewView({
 
   const effectiveStudents = useMemo(
     () =>
-      useKelasXFormat || reportFormat === 'rapor_akhir'
+      !useKelasXFormat && reportFormat === 'rapor_akhir'
         ? students.map((s) =>
             normalizeStudentEnrollmentForRapor(s, subjects, effectiveSubjects)
           )
@@ -247,45 +249,32 @@ export function PrintPreviewView({
   }
 
   function handlePrint() {
+    if (sheetsToRender.length === 0) {
+      setActionError('Tidak ada data siswa yang siap dicetak.');
+      return;
+    }
+
     setActionError(null);
     setActionNotice(null);
     setPrintBlockedHint(false);
 
-    const prevTitle = document.title;
-    const printTitle = buildExportFilename().replace(/\.pdf$/i, '');
-    document.title = printTitle;
-
-    let beforePrintFired = false;
-    const handleBeforePrint = () => {
-      beforePrintFired = true;
-    };
-    const handleAfterPrint = () => {
-      document.title = prevTitle;
-      window.removeEventListener('beforeprint', handleBeforePrint);
-      window.removeEventListener('afterprint', handleAfterPrint);
-    };
-
-    window.addEventListener('beforeprint', handleBeforePrint);
-    window.addEventListener('afterprint', handleAfterPrint);
-
-    try {
-      window.print();
-    } catch {
-      document.title = prevTitle;
-      window.removeEventListener('beforeprint', handleBeforePrint);
-      window.removeEventListener('afterprint', handleAfterPrint);
-      setPrintBlockedHint(true);
-      return;
-    }
-
-    window.setTimeout(() => {
-      if (!beforePrintFired) {
-        document.title = prevTitle;
-        window.removeEventListener('beforeprint', handleBeforePrint);
-        window.removeEventListener('afterprint', handleAfterPrint);
+    printReportDirectly({
+      title: buildExportFilename().replace(/\.pdf$/i, ''),
+      container: printContainerRef.current,
+      paperSize: printOptions.paperSize,
+      marginsMm: {
+        top: layoutSettings.marginTopMm,
+        right: layoutSettings.marginRightMm,
+        bottom: layoutSettings.marginBottomMm,
+        left: layoutSettings.marginLeftMm,
+      },
+      onStarted: () => {
+        setPrintBlockedHint(false);
+      },
+      onBlocked: () => {
         setPrintBlockedHint(true);
-      }
-    }, 450);
+      },
+    });
   }
 
   async function handleSavePdf() {
@@ -296,30 +285,44 @@ export function PrintPreviewView({
       return;
     }
 
-    if (useKelasXFormat) {
-      // PrintableKelasXReportSheet uses browser print directly so 2-page layout matches exact scan
-      handlePrint();
-      return;
-    }
-
     setExportingPdf(true);
     setActionError(null);
     setActionNotice(null);
     setPrintBlockedHint(false);
 
     try {
-      const { exportVectorReportPdf } = await import('../utils/vectorPdfExport');
       const fileName = buildExportFilename();
-      const totalPages = exportVectorReportPdf({
-        students: sheetsToRender,
-        school: { ...school, kotaTanggal: effectiveKotaTanggal },
-        subjects: effectiveSubjects,
-        printOptions: { ...printOptions, reportFormat },
-        waliKelasAccounts,
-        startPageNumber: layoutSettings.firstPageNumber,
-        fileName,
-        layoutSettings,
-      });
+      let totalPages = 0;
+
+      if (useKelasXFormat) {
+        const { exportKelasXVectorPdf } = await import('../utils/vectorPdfExport');
+        totalPages = exportKelasXVectorPdf({
+          students: sheetsToRender,
+          school: { ...school, kotaTanggal: effectiveKotaTanggal },
+          subjects: effectiveSubjects,
+          paperSize: printOptions.paperSize,
+          fontSize: currentFontSize,
+          showQrSignatures: printOptions.showQrSignatures,
+          showParentSignLine: printOptions.showParentSignLine,
+          waliKelasAccounts,
+          startPageNumber: layoutSettings.firstPageNumber,
+          fileName,
+          layoutSettings,
+        });
+      } else {
+        const { exportVectorReportPdf } = await import('../utils/vectorPdfExport');
+        totalPages = exportVectorReportPdf({
+          students: sheetsToRender,
+          school: { ...school, kotaTanggal: effectiveKotaTanggal },
+          subjects: effectiveSubjects,
+          printOptions: { ...printOptions, reportFormat },
+          waliKelasAccounts,
+          startPageNumber: layoutSettings.firstPageNumber,
+          fileName,
+          layoutSettings,
+        });
+      }
+
       setActionNotice(
         `File PDF vektor "${fileName}" (${totalPages} halaman ${printOptions.paperSize}) berhasil diunduh.`
       );
@@ -742,22 +745,6 @@ export function PrintPreviewView({
                 </div>
               </div>
 
-              {!useKelasXFormat && (
-                <label className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
-                  <input
-                    type="checkbox"
-                    checked={printOptions.showOverallAverageRow}
-                    onChange={(e) =>
-                      onUpdatePrintOptions({
-                        ...printOptions,
-                        showOverallAverageRow: e.target.checked,
-                      })
-                    }
-                    className="accent-[#6b86a3] rounded"
-                  />
-                  <span>Baris Rata-rata</span>
-                </label>
-              )}
             </div>
           </div>
 
@@ -774,21 +761,19 @@ export function PrintPreviewView({
       <div className="no-print bg-white border border-slate-200 rounded-md shadow-xs px-5 py-3.5 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            {!useKelasXFormat && (
-              <button
-                type="button"
-                onClick={() => void handleSavePdf()}
-                disabled={exportingPdf || sheetsToRender.length === 0}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 transition-colors whitespace-nowrap disabled:opacity-50"
-              >
-                {exportingPdf ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Download className="w-3.5 h-3.5" />
-                )}
-                {exportingPdf ? 'Menyiapkan PDF...' : 'Unduh PDF'}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => void handleSavePdf()}
+              disabled={exportingPdf || sheetsToRender.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              {exportingPdf ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              {exportingPdf ? 'Menyiapkan PDF...' : 'Unduh PDF'}
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 ml-auto">
@@ -810,8 +795,12 @@ export function PrintPreviewView({
               disabled={exportingPdf || sheetsToRender.length === 0}
               className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#6b86a3] hover:bg-[#58728f] rounded transition-colors whitespace-nowrap disabled:opacity-50"
             >
-              <Download className="w-3.5 h-3.5" />
-              Cetak Langsung Rapor
+              {exportingPdf ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Printer className="w-3.5 h-3.5" />
+              )}
+              {exportingPdf ? 'Menyiapkan Cetak...' : 'Cetak Langsung Rapor'}
             </button>
           </div>
         </div>
@@ -825,19 +814,19 @@ export function PrintPreviewView({
             {printBlockedHint && (
               <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-900">
                 <span>
-                  Dialog cetak browser dibatasi oleh jendela pratinjau. Gunakan tombol{' '}
-                  <strong>Unduh PDF</strong> atau buka aplikasi di tab baru untuk mencetak langsung.
+                  Jendela pratinjau ini membatasi dialog cetak langsung. Klik{' '}
+                  <strong>Buka di Tab Baru</strong> untuk langsung mencetak ke printer tanpa
+                  menyimpan PDF, atau tekan <strong>Ctrl + P / Cmd + P</strong>.
                 </span>
-                {!useKelasXFormat && (
-                  <button
-                    type="button"
-                    onClick={() => void handleSavePdf()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#6b86a3] rounded hover:bg-[#58728f] whitespace-nowrap shrink-0"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Unduh PDF
-                  </button>
-                )}
+                <a
+                  href={typeof window !== 'undefined' ? window.location.href : '#'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#6b86a3] rounded hover:bg-[#58728f] whitespace-nowrap shrink-0"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Buka di Tab Baru
+                </a>
               </div>
             )}
           </div>
@@ -845,7 +834,10 @@ export function PrintPreviewView({
       </div>
 
       {/* Printable Preview Desk */}
-      <div className="print-only-container print-preview-desk bg-slate-200/70 p-4 sm:p-8 rounded-md overflow-x-auto print:overflow-visible space-y-8 print:bg-transparent print:p-0 print:space-y-0">
+      <div
+        ref={printContainerRef}
+        className="print-only-container print-preview-desk bg-slate-200/70 p-4 sm:p-8 rounded-md overflow-x-auto print:overflow-visible space-y-8 print:bg-transparent print:p-0 print:space-y-0"
+      >
         {sheetsToRender.map((student) => {
           const stClass = (student.kelas || school.kelas || '').trim().toLowerCase();
           const matchedWali = waliKelasAccounts.find(

@@ -24,6 +24,8 @@ import {
   Subject,
 } from '../types/sas';
 import { DEFAULT_APP_NAME, DEFAULT_SUBJECT_GROUP, getAppName } from '../constants/defaultData';
+import { AppsScriptConfig } from '../utils/appsScriptDatabase';
+import { AppsScriptDatabaseCard } from './AppsScriptDatabaseCard';
 import { GoogleSheetsDatabaseCard } from './GoogleSheetsDatabaseCard';
 
 const PRIMARY_ADMIN_EMAIL = 'yuliwinarsih771@guru.sma.belajar.id';
@@ -37,6 +39,8 @@ interface SettingsViewProps {
   onRestoreDatabase: (db: SasDatabase) => Promise<void> | void;
   onResetDefault: () => void;
   googleSheetConfig?: GoogleSheetLinkConfig | null;
+  appsScriptConfig?: AppsScriptConfig | null;
+  onAppsScriptConfigChange?: (next: AppsScriptConfig | null) => void;
   isCloudMode?: boolean;
   onSaveGoogleSheetConfig?: (config: GoogleSheetLinkConfig | null) => Promise<void> | void;
   adminEmailInvites?: AdminEmailAccess[];
@@ -55,6 +59,8 @@ export function SettingsView({
   onRestoreDatabase,
   onResetDefault,
   googleSheetConfig,
+  appsScriptConfig = null,
+  onAppsScriptConfigChange,
   isCloudMode = false,
   onSaveGoogleSheetConfig,
   adminEmailInvites = [],
@@ -787,7 +793,17 @@ export function SettingsView({
         </div>
       )}
 
-      {/* Google Sheets Database */}
+      {/* Google Sheets Database via Apps Script (Auto-Sync 11 Tab) */}
+      {onAppsScriptConfigChange && (
+        <AppsScriptDatabaseCard
+          database={database}
+          config={appsScriptConfig}
+          onConfigChange={onAppsScriptConfigChange}
+          onRestoreDatabase={onRestoreDatabase}
+        />
+      )}
+
+      {/* Google Sheets Database (OAuth Langsung) */}
       <GoogleSheetsDatabaseCard
         database={database}
         onRestoreDatabase={onRestoreDatabase}

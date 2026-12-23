@@ -146,23 +146,6 @@ export function PrintableReportSheet({
               />
             ))}
 
-            {printOptions.showOverallAverageRow && (
-              <tr className="bg-slate-50/70 font-bold">
-                <td
-                  colSpan={2}
-                  className="border border-[#374151] py-[5px] px-2 text-left text-[#111827]"
-                >
-                  Rata-rata Nilai Akhir Siswa
-                </td>
-                <td className="border border-[#374151] py-[5px] px-2 text-center tabular-nums text-[#111827]">
-                  {formatScore(overall.average)}
-                </td>
-                <td className="border border-[#374151] py-[5px] px-2 text-left text-[#1f2937] font-normal">
-                  Rata-rata dari {overall.completedCount} mata pelajaran (Total poin:{' '}
-                  {overall.totalPoints.toFixed(2)})
-                </td>
-              </tr>
-            )}
           </tbody>
         </table>
 

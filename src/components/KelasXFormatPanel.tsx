@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ExternalLink,
   Eye,
   ListChecks,
   Pencil,
@@ -38,6 +39,7 @@ import {
   PREDIKAT_EKSKUL_OPTIONS,
   saveKelasXReportMeta,
 } from '../utils/kelasXReportMeta';
+import { printReportDirectly } from '../utils/directPrint';
 import { loadKotaTanggalOverride, saveKotaTanggalOverride } from '../utils/kotaTanggal';
 import { KotaTanggalEditor } from './KotaTanggalEditor';
 import { PrintableKelasXReportSheet } from './PrintableKelasXReportSheet';
@@ -141,6 +143,7 @@ export function KelasXFormatPanel({
   const [saving, setSaving] = useState(false);
   const [printBlockedHint, setPrintBlockedHint] = useState(false);
   const [showSubjectSelector, setShowSubjectSelector] = useState(true);
+  const printContainerRef = useRef<HTMLDivElement>(null);
 
   const [draft, setDraft] = useState<Student>(() => {
     const initial =
@@ -536,37 +539,16 @@ export function KelasXFormatPanel({
 
   function handlePrint() {
     setPrintBlockedHint(false);
-    const prevTitle = document.title;
     const safeName = (draft.name || 'Siswa').trim().replace(/[^a-zA-Z0-9_-]+/g, '_');
     const safeClass = (draft.kelas || 'Kelas').trim().replace(/[^a-zA-Z0-9_-]+/g, '_');
-    document.title = `Rapor_KelasX_${safeName}_${safeClass}`;
 
-    let beforePrintFired = false;
-    const onBefore = () => {
-      beforePrintFired = true;
-    };
-    const onAfter = () => {
-      document.title = prevTitle;
-      window.removeEventListener('beforeprint', onBefore);
-      window.removeEventListener('afterprint', onAfter);
-    };
-    window.addEventListener('beforeprint', onBefore);
-    window.addEventListener('afterprint', onAfter);
-
-    try {
-      window.print();
-    } catch {
-      onAfter();
-      setPrintBlockedHint(true);
-      return;
-    }
-
-    window.setTimeout(() => {
-      if (!beforePrintFired) {
-        onAfter();
-        setPrintBlockedHint(true);
-      }
-    }, 450);
+    printReportDirectly({
+      title: `Rapor_KelasX_${safeName}_${safeClass}`,
+      container: printContainerRef.current,
+      paperSize,
+      onStarted: () => setPrintBlockedHint(false),
+      onBlocked: () => setPrintBlockedHint(true),
+    });
   }
 
   const ekskulRows = draft.ekstrakurikuler ?? [];
@@ -751,9 +733,21 @@ export function KelasXFormatPanel({
         </div>
 
         {printBlockedHint && (
-          <div className="p-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-md">
-            Dialog cetak browser dibatasi oleh jendela pratinjau. Buka tab baru aplikasi atau tekan{' '}
-            <strong>Ctrl + P / Cmd + P</strong> untuk mencetak lembar 2 halaman ini.
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-md">
+            <span>
+              Jendela pratinjau membatasi dialog cetak langsung. Klik{' '}
+              <strong>Buka di Tab Baru</strong> untuk langsung mencetak tanpa menyimpan PDF, atau
+              tekan <strong>Ctrl + P / Cmd + P</strong>.
+            </span>
+            <a
+              href={typeof window !== 'undefined' ? window.location.href : '#'}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 whitespace-nowrap shrink-0"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Buka di Tab Baru
+            </a>
           </div>
         )}
       </div>
@@ -1357,7 +1351,10 @@ export function KelasXFormatPanel({
       )}
 
       {/* Official 2-Page Printable Preview (Always printed!) */}
-      <div className="print-only-container bg-slate-200/75 p-4 sm:p-6 rounded-lg overflow-x-auto print:overflow-visible print:bg-transparent print:p-0 print:rounded-none">
+      <div
+        ref={printContainerRef}
+        className="print-only-container bg-slate-200/75 p-4 sm:p-6 rounded-lg overflow-x-auto print:overflow-visible print:bg-transparent print:p-0 print:rounded-none"
+      >
         <PrintableKelasXReportSheet
           student={draft}
           school={effectiveSchool}

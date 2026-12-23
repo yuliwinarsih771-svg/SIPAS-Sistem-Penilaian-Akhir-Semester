@@ -5,8 +5,6 @@ import {
   getReportFontSizeClass,
   isIpaCombinedSubject,
   isIpsCombinedSubject,
-  isPilihanSubject,
-  PILIHAN_SUBJECT_GROUP,
 } from '../constants/defaultData';
 import { SchoolConfig, Student, Subject } from '../types/sas';
 import {
@@ -160,23 +158,11 @@ export function PrintableKelasXReportSheet({
   const activeSubjects = subjects.filter((s) => enrolledSet.has(s.id));
   const ipaComponents = getIpaComponentSubjects(subjects);
   const ipsComponents = getIpsComponentSubjects(subjects);
-  const umumSubjects = activeSubjects.filter(
-    (s) => !isPilihanSubject(s) || isIpaCombinedSubject(s) || isIpsCombinedSubject(s)
-  );
-  const pilihanSubjects = activeSubjects.filter(
-    (s) => isPilihanSubject(s) && !isIpaCombinedSubject(s) && !isIpsCombinedSubject(s)
-  );
 
-  const groups: { title: string; list: Subject[] }[] = [];
-  if (umumSubjects.length > 0) {
-    groups.push({ title: 'A. Kelompok Mata Pelajaran Umum', list: umumSubjects });
-  }
-  if (pilihanSubjects.length > 0) {
-    groups.push({
-      title: `B. ${PILIHAN_SUBJECT_GROUP}`,
-      list: pilihanSubjects,
-    });
-  }
+  const groups: { title: string; list: Subject[] }[] =
+    activeSubjects.length > 0
+      ? [{ title: 'A. Kelompok Mata Pelajaran Umum', list: activeSubjects }]
+      : [];
 
   const fontSizeClass = getReportFontSizeClass(fontSize);
   const sheetWidthClass = paperSize === 'F4' ? 'w-[215mm]' : 'w-[210mm]';
@@ -489,22 +475,20 @@ export function PrintableKelasXReportSheet({
           </div>
 
           {ksSignaturePosition === 'center' && (
-            <div className="flex justify-center pt-1">
-              <div className="min-w-[230px] text-left">
-                <p>Mengetahui</p>
-                <p>Kepala Sekolah</p>
-                {showQrSignatures ? (
-                  <div className="my-1.5">
-                    <QrCodeSvg value={ksQrValue} size={58} />
-                  </div>
-                ) : (
-                  <div className="h-[62px]" />
-                )}
-                <p className="font-bold underline underline-offset-2">
-                  {school.kepalaSekolahNama || '-'}
-                </p>
-                <p>NIP. {school.kepalaSekolahNip || '-'}</p>
-              </div>
+            <div className="mt-4 w-full flex flex-col items-center justify-center text-center">
+              <p className="text-center">Mengetahui</p>
+              <p className="text-center">Kepala Sekolah</p>
+              {showQrSignatures ? (
+                <div className="my-1.5 flex items-center justify-center">
+                  <QrCodeSvg value={ksQrValue} size={58} />
+                </div>
+              ) : (
+                <div className="h-[62px]" />
+              )}
+              <p className="font-bold underline underline-offset-2 text-center">
+                {school.kepalaSekolahNama || '-'}
+              </p>
+              <p className="text-center">NIP. {school.kepalaSekolahNip || '-'}</p>
             </div>
           )}
         </div>

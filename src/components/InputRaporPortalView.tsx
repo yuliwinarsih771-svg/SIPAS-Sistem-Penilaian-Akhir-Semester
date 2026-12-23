@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   FilePlus2,
   FileText,
@@ -46,6 +47,7 @@ import {
 import { AppBrandLogo } from './AppBrandLogo';
 import { FinalReportInputView } from './FinalReportInputView';
 import { PrintableFinalReportSheet } from './PrintableFinalReportSheet';
+import { printReportDirectly } from '../utils/directPrint';
 import {
   buildPersonalSyncPacket,
   encodePersonalSyncCode,
@@ -139,6 +141,7 @@ export function InputRaporPortalView({
   const [printBlockedHint, setPrintBlockedHint] = useState(false);
   const hasCustomizedOptionsRef = useRef(false);
   const menuScrollRef = useRef<HTMLDivElement>(null);
+  const printContainerRef = useRef<HTMLDivElement>(null);
   const [localPrintOptions, setLocalPrintOptions] = useState<PrintOptions>(() => ({
     ...printOptions,
     reportFormat: 'rapor_akhir',
@@ -290,40 +293,13 @@ export function InputRaporPortalView({
     setActionNotice(null);
     setPrintBlockedHint(false);
 
-    const prevTitle = document.title;
-    document.title = buildExportFilename().replace(/\.pdf$/i, '');
-
-    let beforePrintFired = false;
-    const handleBeforePrint = () => {
-      beforePrintFired = true;
-    };
-    const handleAfterPrint = () => {
-      document.title = prevTitle;
-      window.removeEventListener('beforeprint', handleBeforePrint);
-      window.removeEventListener('afterprint', handleAfterPrint);
-    };
-
-    window.addEventListener('beforeprint', handleBeforePrint);
-    window.addEventListener('afterprint', handleAfterPrint);
-
-    try {
-      window.print();
-    } catch {
-      document.title = prevTitle;
-      window.removeEventListener('beforeprint', handleBeforePrint);
-      window.removeEventListener('afterprint', handleAfterPrint);
-      setPrintBlockedHint(true);
-      return;
-    }
-
-    window.setTimeout(() => {
-      if (!beforePrintFired) {
-        document.title = prevTitle;
-        window.removeEventListener('beforeprint', handleBeforePrint);
-        window.removeEventListener('afterprint', handleAfterPrint);
-        setPrintBlockedHint(true);
-      }
-    }, 450);
+    printReportDirectly({
+      title: buildExportFilename().replace(/\.pdf$/i, ''),
+      container: printContainerRef.current,
+      paperSize: localPrintOptions.paperSize,
+      onStarted: () => setPrintBlockedHint(false),
+      onBlocked: () => setPrintBlockedHint(true),
+    });
   }
 
   async function handleSavePdf() {
@@ -1373,21 +1349,6 @@ export function InputRaporPortalView({
                   <label className="inline-flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={localPrintOptions.showOverallAverageRow}
-                      onChange={(e) =>
-                        updateLocalPrintOptions((prev) => ({
-                          ...prev,
-                          showOverallAverageRow: e.target.checked,
-                        }))
-                      }
-                      className="accent-blue-800 rounded w-4 h-4"
-                    />
-                    Baris Rata-rata Akhir
-                  </label>
-
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
                       checked={localPrintOptions.showQrSignatures}
                       onChange={(e) =>
                         updateLocalPrintOptions((prev) => ({
@@ -1492,22 +1453,27 @@ export function InputRaporPortalView({
                 {printBlockedHint && (
                   <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
                     <span>
-                      Dialog cetak browser dibatasi oleh jendela pratinjau. Gunakan tombol{' '}
-                      <strong>Simpan PDF</strong> untuk mengunduh file PDF vektor siap cetak.
+                      Jendela pratinjau membatasi dialog cetak langsung. Klik{' '}
+                      <strong>Buka di Tab Baru</strong> untuk langsung mencetak tanpa menyimpan PDF,
+                      atau tekan <strong>Ctrl + P / Cmd + P</strong>.
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleSavePdf()}
+                    <a
+                      href={typeof window !== 'undefined' ? window.location.href : '#'}
+                      target="_blank"
+                      rel="noopener noreferrer"
                       className="min-h-[38px] inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-white bg-[#0D4BE1] rounded-lg hover:bg-[#0B33A8] whitespace-nowrap shrink-0"
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      Unduh PDF Vektor
-                    </button>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Buka di Tab Baru
+                    </a>
                   </div>
                 )}
               </div>
 
-              <div className="print-only-container bg-slate-200/85 p-3 sm:p-6 rounded-2xl overflow-x-auto print:overflow-visible space-y-6 sm:space-y-8 print:bg-transparent print:p-0 print:rounded-none print:space-y-0">
+              <div
+                ref={printContainerRef}
+                className="print-only-container bg-slate-200/85 p-3 sm:p-6 rounded-2xl overflow-x-auto print:overflow-visible space-y-6 sm:space-y-8 print:bg-transparent print:p-0 print:rounded-none print:space-y-0"
+              >
                 {sheetsToRender.map((student) => {
                   const stClass = (student.kelas || school.kelas || '').trim().toLowerCase();
                   const matchedWali = waliKelasAccounts.find(

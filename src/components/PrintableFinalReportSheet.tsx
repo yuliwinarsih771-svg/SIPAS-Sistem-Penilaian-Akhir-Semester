@@ -188,22 +188,6 @@ function SubjectScoresTable({
           );
         })}
 
-        {averageRow?.show && (
-          <tr className="font-bold">
-            <td
-              colSpan={2}
-              className="border border-black py-[5px] px-2 text-left text-black"
-            >
-              Rata-rata Nilai Akhir Siswa
-            </td>
-            <td className="border border-black py-[5px] px-2 text-center tabular-nums text-black">
-              {formatScore(averageRow.finalAvg)}
-            </td>
-            <td className="border border-black py-[5px] px-2.5 text-left text-black font-normal">
-              Rata-rata dari {averageRow.finalCount} mata pelajaran
-            </td>
-          </tr>
-        )}
       </tbody>
     </table>
   );

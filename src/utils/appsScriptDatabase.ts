@@ -1,0 +1,1102 @@
+import {
+  DEFAULT_REPORT_FONT_SIZE,
+  normalizeReportFontSize,
+} from '../constants/defaultData';
+import {
+  InputRaporAccount,
+  InputRaporEntry,
+  PrintOptions,
+  SasDatabase,
+  SchoolClass,
+  SchoolConfig,
+  Student,
+  Subject,
+  WaliKelasAccount,
+} from '../types/sas';
+
+const APPS_SCRIPT_STORAGE_KEY = 'raporsas_apps_script_config_v1';
+
+export interface AppsScriptConfig {
+  webAppUrl: string;
+  secretKey: string;
+  autoSyncEnabled: boolean;
+  spreadsheetTitle?: string;
+  spreadsheetUrl?: string;
+  lastSyncedAt: string | null;
+  lastSyncSummary?: string | null;
+  lastSyncError?: string | null;
+}
+
+export interface AppsScriptSyncResult {
+  ok: boolean;
+  spreadsheetTitle?: string;
+  spreadsheetUrl?: string;
+  syncedAt: string;
+  counts: {
+    classes: number;
+    subjects: number;
+    waliAccounts: number;
+    inputRaporAccounts: number;
+    students: number;
+    sumatifEntries: number;
+    finalEntries: number;
+    ekskulEntries: number;
+    personalEntries: number;
+  };
+  message?: string;
+}
+
+export const APPS_SCRIPT_TABS = [
+  'Sekolah & Cetak',
+  'Kelas',
+  'Mata Pelajaran',
+  'Akun Wali Kelas',
+  'Akun Input Rapor',
+  'Siswa & Absensi',
+  'Nilai Sumatif',
+  'Nilai Akhir & Kompetensi',
+  'Ekstrakurikuler',
+  'Entri Rapor Personal',
+  'Log Sinkronisasi',
+] as const;
+
+export function isValidAppsScriptUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname === 'script.google.com' &&
+      /^\/macros\/s\/[a-zA-Z0-9_-]+\/exec$/.test(parsed.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function loadAppsScriptConfig(): AppsScriptConfig | null {
+  try {
+    const raw = localStorage.getItem(APPS_SCRIPT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AppsScriptConfig>;
+    if (!parsed.webAppUrl || !isValidAppsScriptUrl(parsed.webAppUrl)) return null;
+    return {
+      webAppUrl: parsed.webAppUrl.trim(),
+      secretKey: typeof parsed.secretKey === 'string' ? parsed.secretKey.trim() : '',
+      autoSyncEnabled: parsed.autoSyncEnabled !== false,
+      spreadsheetTitle:
+        typeof parsed.spreadsheetTitle === 'string' ? parsed.spreadsheetTitle : undefined,
+      spreadsheetUrl:
+        typeof parsed.spreadsheetUrl === 'string' ? parsed.spreadsheetUrl : undefined,
+      lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
+      lastSyncSummary:
+        typeof parsed.lastSyncSummary === 'string' ? parsed.lastSyncSummary : null,
+      lastSyncError: typeof parsed.lastSyncError === 'string' ? parsed.lastSyncError : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveAppsScriptConfig(config: AppsScriptConfig | null): void {
+  try {
+    if (!config) {
+      localStorage.removeItem(APPS_SCRIPT_STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(APPS_SCRIPT_STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function computeDatabaseSignature(database: SasDatabase): string {
+  return JSON.stringify({
+    school: database.school,
+    printOptions: database.printOptions,
+    classes: database.classes ?? [],
+    subjects: database.subjects,
+    students: database.students,
+    waliKelasAccounts: database.waliKelasAccounts ?? [],
+    inputRaporAccounts: database.inputRaporAccounts ?? [],
+    inputRaporEntries: database.inputRaporEntries ?? [],
+  });
+}
+
+export function buildAppsScriptCode(params: {
+  appName: string;
+  schoolName: string;
+  secretKey?: string;
+}): string {
+  const safeAppName = (params.appName || 'RaporSAS').replace(/"/g, '\\"');
+  const safeSchoolName = (params.schoolName || 'Sekolah').replace(/"/g, '\\"');
+  const safeSecret = (params.secretKey || '').trim().replace(/"/g, '\\"');
+
+  return `/**
+ * =========================================================================
+ *  DATABASE LENGKAP GOOGLE SHEETS — ${safeAppName} (${safeSchoolName})
+ *  Terhubung otomatis dengan aplikasi melalui Google Apps Script Web App.
+ * =========================================================================
+ *
+ *  PETUNJUK PEMASANGAN:
+ *  1. Buat Google Spreadsheet baru (misal: "Database ${safeAppName}").
+ *  2. Buka menu Ekstensi -> Apps Script.
+ *  3. Hapus semua kode bawaan, lalu tempel seluruh kode ini dan Simpan (Ctrl+S).
+ *  4. Pilih fungsi "setupDatabase" di toolbar atas, lalu klik "Jalankan"
+ *     (beri izin akses Google Sheets saat diminta).
+ *  5. Klik "Deploy" -> "Deployment baru" -> pilih jenis "Aplikasi web":
+ *       - Jalankan sebagai     : Saya (email Anda)
+ *       - Yang memiliki akses  : Siapa saja
+ *  6. Salin URL Aplikasi web (berakhiran /exec), lalu tempel ke menu
+ *     Pengaturan -> Sekolah & Mapel -> Database Otomatis Apps Script di aplikasi.
+ */
+
+const SECRET_KEY = "${safeSecret}"; // Opsional: samakan dengan Kunci Rahasia di aplikasi.
+
+const TABS = {
+  SCHOOL: 'Sekolah & Cetak',
+  CLASSES: 'Kelas',
+  SUBJECTS: 'Mata Pelajaran',
+  WALI: 'Akun Wali Kelas',
+  INPUT_ACCOUNTS: 'Akun Input Rapor',
+  STUDENTS: 'Siswa & Absensi',
+  SUMATIF: 'Nilai Sumatif',
+  FINAL: 'Nilai Akhir & Kompetensi',
+  EKSKUL: 'Ekstrakurikuler',
+  PERSONAL_ENTRIES: 'Entri Rapor Personal',
+  LOGS: 'Log Sinkronisasi',
+};
+
+const TAB_HEADERS = {
+  [TABS.SCHOOL]: ['Kunci Pengaturan', 'Nilai'],
+  [TABS.CLASSES]: [
+    'ID Kelas',
+    'ID Sekolah',
+    'Nama Kelas',
+    'ID Wali Kelas',
+    'Username Wali Kelas',
+    'Email Google Wali',
+    'Jumlah Siswa',
+    'Diperbarui',
+  ],
+  [TABS.SUBJECTS]: [
+    'ID Mapel',
+    'Urutan',
+    'Nama Mata Pelajaran',
+    'Kelompok Mapel',
+    'Username Guru',
+    'Email Google Guru',
+    'Nama Guru',
+    'NIP Guru',
+    'Password Aktif',
+  ],
+  [TABS.WALI]: [
+    'ID Akun',
+    'Kelas Asuhan',
+    'Username Login',
+    'Email Google',
+    'Nama Wali Kelas',
+    'NIP',
+    'Password Aktif',
+  ],
+  [TABS.INPUT_ACCOUNTS]: [
+    'ID Akun',
+    'Username',
+    'Email Google',
+    'Nama Lengkap',
+    'Catatan',
+    'Aktif',
+    'Password Aktif',
+  ],
+  [TABS.STUDENTS]: [
+    'ID Siswa',
+    'Nama Lengkap',
+    'NIS',
+    'NISN',
+    'Kelas',
+    'Sekolah Khusus',
+    'Alamat Sekolah Khusus',
+    'Fase Khusus',
+    'Semester Khusus',
+    'Tahun Pelajaran Khusus',
+    'Sakit',
+    'Izin',
+    'Tanpa Keterangan',
+    'Catatan Wali Kelas',
+    'Kokurikuler',
+    'Tanggapan Orang Tua',
+    'Mapel Diikuti (JSON)',
+    'ID Input Terakhir',
+    'Username Input Terakhir',
+  ],
+  [TABS.SUMATIF]: [
+    'ID Siswa',
+    'Nama Siswa',
+    'Kelas',
+    'ID Mapel',
+    'Nama Mapel',
+    'Daftar Nilai (JSON)',
+    'Ringkasan Nilai',
+    'Rata-Rata',
+  ],
+  [TABS.FINAL]: [
+    'ID Siswa',
+    'Nama Siswa',
+    'Kelas',
+    'ID Mapel',
+    'Nama Mapel',
+    'Nilai Akhir',
+    'Capaian Kompetensi',
+  ],
+  [TABS.EKSKUL]: [
+    'ID Siswa',
+    'Nama Siswa',
+    'Kelas',
+    'No',
+    'Nama Ekstrakurikuler',
+    'Keterangan',
+  ],
+  [TABS.PERSONAL_ENTRIES]: [
+    'ID Entri',
+    'ID Akun',
+    'Username Akun',
+    'Nama Akun',
+    'ID Siswa',
+    'Nama Siswa',
+    'NIS',
+    'NISN',
+    'Kelas',
+    'Semester',
+    'Tahun Pelajaran',
+    'Jml Mapel Terisi',
+    'Rerata Nilai Akhir',
+    'Kokurikuler',
+    'Tanggapan Orang Tua',
+    'Sakit',
+    'Izin',
+    'Tanpa Keterangan',
+    'Catatan',
+    'Sumber',
+    'Diperbarui',
+    'Nilai Mapel (JSON)',
+    'Ekstrakurikuler (JSON)',
+    'Mapel Diikuti (JSON)',
+  ],
+  [TABS.LOGS]: [
+    'Waktu Sinkron',
+    'Sumber',
+    'Jml Kelas',
+    'Jml Mapel',
+    'Jml Siswa',
+    'Entri Sumatif',
+    'Entri Nilai Akhir',
+    'Entri Ekskul',
+    'Entri Personal',
+  ],
+};
+
+function setupDatabase() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  Object.keys(TAB_HEADERS).forEach((tabName) => {
+    let sh = ss.getSheetByName(tabName);
+    if (!sh) {
+      sh = ss.insertSheet(tabName);
+    }
+    const headers = TAB_HEADERS[tabName];
+    if (sh.getLastRow() === 0) {
+      sh.getRange(1, 1, 1, headers.length).setValues([headers]);
+    }
+    styleHeader(sh, headers.length);
+    sh.setFrozenRows(1);
+  });
+
+  // Hapus Sheet1 bawaan bila masih kosong
+  const defaultSheet = ss.getSheetByName('Sheet1') || ss.getSheetByName('Lembar1');
+  if (defaultSheet && ss.getSheets().length > 1 && defaultSheet.getLastRow() === 0) {
+    ss.deleteSheet(defaultSheet);
+  }
+  return 'Database siap dengan ' + Object.keys(TAB_HEADERS).length + ' tab.';
+}
+
+function styleHeader(sheet, colCount) {
+  const headerRange = sheet.getRange(1, 1, 1, colCount);
+  headerRange
+    .setFontWeight('bold')
+    .setBackground('#0D4BE1')
+    .setFontColor('#FFFFFF')
+    .setVerticalAlignment('middle');
+}
+
+function jsonResponse(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
+    ContentService.MimeType.JSON
+  );
+}
+
+function isAuthorized(providedKey) {
+  if (!SECRET_KEY) return true;
+  return String(providedKey || '').trim() === SECRET_KEY;
+}
+
+function writeTab(ss, tabName, rows) {
+  let sh = ss.getSheetByName(tabName);
+  if (!sh) {
+    sh = ss.insertSheet(tabName);
+  }
+  const headers = TAB_HEADERS[tabName];
+  const allRows = [headers, ...(rows || [])];
+
+  sh.clearContents();
+  if (allRows.length > 0 && headers.length > 0) {
+    sh.getRange(1, 1, allRows.length, headers.length).setValues(
+      allRows.map((r) => {
+        const padded = r.slice(0, headers.length);
+        while (padded.length < headers.length) padded.push('');
+        return padded;
+      })
+    );
+  }
+  styleHeader(sh, headers.length);
+  sh.setFrozenRows(1);
+}
+
+function readTabRows(ss, tabName) {
+  const sh = ss.getSheetByName(tabName);
+  if (!sh || sh.getLastRow() <= 1) return [];
+  const data = sh.getDataRange().getValues();
+  return data.slice(1);
+}
+
+function parseBool(val, fallback) {
+  if (typeof val === 'boolean') return val;
+  const s = String(val || '').trim().toUpperCase();
+  if (s === 'YA' || s === 'TRUE' || s === '1') return true;
+  if (s === 'TIDAK' || s === 'FALSE' || s === '0') return false;
+  return fallback;
+}
+
+function safeJsonParse(raw, fallback) {
+  if (raw === null || raw === undefined) return fallback;
+  const s = String(raw).trim();
+  if (!s) return fallback;
+  try {
+    return JSON.parse(s);
+  } catch (err) {
+    return fallback;
+  }
+}
+
+function doGet(e) {
+  const params = (e && e.parameter) || {};
+  if (!isAuthorized(params.secret)) {
+    return jsonResponse({ ok: false, error: 'Kunci rahasia tidak cocok.' });
+  }
+
+  const action = String(params.action || 'ping').toLowerCase();
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  if (action === 'ping') {
+    setupDatabase();
+    return jsonResponse({
+      ok: true,
+      spreadsheetTitle: ss.getName(),
+      spreadsheetUrl: ss.getUrl(),
+      tabs: Object.values(TABS),
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  if (action === 'load') {
+    try {
+      const db = readFullDatabaseFromSheet(ss);
+      return jsonResponse({
+        ok: true,
+        spreadsheetTitle: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        database: db,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      return jsonResponse({
+        ok: false,
+        error: err && err.message ? err.message : 'Gagal membaca database dari Google Sheets.',
+      });
+    }
+  }
+
+  return jsonResponse({ ok: false, error: 'Aksi tidak dikenal: ' + action });
+}
+
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(25000);
+    const bodyText = (e && e.postData && e.postData.contents) || '{}';
+    const payload = JSON.parse(bodyText);
+
+    if (!isAuthorized(payload.secret)) {
+      return jsonResponse({ ok: false, error: 'Kunci rahasia tidak cocok.' });
+    }
+
+    const action = String(payload.action || 'sync').toLowerCase();
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    setupDatabase();
+
+    if (action === 'ping') {
+      return jsonResponse({
+        ok: true,
+        spreadsheetTitle: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        tabs: Object.values(TABS),
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    if (action === 'load') {
+      const db = readFullDatabaseFromSheet(ss);
+      return jsonResponse({
+        ok: true,
+        spreadsheetTitle: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        database: db,
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    if (action === 'sync') {
+      const db = payload.database || {};
+      const counts = syncFullDatabaseToSheet(ss, db, String(payload.source || 'auto'));
+      return jsonResponse({
+        ok: true,
+        spreadsheetTitle: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        syncedAt: new Date().toISOString(),
+        counts: counts,
+      });
+    }
+
+    return jsonResponse({ ok: false, error: 'Aksi tidak dikenal: ' + action });
+  } catch (err) {
+    return jsonResponse({
+      ok: false,
+      error: err && err.message ? err.message : 'Terjadi kesalahan saat memproses Apps Script.',
+    });
+  } finally {
+    try {
+      lock.releaseLock();
+    } catch (ignore) {}
+  }
+}
+
+function syncFullDatabaseToSheet(ss, db, source) {
+  const school = db.school || {};
+  const printOptions = db.printOptions || {};
+  const classes = Array.isArray(db.classes) ? db.classes : [];
+  const subjects = Array.isArray(db.subjects) ? db.subjects : [];
+  const waliAccounts = Array.isArray(db.waliKelasAccounts) ? db.waliKelasAccounts : [];
+  const inputAccounts = Array.isArray(db.inputRaporAccounts) ? db.inputRaporAccounts : [];
+  const students = Array.isArray(db.students) ? db.students : [];
+  const personalEntries = Array.isArray(db.inputRaporEntries) ? db.inputRaporEntries : [];
+  const subjectById = {};
+  subjects.forEach((s) => {
+    subjectById[s.id] = s;
+  });
+
+  const nowIso = new Date().toISOString();
+
+  // 1. Sekolah & Cetak
+  const schoolRows = [
+    ['appName', school.appName || '${safeAppName}'],
+    ['appLogoUrl', school.appLogoUrl || ''],
+    ['appLogoPreset', school.appLogoPreset || ''],
+    ['appLogoColor', school.appLogoColor || ''],
+    ['namaSekolah', school.namaSekolah || ''],
+    ['alamatSekolah', school.alamatSekolah || ''],
+    ['kelas', school.kelas || ''],
+    ['fase', school.fase || ''],
+    ['semester', school.semester || ''],
+    ['tahunPelajaran', school.tahunPelajaran || ''],
+    ['kotaTanggal', school.kotaTanggal || ''],
+    ['waliKelasNama', school.waliKelasNama || ''],
+    ['waliKelasNip', school.waliKelasNip || ''],
+    ['kepalaSekolahNama', school.kepalaSekolahNama || ''],
+    ['kepalaSekolahNip', school.kepalaSekolahNip || ''],
+    ['kkmDefault', Number(school.kkmDefault) || 75],
+    ['classesJson', JSON.stringify(school.classes || [])],
+    ['showOverallAverageRow', printOptions.showOverallAverageRow ? 'YA' : 'TIDAK'],
+    ['showQrSignatures', printOptions.showQrSignatures ? 'YA' : 'TIDAK'],
+    ['showParentSignLine', printOptions.showParentSignLine ? 'YA' : 'TIDAK'],
+    ['paperSize', printOptions.paperSize === 'F4' ? 'F4' : 'A4'],
+    ['reportFormat', printOptions.reportFormat || 'sumatif'],
+    ['fontSize', Number(printOptions.fontSize) || 10.5],
+    ['terakhirDisinkronkan', nowIso],
+  ];
+  writeTab(ss, TABS.SCHOOL, schoolRows);
+
+  // 2. Kelas
+  const classRows = classes.map((c) => [
+    c.id || '',
+    c.schoolId || '',
+    c.name || '',
+    c.waliKelasId || '',
+    c.waliKelasUsername || '',
+    c.waliEmail || '',
+    Number(c.studentCount) || 0,
+    c.updatedAt || '',
+  ]);
+  writeTab(ss, TABS.CLASSES, classRows);
+
+  // 3. Mata Pelajaran
+  const subjectRows = subjects
+    .slice()
+    .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0))
+    .map((s) => [
+      s.id || '',
+      Number(s.order) || 1,
+      s.name || '',
+      s.group || '',
+      s.teacherUsername || '',
+      s.teacherEmail || '',
+      s.teacherName || '',
+      s.teacherNip || '',
+      s.hasPassword ? 'YA' : 'TIDAK',
+    ]);
+  writeTab(ss, TABS.SUBJECTS, subjectRows);
+
+  // 4. Akun Wali Kelas
+  const waliRows = waliAccounts.map((w) => [
+    w.id || '',
+    w.className || '',
+    w.username || '',
+    w.waliEmail || '',
+    w.fullName || '',
+    w.nip || '',
+    w.hasPassword ? 'YA' : 'TIDAK',
+  ]);
+  writeTab(ss, TABS.WALI, waliRows);
+
+  // 5. Akun Input Rapor
+  const inputAccountRows = inputAccounts.map((a) => [
+    a.id || '',
+    a.username || '',
+    a.email || '',
+    a.fullName || '',
+    a.note || '',
+    a.active === false ? 'TIDAK' : 'YA',
+    a.hasPassword ? 'YA' : 'TIDAK',
+  ]);
+  writeTab(ss, TABS.INPUT_ACCOUNTS, inputAccountRows);
+
+  // 6. Siswa & Absensi
+  const studentRows = students.map((st) => [
+    st.id || '',
+    st.name || '',
+    st.nis || '',
+    st.nisn || '',
+    st.kelas || school.kelas || '',
+    st.namaSekolah || '',
+    st.alamatSekolah || '',
+    st.fase || '',
+    st.semester || '',
+    st.tahunPelajaran || '',
+    Number(st.attendance && st.attendance.sakit) || 0,
+    Number(st.attendance && st.attendance.izin) || 0,
+    Number(st.attendance && st.attendance.tanpaKeterangan) || 0,
+    st.catatan || '',
+    st.kokurikuler || '',
+    st.tanggapanOrangTua || '',
+    JSON.stringify(st.enrolledSubjectIds || []),
+    st.lastInputByAccountId || '',
+    st.lastInputByUsername || '',
+  ]);
+  writeTab(ss, TABS.STUDENTS, studentRows);
+
+  // 7. Nilai Sumatif, 8. Nilai Akhir & Kompetensi, 9. Ekstrakurikuler
+  const sumatifRows = [];
+  const finalRows = [];
+  const ekskulRows = [];
+
+  students.forEach((st) => {
+    const scoresObj = st.scores || {};
+    Object.keys(scoresObj).forEach((subjectId) => {
+      const arr = Array.isArray(scoresObj[subjectId])
+        ? scoresObj[subjectId].filter((n) => typeof n === 'number' && !isNaN(n))
+        : [];
+      if (arr.length === 0) return;
+      const avg = Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(2));
+      sumatifRows.push([
+        st.id || '',
+        st.name || '',
+        st.kelas || school.kelas || '',
+        subjectId,
+        (subjectById[subjectId] && subjectById[subjectId].name) || subjectId,
+        JSON.stringify(arr),
+        arr.join(', '),
+        avg,
+      ]);
+    });
+
+    const finalObj = st.finalScores || {};
+    const notesObj = st.competencyNotes || {};
+    const finalKeys = {};
+    Object.keys(finalObj).forEach((k) => (finalKeys[k] = true));
+    Object.keys(notesObj).forEach((k) => (finalKeys[k] = true));
+    Object.keys(finalKeys).forEach((subjectId) => {
+      const val = finalObj[subjectId];
+      const note = notesObj[subjectId] || '';
+      const hasVal = typeof val === 'number' && !isNaN(val);
+      if (!hasVal && !String(note).trim()) return;
+      finalRows.push([
+        st.id || '',
+        st.name || '',
+        st.kelas || school.kelas || '',
+        subjectId,
+        (subjectById[subjectId] && subjectById[subjectId].name) || subjectId,
+        hasVal ? val : '',
+        note,
+      ]);
+    });
+
+    const ekskulList = Array.isArray(st.ekstrakurikuler) ? st.ekstrakurikuler : [];
+    ekskulList.forEach((item, idx) => {
+      if (!item || (!String(item.name || '').trim() && !String(item.description || '').trim())) {
+        return;
+      }
+      ekskulRows.push([
+        st.id || '',
+        st.name || '',
+        st.kelas || school.kelas || '',
+        idx + 1,
+        item.name || '',
+        item.description || '',
+      ]);
+    });
+  });
+
+  writeTab(ss, TABS.SUMATIF, sumatifRows);
+  writeTab(ss, TABS.FINAL, finalRows);
+  writeTab(ss, TABS.EKSKUL, ekskulRows);
+
+  // 10. Entri Rapor Personal
+  const personalRows = personalEntries.map((en) => [
+    en.id || '',
+    en.accountId || '',
+    en.accountUsername || '',
+    en.accountName || '',
+    en.studentId || '',
+    en.studentName || '',
+    en.nis || '',
+    en.nisn || '',
+    en.kelas || '',
+    en.semester || '',
+    en.tahunPelajaran || '',
+    Number(en.filledSubjectsCount) || 0,
+    en.averageFinalScore !== undefined && en.averageFinalScore !== null
+      ? Number(en.averageFinalScore)
+      : '',
+    en.kokurikuler || '',
+    en.tanggapanOrangTua || '',
+    Number(en.sakit) || 0,
+    Number(en.izin) || 0,
+    Number(en.tanpaKeterangan) || 0,
+    en.catatan || '',
+    en.source || 'manual',
+    en.updatedAt || '',
+    JSON.stringify(en.subjectEntries || []),
+    JSON.stringify(en.ekstrakurikuler || []),
+    JSON.stringify(en.enrolledSubjectIds || []),
+  ]);
+  writeTab(ss, TABS.PERSONAL_ENTRIES, personalRows);
+
+  // 11. Log Sinkronisasi (simpan 100 riwayat terakhir)
+  const logSheet = ss.getSheetByName(TABS.LOGS);
+  if (logSheet) {
+    logSheet.appendRow([
+      nowIso,
+      source,
+      classRows.length,
+      subjectRows.length,
+      studentRows.length,
+      sumatifRows.length,
+      finalRows.length,
+      ekskulRows.length,
+      personalRows.length,
+    ]);
+    if (logSheet.getLastRow() > 101) {
+      logSheet.deleteRows(2, logSheet.getLastRow() - 101);
+    }
+  }
+
+  return {
+    classes: classRows.length,
+    subjects: subjectRows.length,
+    waliAccounts: waliRows.length,
+    inputRaporAccounts: inputAccountRows.length,
+    students: studentRows.length,
+    sumatifEntries: sumatifRows.length,
+    finalEntries: finalRows.length,
+    ekskulEntries: ekskulRows.length,
+    personalEntries: personalRows.length,
+  };
+}
+
+function readFullDatabaseFromSheet(ss) {
+  const schoolKv = {};
+  readTabRows(ss, TABS.SCHOOL).forEach((r) => {
+    const k = String(r[0] || '').trim();
+    if (k) schoolKv[k] = String(r[1] !== undefined && r[1] !== null ? r[1] : '').trim();
+  });
+
+  const classes = readTabRows(ss, TABS.CLASSES)
+    .filter((r) => String(r[0] || '').trim() && String(r[2] || '').trim())
+    .map((r) => ({
+      id: String(r[0]).trim(),
+      schoolId: String(r[1] || '').trim(),
+      name: String(r[2]).trim(),
+      waliKelasId: String(r[3] || '').trim() || undefined,
+      waliKelasUsername: String(r[4] || '').trim() || undefined,
+      waliEmail: String(r[5] || '').trim().toLowerCase(),
+      studentCount: Number(r[6]) || 0,
+      updatedAt: String(r[7] || '').trim() || undefined,
+    }));
+
+  const subjects = readTabRows(ss, TABS.SUBJECTS)
+    .filter((r) => String(r[0] || '').trim() && String(r[2] || '').trim())
+    .map((r, idx) => ({
+      id: String(r[0]).trim(),
+      order: Number(r[1]) || idx + 1,
+      name: String(r[2]).trim(),
+      group: String(r[3] || '').trim() || 'A. Kelompok Mata Pelajaran Umum',
+      teacherUsername: String(r[4] || '').trim().toLowerCase(),
+      teacherEmail: String(r[5] || '').trim().toLowerCase(),
+      teacherName: String(r[6] || '').trim(),
+      teacherNip: String(r[7] || '').trim(),
+      hasPassword: parseBool(r[8], false),
+    }))
+    .sort((a, b) => a.order - b.order);
+
+  const waliKelasAccounts = readTabRows(ss, TABS.WALI)
+    .filter((r) => String(r[1] || '').trim())
+    .map((r) => ({
+      id: String(r[0] || '').trim(),
+      className: String(r[1]).trim(),
+      username: String(r[2] || '').trim().toLowerCase(),
+      waliEmail: String(r[3] || '').trim().toLowerCase(),
+      fullName: String(r[4] || '').trim(),
+      nip: String(r[5] || '').trim(),
+      hasPassword: parseBool(r[6], false),
+    }));
+
+  const inputRaporAccounts = readTabRows(ss, TABS.INPUT_ACCOUNTS)
+    .filter((r) => String(r[0] || '').trim() && String(r[1] || '').trim())
+    .map((r) => ({
+      id: String(r[0]).trim(),
+      username: String(r[1]).trim().toLowerCase(),
+      email: String(r[2] || '').trim().toLowerCase(),
+      fullName: String(r[3] || '').trim(),
+      note: String(r[4] || '').trim(),
+      active: parseBool(r[5], true),
+      hasPassword: parseBool(r[6], false),
+    }));
+
+  const sumatifMap = {};
+  readTabRows(ss, TABS.SUMATIF).forEach((r) => {
+    const sid = String(r[0] || '').trim();
+    const mapelId = String(r[3] || '').trim();
+    if (!sid || !mapelId) return;
+    const nums = safeJsonParse(r[5], []);
+    if (!Array.isArray(nums) || nums.length === 0) return;
+    if (!sumatifMap[sid]) sumatifMap[sid] = {};
+    sumatifMap[sid][mapelId] = nums.map(Number).filter((n) => !isNaN(n));
+  });
+
+  const finalMap = {};
+  const notesMap = {};
+  readTabRows(ss, TABS.FINAL).forEach((r) => {
+    const sid = String(r[0] || '').trim();
+    const mapelId = String(r[3] || '').trim();
+    if (!sid || !mapelId) return;
+    const rawVal = r[5];
+    if (rawVal !== '' && rawVal !== null && rawVal !== undefined && !isNaN(Number(rawVal))) {
+      if (!finalMap[sid]) finalMap[sid] = {};
+      finalMap[sid][mapelId] = Number(rawVal);
+    }
+    const note = String(r[6] || '').trim();
+    if (note) {
+      if (!notesMap[sid]) notesMap[sid] = {};
+      notesMap[sid][mapelId] = note;
+    }
+  });
+
+  const ekskulMap = {};
+  readTabRows(ss, TABS.EKSKUL).forEach((r) => {
+    const sid = String(r[0] || '').trim();
+    if (!sid) return;
+    const name = String(r[4] || '').trim();
+    const desc = String(r[5] || '').trim();
+    if (!name && !desc) return;
+    if (!ekskulMap[sid]) ekskulMap[sid] = [];
+    ekskulMap[sid].push({ name: name, description: desc });
+  });
+
+  const students = readTabRows(ss, TABS.STUDENTS)
+    .filter((r) => String(r[0] || '').trim() && String(r[1] || '').trim())
+    .map((r) => {
+      const id = String(r[0]).trim();
+      return {
+        id: id,
+        name: String(r[1]).trim(),
+        nis: String(r[2] || '').trim(),
+        nisn: String(r[3] || '').trim(),
+        kelas: String(r[4] || '').trim(),
+        namaSekolah: String(r[5] || '').trim() || undefined,
+        alamatSekolah: String(r[6] || '').trim() || undefined,
+        fase: String(r[7] || '').trim() || undefined,
+        semester: String(r[8] || '').trim() || undefined,
+        tahunPelajaran: String(r[9] || '').trim() || undefined,
+        attendance: {
+          sakit: Math.max(0, Number(r[10]) || 0),
+          izin: Math.max(0, Number(r[11]) || 0),
+          tanpaKeterangan: Math.max(0, Number(r[12]) || 0),
+        },
+        catatan: String(r[13] || '').trim(),
+        kokurikuler: String(r[14] || '').trim() || undefined,
+        tanggapanOrangTua: String(r[15] || '').trim() || undefined,
+        enrolledSubjectIds: safeJsonParse(r[16], []),
+        lastInputByAccountId: String(r[17] || '').trim() || undefined,
+        lastInputByUsername: String(r[18] || '').trim() || undefined,
+        scores: sumatifMap[id] || {},
+        finalScores: finalMap[id] || {},
+        competencyNotes: notesMap[id] || {},
+        ekstrakurikuler: ekskulMap[id] || [],
+      };
+    });
+
+  const inputRaporEntries = readTabRows(ss, TABS.PERSONAL_ENTRIES)
+    .filter((r) => String(r[0] || '').trim() && String(r[4] || '').trim())
+    .map((r) => ({
+      id: String(r[0]).trim(),
+      accountId: String(r[1] || '').trim(),
+      accountUsername: String(r[2] || '').trim(),
+      accountName: String(r[3] || '').trim(),
+      studentId: String(r[4]).trim(),
+      studentName: String(r[5] || '').trim(),
+      nis: String(r[6] || '').trim(),
+      nisn: String(r[7] || '').trim() || undefined,
+      kelas: String(r[8] || '').trim(),
+      semester: String(r[9] || '').trim() || undefined,
+      tahunPelajaran: String(r[10] || '').trim() || undefined,
+      filledSubjectsCount: Number(r[11]) || 0,
+      averageFinalScore:
+        r[12] !== '' && r[12] !== null && r[12] !== undefined && !isNaN(Number(r[12]))
+          ? Number(r[12])
+          : undefined,
+      kokurikuler: String(r[13] || '').trim() || undefined,
+      tanggapanOrangTua: String(r[14] || '').trim() || undefined,
+      sakit: Math.max(0, Number(r[15]) || 0),
+      izin: Math.max(0, Number(r[16]) || 0),
+      tanpaKeterangan: Math.max(0, Number(r[17]) || 0),
+      catatan: String(r[18] || '').trim(),
+      source: String(r[19] || 'manual').trim(),
+      updatedAt: String(r[20] || '').trim() || undefined,
+      subjectEntries: safeJsonParse(r[21], []),
+      ekstrakurikuler: safeJsonParse(r[22], []),
+      enrolledSubjectIds: safeJsonParse(r[23], []),
+    }));
+
+  return {
+    school: {
+      appName: schoolKv.appName || undefined,
+      appLogoUrl: schoolKv.appLogoUrl || undefined,
+      appLogoPreset: schoolKv.appLogoPreset || undefined,
+      appLogoColor: schoolKv.appLogoColor || undefined,
+      namaSekolah: schoolKv.namaSekolah || '',
+      alamatSekolah: schoolKv.alamatSekolah || '',
+      kelas: schoolKv.kelas || '',
+      fase: schoolKv.fase || '',
+      semester: schoolKv.semester || '',
+      tahunPelajaran: schoolKv.tahunPelajaran || '',
+      kotaTanggal: schoolKv.kotaTanggal || '',
+      waliKelasNama: schoolKv.waliKelasNama || '',
+      waliKelasNip: schoolKv.waliKelasNip || '',
+      kepalaSekolahNama: schoolKv.kepalaSekolahNama || '',
+      kepalaSekolahNip: schoolKv.kepalaSekolahNip || '',
+      kkmDefault: Number(schoolKv.kkmDefault) || 75,
+      classes: safeJsonParse(schoolKv.classesJson, []),
+    },
+    printOptions: {
+      showOverallAverageRow: parseBool(schoolKv.showOverallAverageRow, false),
+      showQrSignatures: parseBool(schoolKv.showQrSignatures, true),
+      showParentSignLine: parseBool(schoolKv.showParentSignLine, true),
+      paperSize: schoolKv.paperSize === 'F4' ? 'F4' : 'A4',
+      reportFormat: schoolKv.reportFormat === 'rapor_akhir' ? 'rapor_akhir' : 'sumatif',
+      fontSize: Number(schoolKv.fontSize) || 10.5,
+    },
+    classes: classes,
+    subjects: subjects,
+    waliKelasAccounts: waliKelasAccounts,
+    inputRaporAccounts: inputRaporAccounts,
+    students: students,
+    inputRaporEntries: inputRaporEntries,
+  };
+}
+`;
+}
+
+async function callAppsScriptPost<T>(
+  webAppUrl: string,
+  payload: Record<string, unknown>
+): Promise<T> {
+  if (!isValidAppsScriptUrl(webAppUrl)) {
+    throw new Error(
+      'URL Web App Apps Script tidak valid. Pastikan diawali https://script.google.com/macros/s/ dan diakhiri /exec.'
+    );
+  }
+
+  const res = await fetch(webAppUrl.trim(), {
+    method: 'POST',
+    // Use text/plain to keep CORS simple (no OPTIONS preflight blocked by Apps Script)
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    body: JSON.stringify(payload),
+  });
+
+  const text = await res.text();
+  let parsed: { ok?: boolean; error?: string } & T;
+  try {
+    parsed = JSON.parse(text) as { ok?: boolean; error?: string } & T;
+  } catch {
+    throw new Error(
+      'Respon dari Apps Script bukan JSON valid. Pastikan Deployment disetel "Yang memiliki akses: Siapa saja" dan URL berakhiran /exec.'
+    );
+  }
+
+  if (!res.ok || parsed.ok === false) {
+    throw new Error(parsed.error || `Gagal menghubungi Apps Script (${res.status}).`);
+  }
+
+  return parsed;
+}
+
+export async function pingAppsScript(config: {
+  webAppUrl: string;
+  secretKey?: string;
+}): Promise<{ ok: boolean; spreadsheetTitle?: string; spreadsheetUrl?: string }> {
+  const res = await callAppsScriptPost<{
+    ok: boolean;
+    spreadsheetTitle?: string;
+    spreadsheetUrl?: string;
+  }>(config.webAppUrl, {
+    action: 'ping',
+    secret: config.secretKey?.trim() || '',
+  });
+  return res;
+}
+
+export async function syncDatabaseToAppsScript(
+  config: { webAppUrl: string; secretKey?: string },
+  database: SasDatabase,
+  source: 'auto' | 'manual' = 'manual'
+): Promise<AppsScriptSyncResult> {
+  const res = await callAppsScriptPost<AppsScriptSyncResult>(config.webAppUrl, {
+    action: 'sync',
+    secret: config.secretKey?.trim() || '',
+    source,
+    database: {
+      school: database.school,
+      printOptions: database.printOptions,
+      classes: database.classes ?? [],
+      subjects: database.subjects,
+      waliKelasAccounts: database.waliKelasAccounts ?? [],
+      inputRaporAccounts: database.inputRaporAccounts ?? [],
+      students: database.students,
+      inputRaporEntries: database.inputRaporEntries ?? [],
+    },
+  });
+  return res;
+}
+
+export async function loadDatabaseFromAppsScript(
+  config: { webAppUrl: string; secretKey?: string },
+  fallbackDb: SasDatabase
+): Promise<{
+  database: SasDatabase;
+  spreadsheetTitle?: string;
+  spreadsheetUrl?: string;
+}> {
+  const res = await callAppsScriptPost<{
+    ok: boolean;
+    spreadsheetTitle?: string;
+    spreadsheetUrl?: string;
+    database?: Partial<SasDatabase>;
+  }>(config.webAppUrl, {
+    action: 'load',
+    secret: config.secretKey?.trim() || '',
+  });
+
+  const remote = res.database ?? {};
+  const school: SchoolConfig = {
+    ...fallbackDb.school,
+    ...(remote.school ?? {}),
+    kkmDefault:
+      typeof remote.school?.kkmDefault === 'number' && Number.isFinite(remote.school.kkmDefault)
+        ? remote.school.kkmDefault
+        : fallbackDb.school.kkmDefault,
+    classes:
+      Array.isArray(remote.school?.classes) && remote.school.classes.length > 0
+        ? remote.school.classes
+        : fallbackDb.school.classes,
+  };
+
+  const printOptions: PrintOptions = {
+    showOverallAverageRow:
+      typeof remote.printOptions?.showOverallAverageRow === 'boolean'
+        ? remote.printOptions.showOverallAverageRow
+        : fallbackDb.printOptions.showOverallAverageRow,
+    showQrSignatures:
+      typeof remote.printOptions?.showQrSignatures === 'boolean'
+        ? remote.printOptions.showQrSignatures
+        : fallbackDb.printOptions.showQrSignatures,
+    showParentSignLine:
+      typeof remote.printOptions?.showParentSignLine === 'boolean'
+        ? remote.printOptions.showParentSignLine
+        : fallbackDb.printOptions.showParentSignLine,
+    paperSize: remote.printOptions?.paperSize === 'F4' ? 'F4' : 'A4',
+    reportFormat: remote.printOptions?.reportFormat === 'rapor_akhir' ? 'rapor_akhir' : 'sumatif',
+    fontSize: remote.printOptions?.fontSize
+      ? normalizeReportFontSize(remote.printOptions.fontSize)
+      : (fallbackDb.printOptions.fontSize ?? DEFAULT_REPORT_FONT_SIZE),
+  };
+
+  const subjects: Subject[] =
+    Array.isArray(remote.subjects) && remote.subjects.length > 0
+      ? remote.subjects
+      : fallbackDb.subjects;
+  const students: Student[] = Array.isArray(remote.students) ? remote.students : [];
+  const classes: SchoolClass[] = Array.isArray(remote.classes) ? remote.classes : [];
+  const waliKelasAccounts: WaliKelasAccount[] = Array.isArray(remote.waliKelasAccounts)
+    ? remote.waliKelasAccounts
+    : [];
+  const inputRaporAccounts: InputRaporAccount[] = Array.isArray(remote.inputRaporAccounts)
+    ? remote.inputRaporAccounts
+    : [];
+  const inputRaporEntries: InputRaporEntry[] = Array.isArray(remote.inputRaporEntries)
+    ? remote.inputRaporEntries
+    : [];
+
+  return {
+    spreadsheetTitle: res.spreadsheetTitle,
+    spreadsheetUrl: res.spreadsheetUrl,
+    database: {
+      school,
+      printOptions,
+      classes,
+      subjects,
+      students,
+      waliKelasAccounts,
+      inputRaporAccounts,
+      inputRaporEntries,
+    },
+  };
+}

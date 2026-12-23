@@ -10,6 +10,10 @@ import {
 } from '../types/sas';
 import {
   DEFAULT_REPORT_FONT_SIZE,
+  getIpaComponentSubjects,
+  getIpsComponentSubjects,
+  isIpaCombinedSubject,
+  isIpsCombinedSubject,
   isPilihanSubject,
   normalizeReportFontSize,
   PILIHAN_SUBJECT_GROUP,
@@ -25,6 +29,11 @@ import {
   groupSubjects,
   resolveCompetencyNote,
 } from './calculations';
+import {
+  getDefaultKenaikanKelas,
+  isSemesterSatu,
+  loadKelasXReportMeta,
+} from './kelasXReportMeta';
 import { KsSignaturePosition, PrintLayoutSettings } from './printLayoutSettings';
 
 interface JsPdfWithAutoTable extends jsPDF {
@@ -217,24 +226,6 @@ function buildFinalSubjectTableRows(
       {
         content: competency,
         styles: { halign: 'left', valign: 'middle', ...dataRowStyles },
-      },
-    ]);
-  }
-
-  if (averageRow?.show) {
-    body.push([
-      {
-        content: 'Rata-rata Nilai Akhir Siswa',
-        colSpan: 2,
-        styles: { fontStyle: 'bold', halign: 'left', fillColor: [255, 255, 255] },
-      },
-      {
-        content: formatScore(averageRow.finalAvg),
-        styles: { fontStyle: 'bold', halign: 'center', fillColor: [255, 255, 255] },
-      },
-      {
-        content: `Rata-rata dari ${averageRow.finalCount} mata pelajaran`,
-        styles: { fontStyle: 'normal', halign: 'left', fillColor: [255, 255, 255] },
       },
     ]);
   }
@@ -937,24 +928,6 @@ function drawSumatifReportForStudent(
     }
   }
 
-  if (printOptions.showOverallAverageRow) {
-    body.push([
-      {
-        content: 'Rata-rata Nilai Akhir Siswa',
-        colSpan: 2,
-        styles: { fontStyle: 'bold', halign: 'left', fillColor: [248, 250, 252] },
-      },
-      {
-        content: formatScore(overall.average),
-        styles: { fontStyle: 'bold', halign: 'center', fillColor: [248, 250, 252] },
-      },
-      {
-        content: `Rata-rata dari ${overall.completedCount} mata pelajaran (Total poin: ${overall.totalPoints.toFixed(2)})`,
-        styles: { fontStyle: 'normal', halign: 'left', fillColor: [248, 250, 252] },
-      },
-    ]);
-  }
-
   const noW = 9.5;
   const mapelW = 52;
   const avgW = 22;
@@ -1187,6 +1160,7 @@ export function exportVectorReportPdf(params: {
   startPageNumber: number;
   fileName: string;
   layoutSettings?: PrintLayoutSettings;
+  autoPrint?: boolean;
 }): number {
   const {
     students,
@@ -1197,6 +1171,7 @@ export function exportVectorReportPdf(params: {
     startPageNumber,
     fileName,
     layoutSettings,
+    autoPrint = false,
   } = params;
 
   const isF4 = printOptions.paperSize === 'F4';
@@ -1253,6 +1228,547 @@ export function exportVectorReportPdf(params: {
     }
   });
 
+  if (autoPrint) {
+    doc.autoPrint();
+  }
+  doc.save(fileName);
+  return doc.getNumberOfPages();
+}
+
+function drawKelasXReportForStudent(
+  doc: jsPDF,
+  student: Student,
+  school: SchoolConfig,
+  subjects: Subject[],
+  params: {
+    paperSize: 'A4' | 'F4';
+    fontSize: number;
+    showQrSignatures: boolean;
+    showParentSignLine: boolean;
+    startPageNumber: number;
+    kenaikanKelas?: string;
+    ekskulPredicates: string[];
+    layoutSettings?: PrintLayoutSettings;
+  },
+  pageWidth: number,
+  pageHeight: number,
+  isFirstPageOfDoc: boolean
+) {
+  const {
+    fontSize,
+    showQrSignatures,
+    showParentSignLine,
+    startPageNumber,
+    kenaikanKelas,
+    ekskulPredicates,
+    layoutSettings,
+  } = params;
+
+  const marginLeft = layoutSettings ? Math.max(5, Math.min(45, layoutSettings.marginLeftMm)) : 13;
+  const marginRight = layoutSettings
+    ? Math.max(5, Math.min(45, layoutSettings.marginRightMm))
+    : 13;
+  const marginTop = layoutSettings ? Math.max(5, Math.min(45, layoutSettings.marginTopMm)) : 12;
+  const marginBottom = layoutSettings
+    ? Math.max(5, Math.min(45, layoutSettings.marginBottomMm))
+    : 12;
+  const contentWidth = pageWidth - marginLeft - marginRight;
+  const fontScale = normalizeReportFontSize(fontSize) / DEFAULT_REPORT_FONT_SIZE;
+  const ksPosition: KsSignaturePosition = layoutSettings?.ksSignaturePosition ?? 'center';
+  const showWaliName = layoutSettings ? layoutSettings.showWaliName === 'show' : true;
+
+  const effectiveKelas = student.kelas || school.kelas || '-';
+  const effectiveSchoolName = (student.namaSekolah || school.namaSekolah || '-').toUpperCase();
+  const effectiveSemester = student.semester || school.semester || '2';
+
+  const drawCustomFooter = (pageNo: number) => {
+    const footerY = pageHeight - Math.max(7, marginBottom - 1);
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(0.25);
+    doc.line(marginLeft, footerY - 3.6, pageWidth - marginRight, footerY - 3.6);
+    doc.setFont('courier', 'bolditalic');
+    doc.setFontSize(8.2 * fontScale);
+    doc.setTextColor(0, 0, 0);
+    doc.text(`${effectiveKelas}  |  ${(student.name || '-').toUpperCase()}  |  ${student.nis || '-'}`, marginLeft, footerY);
+    doc.text(`Halaman   : ${pageNo}`, pageWidth - marginRight, footerY, { align: 'right' });
+  };
+
+  if (!isFirstPageOfDoc) {
+    doc.addPage([pageWidth, pageHeight], 'portrait');
+  }
+
+  // ===== HALAMAN 1: LAPORAN HASIL BELAJAR =====
+  let y1 = drawIdentityHeader(
+    doc,
+    student,
+    school,
+    marginLeft,
+    contentWidth,
+    marginTop + 2,
+    'sumatif',
+    fontScale
+  );
+  y1 += 4;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11.5 * fontScale);
+  doc.setTextColor(0, 0, 0);
+  doc.text('LAPORAN HASIL BELAJAR', pageWidth / 2, y1, { align: 'center' });
+  y1 += 4.5;
+
+  const enrolledSet = new Set(
+    student.enrolledSubjectIds && student.enrolledSubjectIds.length > 0
+      ? student.enrolledSubjectIds
+      : subjects.map((s) => s.id)
+  );
+  const activeSubjects = subjects.filter((s) => enrolledSet.has(s.id));
+  const ipaComponents = getIpaComponentSubjects(subjects);
+  const ipsComponents = getIpsComponentSubjects(subjects);
+
+  const body: RowInput[] = [];
+  if (activeSubjects.length === 0) {
+    body.push([
+      {
+        content: 'Belum ada mata pelajaran yang dipilih untuk siswa ini.',
+        colSpan: 4,
+        styles: { halign: 'center', textColor: [80, 80, 80] },
+      },
+    ]);
+  } else {
+    body.push([
+      {
+        content: 'A. Kelompok Mata Pelajaran Umum',
+        colSpan: 4,
+        styles: { fontStyle: 'bold', halign: 'left', fillColor: [255, 255, 255] },
+      },
+    ]);
+    activeSubjects.forEach((subj, idx) => {
+      let finalScore = getFinalSubjectScore(student, subj.id);
+      if (finalScore === null && isIpaCombinedSubject(subj)) {
+        const compScores = ipaComponents
+          .map((comp) => getFinalSubjectScore(student, comp.id))
+          .filter((v): v is number => v !== null);
+        if (compScores.length > 0) {
+          finalScore = Math.round(compScores.reduce((sum, n) => sum + n, 0) / compScores.length);
+        }
+      } else if (finalScore === null && isIpsCombinedSubject(subj)) {
+        const compScores = ipsComponents
+          .map((comp) => getFinalSubjectScore(student, comp.id))
+          .filter((v): v is number => v !== null);
+        if (compScores.length > 0) {
+          finalScore = Math.round(compScores.reduce((sum, n) => sum + n, 0) / compScores.length);
+        }
+      }
+      const note =
+        resolveCompetencyNote(
+          subj.name,
+          student.competencyNotes?.[subj.id],
+          finalScore,
+          school.kkmDefault
+        ) || ' ';
+      body.push([
+        { content: String(idx + 1), styles: { halign: 'center', valign: 'middle' } },
+        { content: subj.name, styles: { halign: 'left', valign: 'middle' } },
+        {
+          content: finalScore !== null ? formatFinalScore(finalScore) : '-',
+          styles: { halign: 'center', valign: 'middle' },
+        },
+        { content: note, styles: { halign: 'left', valign: 'middle' } },
+      ]);
+    });
+  }
+
+  const noW = 9.5;
+  const mapelW = 46;
+  const scoreW = 19;
+  const noteW = Math.max(40, contentWidth - noW - mapelW - scoreW);
+
+  autoTable(doc, {
+    startY: y1,
+    margin: { left: marginLeft, right: marginRight, top: marginTop, bottom: marginBottom + 8 },
+    theme: 'grid',
+    head: [
+      [
+        { content: 'No', styles: { halign: 'center', valign: 'middle' } },
+        { content: 'Mata Pelajaran', styles: { halign: 'center', valign: 'middle' } },
+        { content: 'Nilai\nAkhir', styles: { halign: 'center', valign: 'middle' } },
+        { content: 'Capaian Kompetensi', styles: { halign: 'center', valign: 'middle' } },
+      ],
+    ],
+    body,
+    columnStyles: {
+      0: { cellWidth: noW },
+      1: { cellWidth: mapelW },
+      2: { cellWidth: scoreW },
+      3: { cellWidth: noteW },
+    },
+    headStyles: {
+      font: 'helvetica',
+      fontStyle: 'bold',
+      fontSize: 8.5 * fontScale,
+      textColor: [0, 0, 0],
+      fillColor: [255, 255, 255],
+      lineColor: [0, 0, 0],
+      lineWidth: 0.25,
+      cellPadding: { top: 1.8, right: 1.6, bottom: 1.8, left: 1.6 },
+    },
+    bodyStyles: {
+      font: 'helvetica',
+      fontSize: 8.1 * fontScale,
+      textColor: [0, 0, 0],
+      fillColor: [255, 255, 255],
+      lineColor: [0, 0, 0],
+      lineWidth: 0.22,
+      cellPadding: { top: 1.7, right: 1.8, bottom: 1.7, left: 1.8 },
+    },
+  });
+
+  drawCustomFooter(startPageNumber);
+
+  // ===== HALAMAN 2: Kokurikuler, Ekstrakurikuler, Ketidakhadiran, Catatan, Kenaikan & Tanda Tangan =====
+  doc.addPage([pageWidth, pageHeight], 'portrait');
+  let y2 = drawIdentityHeader(
+    doc,
+    student,
+    school,
+    marginLeft,
+    contentWidth,
+    marginTop + 2,
+    'sumatif',
+    fontScale
+  );
+  y2 += 3;
+
+  // Kokurikuler box
+  autoTable(doc, {
+    startY: y2,
+    margin: { left: marginLeft, right: marginRight },
+    theme: 'grid',
+    head: [[{ content: 'Kokurikuler', styles: { halign: 'center' } }]],
+    body: [
+      [
+        {
+          content: student.kokurikuler?.trim() || '-',
+          styles: { minCellHeight: 16, halign: 'left', valign: 'top' },
+        },
+      ],
+    ],
+    headStyles: {
+      font: 'helvetica',
+      fontStyle: 'bold',
+      fontSize: 8.5 * fontScale,
+      textColor: [0, 0, 0],
+      fillColor: [255, 255, 255],
+      lineColor: [0, 0, 0],
+      lineWidth: 0.25,
+      cellPadding: { top: 1.6, right: 2, bottom: 1.6, left: 2 },
+    },
+    bodyStyles: {
+      font: 'helvetica',
+      fontSize: 8.2 * fontScale,
+      textColor: [0, 0, 0],
+      fillColor: [255, 255, 255],
+      lineColor: [0, 0, 0],
+      lineWidth: 0.22,
+      cellPadding: { top: 2, right: 2.5, bottom: 2, left: 2.5 },
+    },
+  });
+  y2 = getLastTableY(doc, y2 + 22) + 5;
+
+  // Ekstrakurikuler 4-column table
+  const rawEkskul = student.ekstrakurikuler ?? [];
+  const paddedEkskulCount = Math.max(2, rawEkskul.length);
+  const ekskulRows: RowInput[] = Array.from({ length: paddedEkskulCount }, (_, i) => [
+    { content: String(i + 1), styles: { halign: 'center', valign: 'top' } },
+    { content: rawEkskul[i]?.name || ' ', styles: { halign: 'left', valign: 'top' } },
+    { content: ekskulPredicates[i] || ' ', styles: { halign: 'center', valign: 'top' } },
+    { content: rawEkskul[i]?.description || ' ', styles: { halign: 'left', valign: 'top' } },
+  ]);
+
+  autoTable(doc, {
+    startY: y2,
+    margin: { left: marginLeft, right: marginRight },
+    theme: 'grid',
+    head: [
+      [
+        { content: 'No', styles: { halign: 'center' } },
+        { content: 'Kegiatan Ekstrakurikuler', styles: { halign: 'center' } },
+        { content: 'Predikat', styles: { halign: 'center' } },
+        { content: 'Keterangan', styles: { halign: 'center' } },
+      ],
+    ],
+    body: ekskulRows,
+    columnStyles: {
+      0: { cellWidth: 9.5 },
+      1: { cellWidth: 52 },
+      2: { cellWidth: 26 },
+      3: { cellWidth: Math.max(30, contentWidth - 87.5) },
+    },
+    headStyles: {
+      font: 'helvetica',
+      fontStyle: 'bold',
+      fontSize: 8.5 * fontScale,
+      textColor: [0, 0, 0],
+      fillColor: [255, 255, 255],
+      lineColor: [0, 0, 0],
+      lineWidth: 0.25,
+      cellPadding: { top: 1.6, right: 1.8, bottom: 1.6, left: 1.8 },
+    },
+    bodyStyles: {
+      font: 'helvetica',
+      fontSize: 8.2 * fontScale,
+      textColor: [0, 0, 0],
+      fillColor: [255, 255, 255],
+      lineColor: [0, 0, 0],
+      lineWidth: 0.22,
+      minCellHeight: 8,
+      cellPadding: { top: 1.8, right: 2, bottom: 1.8, left: 2 },
+    },
+  });
+  y2 = getLastTableY(doc, y2 + 24) + 5;
+
+  // Ketidakhadiran (left 52%)
+  const sakitCount = Math.max(0, Math.floor(Number(student.attendance?.sakit) || 0));
+  const izinCount = Math.max(0, Math.floor(Number(student.attendance?.izin) || 0));
+  const alphaCount = Math.max(0, Math.floor(Number(student.attendance?.tanpaKeterangan) || 0));
+  const absWidth = Math.max(68, contentWidth * 0.52);
+
+  autoTable(doc, {
+    startY: y2,
+    margin: { left: marginLeft, right: pageWidth - marginLeft - absWidth },
+    theme: 'grid',
+    body: [
+      ['Sakit', `:  ${sakitCount} hari`],
+      ['Izin', `:  ${izinCount} hari`],
+      ['Tanpa Keterangan', `:  ${alphaCount} hari`],
+    ],
+    columnStyles: {
+      0: { cellWidth: absWidth * 0.55 },
+      1: { cellWidth: absWidth * 0.45 },
+    },
+    bodyStyles: {
+      font: 'helvetica',
+      fontSize: 8.3 * fontScale,
+      textColor: [0, 0, 0],
+      fillColor: [255, 255, 255],
+      lineColor: [0, 0, 0],
+      lineWidth: 0.22,
+      cellPadding: { top: 1.6, right: 2, bottom: 1.6, left: 2 },
+    },
+  });
+  y2 = getLastTableY(doc, y2 + 20) + 6;
+
+  // Catatan Wali Kelas
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.6 * fontScale);
+  doc.setTextColor(0, 0, 0);
+  doc.text('Catatan Wali Kelas', marginLeft, y2);
+  y2 += 2.2;
+
+  autoTable(doc, {
+    startY: y2,
+    margin: { left: marginLeft, right: marginRight },
+    theme: 'grid',
+    body: [
+      [
+        {
+          content: student.catatan?.trim() || ' ',
+          styles: { minCellHeight: 16, halign: 'left', valign: 'top' },
+        },
+      ],
+    ],
+    bodyStyles: {
+      font: 'helvetica',
+      fontSize: 8.3 * fontScale,
+      textColor: [0, 0, 0],
+      fillColor: [255, 255, 255],
+      lineColor: [0, 0, 0],
+      lineWidth: 0.22,
+      cellPadding: { top: 2.2, right: 2.5, bottom: 2.2, left: 2.5 },
+    },
+  });
+  y2 = getLastTableY(doc, y2 + 18) + 6;
+
+  // Keterangan Kenaikan Kelas (disembunyikan otomatis saat Semester 1 / Ganjil)
+  if (!isSemesterSatu(effectiveSemester)) {
+    const effectiveKenaikan =
+      kenaikanKelas?.trim() || getDefaultKenaikanKelas(student.kelas || school.kelas);
+    autoTable(doc, {
+      startY: y2,
+      margin: { left: marginLeft, right: marginRight },
+      theme: 'grid',
+      body: [
+        [
+          {
+            content: `Keterangan Kenaikan Kelas : ${effectiveKenaikan}`,
+            styles: { fontStyle: 'bold', halign: 'center', valign: 'middle' },
+          },
+        ],
+      ],
+      bodyStyles: {
+        font: 'helvetica',
+        fontSize: 8.6 * fontScale,
+        textColor: [0, 0, 0],
+        fillColor: [255, 255, 255],
+        lineColor: [0, 0, 0],
+        lineWidth: 0.25,
+        cellPadding: { top: 2.2, right: 2.5, bottom: 2.2, left: 2.5 },
+      },
+    });
+    y2 = getLastTableY(doc, y2 + 9) + 9;
+  } else {
+    y2 += 4;
+  }
+
+  // 3-party Signatures block
+  const waliQrPayload = `Dokumen sah Rapor ${effectiveSchoolName} | ${student.name} (${student.nis}) | Wali Kelas: ${school.waliKelasNama} | NIP: ${school.waliKelasNip}`;
+  const ksQrPayload = `Dokumen sah Rapor ${effectiveSchoolName} | ${student.name} (${student.nis}) | Kepala Sekolah: ${school.kepalaSekolahNama} | NIP: ${school.kepalaSekolahNip}`;
+
+  const leftSignX = marginLeft + 2;
+  const rightSignX = marginLeft + contentWidth * 0.62;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5 * fontScale);
+  doc.setTextColor(0, 0, 0);
+
+  doc.text('Mengetahui', leftSignX, y2);
+  doc.text('Orang Tua/Wali,', leftSignX, y2 + 4.2);
+  if (showParentSignLine) {
+    doc.text('........................................', leftSignX, y2 + 23);
+  }
+
+  doc.text(school.kotaTanggal || '-', rightSignX, y2);
+  doc.text('Wali Kelas', rightSignX, y2 + 4.2);
+  if (showQrSignatures) {
+    drawVectorQrCode(doc, waliQrPayload, rightSignX + 4, y2 + 6, 14.5);
+  }
+  const waliNameY = y2 + 23;
+  if (showWaliName) {
+    doc.setFont('helvetica', 'bold');
+    const waliName = school.waliKelasNama || '-';
+    doc.text(waliName, rightSignX, waliNameY);
+    const waliWidth = doc.getTextWidth(waliName);
+    doc.setLineWidth(0.25);
+    doc.line(rightSignX, waliNameY + 0.8, rightSignX + waliWidth, waliNameY + 0.8);
+    doc.setFont('helvetica', 'normal');
+    doc.text(`NIP. ${school.waliKelasNip || '-'}`, rightSignX, waliNameY + 4.2);
+  } else {
+    doc.setFont('helvetica', 'normal');
+    doc.text('........................................', rightSignX, waliNameY);
+    doc.text('NIP. ...................................', rightSignX, waliNameY + 4.2);
+  }
+
+  const ksY = waliNameY + 12;
+  const ksAnchorX =
+    ksPosition === 'below_wali'
+      ? rightSignX
+      : ksPosition === 'below_parent'
+        ? leftSignX
+        : pageWidth / 2;
+  const ksAlign: 'left' | 'center' = ksPosition === 'center' ? 'center' : 'left';
+  doc.text('Mengetahui', ksAnchorX, ksY, { align: ksAlign });
+  doc.text('Kepala Sekolah', ksAnchorX, ksY + 4.2, { align: ksAlign });
+  if (showQrSignatures) {
+    const qrX = ksPosition === 'center' ? ksAnchorX - 7.25 : ksAnchorX + 4;
+    drawVectorQrCode(doc, ksQrPayload, qrX, ksY + 6, 14.5);
+  }
+  const ksNameY = ksY + 23;
+  doc.setFont('helvetica', 'bold');
+  const ksName = school.kepalaSekolahNama || '-';
+  doc.text(ksName, ksAnchorX, ksNameY, { align: ksAlign });
+  const ksWidth = doc.getTextWidth(ksName);
+  const ksLineStart = ksPosition === 'center' ? ksAnchorX - ksWidth / 2 : ksAnchorX;
+  doc.line(ksLineStart, ksNameY + 0.8, ksLineStart + ksWidth, ksNameY + 0.8);
+  doc.setFont('helvetica', 'normal');
+  doc.text(`NIP. ${school.kepalaSekolahNip || '-'}`, ksAnchorX, ksNameY + 4.2, {
+    align: ksAlign,
+  });
+
+  drawCustomFooter(startPageNumber + 1);
+}
+
+export function exportKelasXVectorPdf(params: {
+  students: Student[];
+  school: SchoolConfig;
+  subjects: Subject[];
+  paperSize: 'A4' | 'F4';
+  fontSize: number;
+  showQrSignatures: boolean;
+  showParentSignLine: boolean;
+  waliKelasAccounts: WaliKelasAccount[];
+  startPageNumber: number;
+  fileName: string;
+  layoutSettings?: PrintLayoutSettings;
+  kenaikanKelasOverride?: string;
+  ekskulPredicatesOverride?: string[];
+  autoPrint?: boolean;
+}): number {
+  const {
+    students,
+    school,
+    subjects,
+    paperSize,
+    fontSize,
+    showQrSignatures,
+    showParentSignLine,
+    waliKelasAccounts,
+    startPageNumber,
+    fileName,
+    layoutSettings,
+    kenaikanKelasOverride,
+    ekskulPredicatesOverride,
+    autoPrint = false,
+  } = params;
+
+  const isF4 = paperSize === 'F4';
+  const pageWidth = isF4 ? 215 : 210;
+  const pageHeight = isF4 ? 330 : 297;
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: [pageWidth, pageHeight],
+    compress: true,
+  });
+
+  students.forEach((student, idx) => {
+    const stClass = (student.kelas || school.kelas || '').trim().toLowerCase();
+    const matchedWali = waliKelasAccounts.find(
+      (w) => w.className.trim().toLowerCase() === stClass
+    );
+    const effectiveSchool: SchoolConfig = matchedWali
+      ? {
+          ...school,
+          waliKelasNama: matchedWali.fullName || school.waliKelasNama,
+          waliKelasNip: matchedWali.nip || school.waliKelasNip,
+        }
+      : school;
+    const meta = loadKelasXReportMeta(student.id, student.kelas || school.kelas);
+
+    drawKelasXReportForStudent(
+      doc,
+      student,
+      effectiveSchool,
+      subjects,
+      {
+        paperSize,
+        fontSize,
+        showQrSignatures,
+        showParentSignLine,
+        startPageNumber,
+        kenaikanKelas: kenaikanKelasOverride ?? meta?.kenaikanKelas,
+        ekskulPredicates: ekskulPredicatesOverride ?? meta?.ekskulPredicates ?? [],
+        layoutSettings,
+      },
+      pageWidth,
+      pageHeight,
+      idx === 0
+    );
+  });
+
+  if (autoPrint) {
+    doc.autoPrint();
+  }
   doc.save(fileName);
   return doc.getNumberOfPages();
 }

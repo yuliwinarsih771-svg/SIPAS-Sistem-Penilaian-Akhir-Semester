@@ -5,11 +5,15 @@
 
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
+  Eye,
   FilePlus2,
   FileSpreadsheet,
   FileUp,
   GraduationCap,
+  Home,
   IdCard,
   KeyRound,
   Layers,
@@ -39,6 +43,9 @@ import {
 import { cacheAppBrand } from './utils/appBrand';
 import { AppBrandLogo } from './components/AppBrandLogo';
 
+const AdminBerandaView = lazy(() =>
+  import('./components/AdminBerandaView').then((m) => ({ default: m.AdminBerandaView }))
+);
 const AppProfileView = lazy(() =>
   import('./components/AppProfileView').then((m) => ({ default: m.AppProfileView }))
 );
@@ -156,10 +163,18 @@ import {
   PersonalSyncPacket,
   buildAccountRecordFromPacket,
 } from './utils/personalSyncPacket';
+import {
+  AppsScriptConfig,
+  computeDatabaseSignature,
+  loadAppsScriptConfig,
+  saveAppsScriptConfig,
+  syncDatabaseToAppsScript,
+} from './utils/appsScriptDatabase';
 
 const PRIMARY_ADMIN_EMAIL = 'yuliwinarsih771@guru.sma.belajar.id';
 
 const ADMIN_NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof Users }> = [
+  { id: 'beranda', label: 'Beranda', icon: Home },
   { id: 'kelas', label: 'Menu Kelas', icon: GraduationCap },
   { id: 'rekap', label: 'Daftar & Rekap Siswa', icon: Users },
   { id: 'import', label: 'Import Siswa', icon: FileUp },
@@ -176,6 +191,7 @@ const ADMIN_NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof Users 
 ];
 
 const TAB_DESCRIPTIONS: Record<ActiveTab, string> = {
+  beranda: 'Ringkasan portal, kartu identitas aktif, akses cepat seluruh menu, dan daftar siswa.',
   kelas: 'Kelola daftar kelas, pantau statistik per kelas, dan buka rekap atau cetak per kelas.',
   rekap: 'Rekapitulasi nilai seluruh siswa, peringkat kelas, dan rata-rata akhir otomatis.',
   import: 'Impor data identitas siswa massal menggunakan templat Nama, NIS, NISN, Sekolah, Alamat, Kelas, Fase, Semester & Tahun.',
@@ -198,13 +214,16 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [database, setDatabase] = useState<SasDatabase>(DEFAULT_DATABASE);
-  const [activeTab, setActiveTab] = useState<ActiveTab>('rekap');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('beranda');
   const [selectedClass, setSelectedClass] = useState<string>('ALL');
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [waliManagedClasses, setWaliManagedClasses] = useState<string[]>([]);
   const [waliProfiles, setWaliProfiles] = useState<WaliKelasAccount[]>([]);
   const [googleSheetConfig, setGoogleSheetConfig] = useState<GoogleSheetLinkConfig | null>(null);
+  const [appsScriptConfig, setAppsScriptConfig] = useState<AppsScriptConfig | null>(() =>
+    loadAppsScriptConfig()
+  );
   const [adminEmailInvites, setAdminEmailInvites] = useState<AdminEmailAccess[]>([]);
   const [previewTeacherSubjectId, setPreviewTeacherSubjectId] = useState<string | null>(null);
   const [pendingScoresFlushed, setPendingScoresFlushed] = useState(false);
@@ -221,6 +240,8 @@ export default function App() {
   const flushPendingNowRef = useRef<(() => Promise<void>) | null>(null);
   const lastServerSyncSigRef = useRef('');
   const lastPulledServerPersonalSigRef = useRef('');
+  const lastAppsScriptSigRef = useRef('');
+  const appsScriptSyncInFlightRef = useRef(false);
 
   const appName = getAppName(database.school.appName);
 
@@ -876,6 +897,7 @@ export default function App() {
   useEffect(() => {
     if (!isCloudMode || authUser?.role !== 'admin' || !dataReady) return;
     if (
+      activeTab === 'beranda' ||
       activeTab === 'cetak' ||
       activeTab === 'rekap' ||
       activeTab === 'input_rapor' ||
@@ -887,6 +909,57 @@ export default function App() {
       void flushPendingNowRef.current?.();
     }
   }, [activeTab, isCloudMode, authUser?.role, dataReady]);
+
+  // Automatic debounced sync of ALL app data to Google Sheets via Apps Script Web App
+  useEffect(() => {
+    if (!dataReady || authUser?.role !== 'admin') return;
+    if (!appsScriptConfig?.autoSyncEnabled || !appsScriptConfig.webAppUrl) {
+      lastAppsScriptSigRef.current = '';
+      return;
+    }
+
+    const sig = computeDatabaseSignature(database);
+    // Avoid redundant immediate sync on initial mount if already synced before
+    if (!lastAppsScriptSigRef.current) {
+      lastAppsScriptSigRef.current = sig;
+      return;
+    }
+    if (sig === lastAppsScriptSigRef.current) return;
+
+    const timer = window.setTimeout(async () => {
+      if (appsScriptSyncInFlightRef.current) return;
+      appsScriptSyncInFlightRef.current = true;
+      try {
+        const res = await syncDatabaseToAppsScript(appsScriptConfig, databaseRef.current, 'auto');
+        lastAppsScriptSigRef.current = computeDatabaseSignature(databaseRef.current);
+        setAppsScriptConfig((prev) => {
+          if (!prev) return null;
+          const next: AppsScriptConfig = {
+            ...prev,
+            spreadsheetTitle: res.spreadsheetTitle || prev.spreadsheetTitle,
+            spreadsheetUrl: res.spreadsheetUrl || prev.spreadsheetUrl,
+            lastSyncedAt: res.syncedAt || new Date().toISOString(),
+            lastSyncSummary: `${res.counts.students} siswa · ${res.counts.subjects} mapel · ${res.counts.sumatifEntries + res.counts.finalEntries} entri nilai`,
+            lastSyncError: null,
+          };
+          saveAppsScriptConfig(next);
+          return next;
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal update otomatis ke Google Sheets.';
+        setAppsScriptConfig((prev) => {
+          if (!prev) return null;
+          const next: AppsScriptConfig = { ...prev, lastSyncError: msg };
+          saveAppsScriptConfig(next);
+          return next;
+        });
+      } finally {
+        appsScriptSyncInFlightRef.current = false;
+      }
+    }, 3500);
+
+    return () => window.clearTimeout(timer);
+  }, [dataReady, authUser?.role, database, appsScriptConfig?.autoSyncEnabled, appsScriptConfig?.webAppUrl, appsScriptConfig?.secretKey]);
 
   useEffect(() => {
     if (!isCloudMode || authUser?.role !== 'admin' || !dataReady || !pendingScoresFlushed) {
@@ -2337,7 +2410,7 @@ export default function App() {
     setPreviewTeacherSubjectId(null);
     setAuthToken(null);
     setAuthUser(null);
-    setActiveTab('rekap');
+    setActiveTab('beranda');
     setSelectedClass('ALL');
     try {
       const [{ signOut }, { auth, setGoogleAccessToken }] = await Promise.all([
@@ -2527,150 +2600,287 @@ export default function App() {
     );
   }
 
-  // --- Admin / Wali Kelas Full Workspace ---
+  // --- Admin / Wali Kelas Full Workspace (Royal-Blue Portal Shell) ---
+  const firstName =
+    (authUser.displayName || authUser.username || 'ADMIN').trim().split(/\s+/)[0].toUpperCase();
+  const classOptionsList = ['ALL', ...availableClasses];
+  const currentClassIdx = Math.max(0, classOptionsList.indexOf(selectedClass));
+  const classLabelShort = selectedClass === 'ALL' ? 'Semua' : selectedClass;
+
+  function cycleHeaderClass(delta: -1 | 1) {
+    if (classOptionsList.length <= 1) return;
+    const nextIdx = (currentClassIdx + delta + classOptionsList.length) % classOptionsList.length;
+    setSelectedClass(classOptionsList[nextIdx]);
+  }
+
+  const desktopHeaderTabs: Array<{ id: ActiveTab; label: string; icon: typeof Users }> = [
+    { id: 'beranda', label: 'Beranda', icon: Home },
+    { id: 'cetak', label: 'Rapor', icon: Eye },
+    { id: 'input_rapor', label: 'Input Data', icon: FilePlus2 },
+    { id: 'rekap', label: 'Rekap', icon: Users },
+    { id: 'pengaturan', label: 'Akun', icon: Settings },
+  ];
+
+  const isBeranda = activeTab === 'beranda';
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row print:block print:min-h-0 print:bg-white">
-      <aside className="no-print lg:w-64 lg:shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <AppBrandLogo
-              appName={appName}
-              logoUrl={database.school.appLogoUrl}
-              logoPreset={database.school.appLogoPreset}
-              logoColor={database.school.appLogoColor}
-              size="sm"
-            />
-            <span className="font-display font-bold text-base tracking-tight text-slate-900 truncate">
-              {appName}
-            </span>
-            <button
-              type="button"
-              onClick={openRenameAppModal}
-              title="Ubah Nama & Logo Aplikasi"
-              aria-label="Ubah Nama & Logo Aplikasi"
-              className="p-1 text-slate-400 hover:text-blue-800 hover:bg-blue-50 rounded transition-colors shrink-0"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen((prev) => !prev)}
-            className="lg:hidden p-2 text-slate-600 hover:text-slate-900 rounded-md"
-            aria-label="Toggle Menu"
-          >
-            {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-          </button>
-        </div>
-
-        <nav className={`${mobileMenuOpen ? 'block' : 'hidden'} lg:block p-3 space-y-1 flex-1`}>
-          {ADMIN_NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => navigateTab(item.id)}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
-                  isActive
-                    ? 'bg-blue-50 text-blue-900'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <Icon
-                  className={`w-4 h-4 shrink-0 ${isActive ? 'text-blue-800' : 'text-slate-400'}`}
+    <div className="min-h-screen bg-[#070E1B] text-slate-100 flex flex-col print:block print:min-h-0 print:bg-white print:text-slate-900">
+      {/* Slide-Over Navigation Drawer (All Admin Menus) */}
+      {mobileMenuOpen && (
+        <div
+          className="no-print fixed inset-0 z-50 flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu navigasi aplikasi"
+        >
+          <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-hidden="true"
+          />
+          <aside className="relative z-10 w-[292px] max-w-[85vw] h-full bg-[#0F172A] border-r border-white/10 text-slate-100 flex flex-col shadow-2xl">
+            <div className="px-4 py-4 border-b border-white/10 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <AppBrandLogo
+                  appName={appName}
+                  logoUrl={database.school.appLogoUrl}
+                  logoPreset={database.school.appLogoPreset}
+                  logoColor={database.school.appLogoColor}
+                  size="sm"
                 />
-                <span>{item.label}</span>
+                <span className="font-display font-bold text-base tracking-tight text-white truncate">
+                  {appName}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    openRenameAppModal();
+                  }}
+                  title="Ubah Nama & Logo Aplikasi"
+                  aria-label="Ubah Nama & Logo Aplikasi"
+                  className="p-1.5 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg transition-colors shrink-0 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Tutup menu"
+                className="p-1.5 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
               </button>
-            );
-          })}
-        </nav>
+            </div>
 
-        <div className="hidden lg:block p-4 border-t border-slate-200 text-xs text-slate-500 space-y-3">
-          <div className="space-y-0.5">
-            <p className="font-medium text-slate-800 truncate">{database.school.namaSekolah}</p>
-            <p>
-              Kelas {database.school.kelas} · Semester {database.school.semester}
-            </p>
-            <p>{database.school.tahunPelajaran}</p>
-          </div>
-
-          <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <p className="font-medium text-slate-800 truncate">{authUser.displayName}</p>
-              <p className="text-[11px] font-mono-num text-slate-500 truncate">
+            <div className="px-4 py-3 border-b border-white/10 space-y-0.5 text-xs">
+              <p className="font-semibold text-white truncate">{authUser.displayName}</p>
+              <p className="text-[11px] font-mono-num text-blue-200/80 truncate">
                 {authUser.email ?? `@${authUser.username}`}
               </p>
+              <p className="text-[11px] text-slate-400 truncate pt-1">
+                {database.school.namaSekolah} · Sem {database.school.semester}
+              </p>
             </div>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              title="Keluar"
-              className="p-1.5 text-slate-500 hover:text-red-700 rounded hover:bg-slate-100 shrink-0"
+
+            <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+              {ADMIN_NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateTab(item.id)}
+                    className={`w-full min-h-[42px] flex items-center gap-3 px-3 rounded-xl text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      isActive
+                        ? 'bg-[#0D4BE1] text-white shadow-xs'
+                        : 'text-slate-200 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-blue-300'}`}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="p-3 border-t border-white/10 space-y-2">
+              {activeTab !== 'pengaturan' && (
+                <button
+                  type="button"
+                  onClick={() => navigateTab('pengaturan')}
+                  className="w-full min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-blue-100 flex items-center justify-center gap-2 text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  {googleSheetConfig ? 'Google Sheets Terhubung' : 'Atur Database Sheets'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="w-full min-h-[44px] px-3 rounded-xl bg-red-500/15 border border-red-400/30 text-red-200 hover:bg-red-500/25 flex items-center justify-center gap-2 text-sm font-semibold transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                Keluar
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Top Royal-Blue Curved Hero Header */}
+      <header
+        className={`no-print relative bg-gradient-to-b from-[#0D4BE1] via-[#1245CC] to-[#0B33A8] text-white ${
+          isBeranda ? 'pb-20 sm:pb-24' : 'pb-5'
+        } rounded-b-[28px] sm:rounded-b-[36px] shadow-xl`}
+      >
+        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 pt-3 sm:pt-4 space-y-4">
+          {/* Row 1: Hamburger + Greeting / Pill Nav / Sync & Keluar */}
+          <div className="flex items-center justify-between gap-2 sm:gap-4">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Buka semua menu"
+                className="min-w-[44px] min-h-[44px] -ml-1 rounded-xl flex items-center justify-center text-white hover:bg-white/15 active:scale-95 transition shrink-0 cursor-pointer"
+              >
+                <Menu className="w-6 h-6" />
+              </button>
+              <div className="min-w-0">
+                <p className="text-xs text-blue-100/95 truncate">
+                  Assalamualaikum, {firstName}
+                </p>
+                <h1 className="font-display text-base sm:text-lg font-bold tracking-tight text-white truncate">
+                  {isBeranda
+                    ? `Portal ${appName}`
+                    : ADMIN_NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? appName}
+                </h1>
+              </div>
+            </div>
+
+            {/* Center Capsule Navigation */}
+            <nav
+              aria-label="Navigasi utama"
+              className="hidden lg:flex items-center gap-1 p-1 rounded-full bg-white/10 border border-white/15"
             >
-              <LogOut className="w-4 h-4" />
-            </button>
+              {desktopHeaderTabs.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateTab(item.id)}
+                    className={`min-h-[38px] px-4 rounded-full inline-flex items-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-white text-blue-950 shadow-xs'
+                        : 'text-blue-50 hover:bg-white/15'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {item.label}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Right Actions: Refresh + Keluar */}
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={syncingAllDb}
+                onClick={() => void handleHeaderSyncClick()}
+                aria-label="Sinkronkan database sekarang"
+                title="Sinkronkan Database"
+                className="min-w-[42px] min-h-[42px] rounded-xl bg-white/10 border border-white/15 hover:bg-white/20 flex items-center justify-center text-white transition active:scale-95 disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw className={`w-4 h-4 ${syncingAllDb ? 'animate-spin' : ''}`} />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="inline-flex min-h-[42px] px-3.5 rounded-xl bg-white/10 border border-white/15 hover:bg-red-500/80 hover:border-red-400 items-center gap-1.5 text-xs font-semibold text-white transition whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span className="hidden sm:inline">Keluar</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Row 2: Identitas / Rapor Pill Switcher + Class Stepper */}
+          <div className="flex items-center justify-between gap-2 sm:gap-4">
+            <div className="inline-flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => navigateTab('beranda')}
+                className={`min-h-[38px] px-4 sm:px-5 rounded-full text-xs sm:text-sm font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                  isBeranda
+                    ? 'bg-white text-[#0B33A8] shadow-md'
+                    : 'text-blue-100 hover:bg-white/15'
+                }`}
+              >
+                Identitas
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateTab('cetak')}
+                className={`min-h-[38px] px-3.5 sm:px-4 rounded-full text-xs sm:text-sm font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeTab === 'cetak'
+                    ? 'bg-white text-[#0B33A8] shadow-md'
+                    : 'text-blue-100 hover:bg-white/15'
+                }`}
+              >
+                Rapor
+              </button>
+            </div>
+
+            <div className="inline-flex items-center bg-[#1E4FD6]/85 border border-white/20 rounded-full p-0.5 sm:p-1 min-w-0">
+              <button
+                type="button"
+                onClick={() => cycleHeaderClass(-1)}
+                disabled={classOptionsList.length <= 1}
+                aria-label="Kelas sebelumnya"
+                className="min-w-[34px] min-h-[34px] rounded-full flex items-center justify-center text-white hover:bg-white/15 disabled:opacity-40 transition shrink-0 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <div className="px-2 sm:px-3 text-center leading-tight min-w-[74px] max-w-[140px]">
+                <p className="text-xs font-bold text-white truncate tabular-nums">
+                  {classLabelShort}
+                </p>
+                <p className="text-[10px] text-blue-100/90 truncate">Kelas Aktif</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => cycleHeaderClass(1)}
+                disabled={classOptionsList.length <= 1}
+                aria-label="Kelas berikutnya"
+                className="min-w-[34px] min-h-[34px] rounded-full flex items-center justify-center text-white hover:bg-white/15 disabled:opacity-40 transition shrink-0 cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
-      </aside>
+      </header>
 
-      <div className="flex-1 min-w-0 flex flex-col print:block">
-        <header className="no-print bg-white border-b border-slate-200 px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="font-display text-lg font-semibold text-slate-900 truncate">
-              {ADMIN_NAV_ITEMS.find((n) => n.id === activeTab)?.label}
-            </h1>
-            <p className="text-xs text-slate-500 truncate">{TAB_DESCRIPTIONS[activeTab]}</p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Keluar
-            </button>
-            <button
-              type="button"
-              disabled={syncingAllDb}
-              onClick={() => void handleHeaderSyncClick()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncingAllDb ? 'animate-spin' : ''}`} />
-              {syncingAllDb ? 'Menyinkronkan...' : 'Sinkronkan Database'}
-            </button>
-            {activeTab !== 'pengaturan' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('pengaturan')}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                {googleSheetConfig ? 'Sheets Terhubung' : 'Database Sheets'}
-              </button>
-            )}
-            {activeTab !== 'cetak' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('cetak')}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-800 rounded-md hover:bg-blue-900 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                Cetak Laporan
-              </button>
-            )}
-          </div>
-        </header>
-
+      {/* Main Content Area */}
+      <main
+        className={`flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 pb-10 print:p-0 print:max-w-none print:m-0 ${
+          isBeranda ? '-mt-14 sm:-mt-16 space-y-5' : 'pt-5 space-y-4'
+        }`}
+      >
         {syncDbBanner && (
           <div
-            className={`no-print px-6 py-2.5 border-b text-xs flex flex-wrap items-center justify-between gap-3 ${
+            className={`no-print px-4 py-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-3 shadow-md ${
               syncDbBanner.kind === 'success'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                : 'bg-red-50 border-red-200 text-red-900'
+                ? 'bg-emerald-950/90 border-emerald-400/40 text-emerald-100'
+                : 'bg-red-950/90 border-red-400/40 text-red-100'
             }`}
           >
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
@@ -2690,7 +2900,7 @@ export default function App() {
                       onClick={() =>
                         handleOpenPersonalEntry(latestEntry.studentId, 'rapor', latestEntry.kelas)
                       }
-                      className="px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-white border border-blue-200 rounded hover:bg-blue-50 whitespace-nowrap"
+                      className="px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-white rounded-md hover:bg-blue-50 whitespace-nowrap cursor-pointer"
                     >
                       Lihat: {latestEntry.studentName} ({latestEntry.kelas})
                     </button>
@@ -2698,7 +2908,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setActiveTab('akun_input_rapor')}
-                        className="px-2.5 py-1 text-[11px] font-semibold text-slate-800 bg-white border border-slate-200 rounded hover:bg-slate-50 whitespace-nowrap"
+                        className="px-2.5 py-1 text-[11px] font-semibold text-slate-900 bg-white rounded-md hover:bg-slate-100 whitespace-nowrap cursor-pointer"
                       >
                         Lihat Akun &amp; Entri ({allPersonalEntries.length})
                       </button>
@@ -2708,7 +2918,7 @@ export default function App() {
                       onClick={() =>
                         handleOpenPersonalEntry(latestEntry.studentId, 'cetak', latestEntry.kelas)
                       }
-                      className="px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-800 rounded hover:bg-blue-900 whitespace-nowrap"
+                      className="px-2.5 py-1 text-[11px] font-semibold text-white bg-[#0D4BE1] rounded-md hover:bg-[#0B33A8] whitespace-nowrap cursor-pointer"
                     >
                       Pratinjau &amp; Cetak
                     </button>
@@ -2720,32 +2930,91 @@ export default function App() {
               type="button"
               onClick={() => setSyncDbBanner(null)}
               aria-label="Tutup pesan sinkronisasi"
-              className="p-0.5 rounded hover:bg-black/5 shrink-0"
+              className="p-0.5 rounded hover:bg-white/10 shrink-0 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
 
-        <main className="flex-1 p-4 sm:p-6 print:p-0 max-w-[1400px] w-full mx-auto">
-          <Suspense
-            fallback={
-              <div className="bg-white border border-slate-200 rounded-lg p-8 text-center">
-                <p className="text-sm text-slate-500">Memuat modul...</p>
+        <Suspense
+          fallback={
+            <div className="bg-[#131C2E] border border-white/10 rounded-2xl p-8 text-center">
+              <p className="text-sm text-slate-300">Memuat modul...</p>
+            </div>
+          }
+        >
+          {activeTab === 'beranda' && (
+            <AdminBerandaView
+              appName={appName}
+              school={database.school}
+              students={database.students}
+              subjects={database.subjects}
+              selectedClass={selectedClass}
+              selectedStudent={selectedStudent ?? null}
+              authUser={authUser}
+              syncingAllDb={syncingAllDb}
+              isCloudMode={isCloudMode}
+              googleSheetConfig={googleSheetConfig}
+              appsScriptAutoSync={Boolean(appsScriptConfig?.autoSyncEnabled && appsScriptConfig?.webAppUrl)}
+              onSelectStudent={(id) => setSelectedStudentId(id)}
+              onNavigateTab={(tab) => navigateTab(tab)}
+              onEditStudent={(id) => {
+                setSelectedStudentId(id);
+                setActiveTab('input_rapor');
+              }}
+              onPrintStudent={(id) => {
+                const target = database.students.find((s) => s.id === id);
+                if (target) {
+                  setSelectedClass(target.kelas || database.school.kelas);
+                }
+                setSelectedStudentId(id);
+                setActiveTab('cetak');
+              }}
+              onAddNewStudent={() => setActiveTab('input_rapor')}
+              onSyncNow={() => void handleHeaderSyncClick()}
+            />
+          )}
+
+          {activeTab !== 'beranda' && (
+            <div className="rounded-2xl bg-slate-50 text-slate-900 p-4 sm:p-6 shadow-xl border border-white/10 space-y-4 print:bg-white print:p-0 print:rounded-none print:border-0 print:shadow-none print:space-y-0">
+              <div className="no-print flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
+                <div className="min-w-0">
+                  <p className="text-xs text-slate-500 truncate">{TAB_DESCRIPTIONS[activeTab]}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => navigateTab('beranda')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Home className="w-3.5 h-3.5" />
+                    Kembali ke Beranda
+                  </button>
+                  {activeTab !== 'pengaturan' && (
+                    <button
+                      type="button"
+                      onClick={() => navigateTab('pengaturan')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      {googleSheetConfig ? 'Sheets Terhubung' : 'Database Sheets'}
+                    </button>
+                  )}
+                </div>
               </div>
-            }
-          >
-            {activeTab === 'kelas' && (
-              <ClassMenuView
-                students={database.students}
-                subjects={database.subjects}
-                school={database.school}
-                selectedClass={selectedClass}
-                waliKelasAccounts={database.waliKelasAccounts ?? []}
-                onSelectClassAndNavigate={handleSelectClassAndNavigate}
-                onUpdateSchool={handleUpdateSchool}
-              />
-            )}
+
+              {activeTab === 'kelas' && (
+                <ClassMenuView
+                  students={database.students}
+                  subjects={database.subjects}
+                  school={database.school}
+                  selectedClass={selectedClass}
+                  waliKelasAccounts={database.waliKelasAccounts ?? []}
+                  onSelectClassAndNavigate={handleSelectClassAndNavigate}
+                  onUpdateSchool={handleUpdateSchool}
+                />
+              )}
 
             {activeTab === 'rekap' && (
               <ClassLedgerView
@@ -2969,6 +3238,13 @@ export default function App() {
                 onRestoreDatabase={handleRestoreDatabase}
                 onResetDefault={handleResetDefault}
                 googleSheetConfig={googleSheetConfig}
+                appsScriptConfig={appsScriptConfig}
+                onAppsScriptConfigChange={(next) => {
+                  setAppsScriptConfig(next);
+                  if (next?.lastSyncedAt) {
+                    lastAppsScriptSigRef.current = computeDatabaseSignature(databaseRef.current);
+                  }
+                }}
                 isCloudMode={isCloudMode}
                 onSaveGoogleSheetConfig={handleSaveGoogleSheetConfig}
                 adminEmailInvites={adminEmailInvites}
@@ -2978,9 +3254,10 @@ export default function App() {
                 onRemoveAdminEmail={handleRemoveAdminEmail}
               />
             )}
-          </Suspense>
-        </main>
-      </div>
+          </div>
+          )}
+        </Suspense>
+      </main>
 
       {renameModalOpen && (
         <div
@@ -2989,7 +3266,7 @@ export default function App() {
           aria-modal="true"
           aria-labelledby="rename-app-modal-title"
         >
-          <div className="bg-white border border-slate-200 rounded-lg max-w-md w-full p-6 space-y-4">
+          <div className="bg-white text-slate-900 border border-slate-200 rounded-lg max-w-md w-full p-6 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 id="rename-app-modal-title" className="text-sm font-semibold text-slate-900">
