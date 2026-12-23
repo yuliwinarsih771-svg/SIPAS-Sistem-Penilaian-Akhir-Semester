@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   FileText,
   ListChecks,
+  Lock,
   Plus,
   Printer,
   RotateCcw,
@@ -61,6 +62,9 @@ interface FinalReportInputViewProps {
   onUpdateKotaTanggal?: (nextKotaTanggal: string) => void;
   printActionLabel?: string;
   externalTarget?: { mode: 'new' | 'existing'; studentId?: string; nonce: number } | null;
+  lockIdentityFields?: boolean;
+  lockNewStudentMode?: boolean;
+  lockedDefaultName?: string;
 }
 
 const DEFAULT_KOKURIKULER_SAMPLE =
@@ -322,9 +326,15 @@ export function FinalReportInputView({
   onUpdateKotaTanggal,
   printActionLabel,
   externalTarget,
+  lockIdentityFields = false,
+  lockNewStudentMode = false,
+  lockedDefaultName,
 }: FinalReportInputViewProps) {
+  const forceExistingMode = lockNewStudentMode || (lockIdentityFields && students.length > 0);
   const [inputMode, setInputMode] = useState<'single' | 'batch'>('single');
-  const [entryTarget, setEntryTarget] = useState<'new' | 'existing' | 'kelas_x'>('new');
+  const [entryTarget, setEntryTarget] = useState<'new' | 'existing' | 'kelas_x'>(() =>
+    forceExistingMode ? 'existing' : 'new'
+  );
   const [selectedExistingId, setSelectedExistingId] = useState<string>(students[0]?.id ?? '');
   const [autoSyncCompetency, setAutoSyncCompetency] = useState(true);
   const [localKotaTanggal, setLocalKotaTanggal] = useState<string | null>(() =>
@@ -350,9 +360,13 @@ export function FinalReportInputView({
   const defaultKelas =
     selectedClass !== 'ALL' ? selectedClass : availableClasses[0] || school.kelas || 'XI-1';
 
-  const [draft, setDraft] = useState<Student>(() =>
-    createBlankStudentDraft(school, subjects, defaultKelas)
-  );
+  const [draft, setDraft] = useState<Student>(() => {
+    const blank = createBlankStudentDraft(school, subjects, defaultKelas);
+    if (lockIdentityFields && !forceExistingMode && lockedDefaultName) {
+      return { ...blank, name: lockedDefaultName.trim().toUpperCase() };
+    }
+    return blank;
+  });
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -397,20 +411,36 @@ export function FinalReportInputView({
   }, [students, selectedClass, school.kelas]);
 
   useEffect(() => {
+    if (lockIdentityFields && inputMode !== 'single') {
+      setInputMode('single');
+    }
+    if (forceExistingMode && entryTarget !== 'existing') {
+      setEntryTarget('existing');
+    }
+  }, [lockIdentityFields, inputMode, forceExistingMode, entryTarget]);
+
+  useEffect(() => {
     if (!externalTarget) return;
     setInputMode('single');
     setStatusMessage(null);
     setErrorMessage(null);
-    if (externalTarget.mode === 'new') {
+    if (externalTarget.mode === 'new' && !forceExistingMode) {
       setEntryTarget('new');
-      setDraft(createBlankStudentDraft(school, subjects, defaultKelas));
+      const blank = createBlankStudentDraft(school, subjects, defaultKelas);
+      setDraft(
+        lockIdentityFields && lockedDefaultName
+          ? { ...blank, name: lockedDefaultName.trim().toUpperCase() }
+          : blank
+      );
     } else {
       setEntryTarget('existing');
       if (externalTarget.studentId) {
         setSelectedExistingId(externalTarget.studentId);
+      } else if (students[0]?.id) {
+        setSelectedExistingId(students[0].id);
       }
     }
-  }, [externalTarget]);
+  }, [externalTarget, forceExistingMode, lockIdentityFields, lockedDefaultName]);
 
   useEffect(() => {
     if (entryTarget === 'existing') {
@@ -703,11 +733,17 @@ export function FinalReportInputView({
   }
 
   function handleSwitchTarget(nextTarget: 'new' | 'existing' | 'kelas_x') {
+    if (forceExistingMode && nextTarget !== 'existing') return;
     setEntryTarget(nextTarget);
     setStatusMessage(null);
     setErrorMessage(null);
     if (nextTarget === 'new') {
-      setDraft(createBlankStudentDraft(school, subjects, defaultKelas));
+      const blank = createBlankStudentDraft(school, subjects, defaultKelas);
+      setDraft(
+        lockIdentityFields && lockedDefaultName
+          ? { ...blank, name: lockedDefaultName.trim().toUpperCase() }
+          : blank
+      );
     }
   }
 
@@ -840,11 +876,20 @@ export function FinalReportInputView({
     const totalAbs =
       draft.attendance.sakit + draft.attendance.izin + draft.attendance.tanpaKeterangan;
 
+    const lockedOriginal =
+      lockIdentityFields && entryTarget === 'existing'
+        ? students.find((s) => s.id === selectedExistingId) ?? students[0]
+        : undefined;
+
     return {
       ...draft,
-      name: draft.name.trim().toUpperCase(),
-      nis: draft.nis.trim() || '-',
-      nisn: draft.nisn.trim(),
+      name: lockedOriginal
+        ? lockedOriginal.name
+        : lockIdentityFields && lockedDefaultName
+          ? lockedDefaultName.trim().toUpperCase()
+          : draft.name.trim().toUpperCase(),
+      nis: lockedOriginal ? lockedOriginal.nis : draft.nis.trim() || '-',
+      nisn: lockedOriginal ? (lockedOriginal.nisn ?? '') : draft.nisn.trim(),
       kelas: draft.kelas.trim() || defaultKelas,
       competencyNotes: nextNotes,
       catatan:
@@ -878,8 +923,14 @@ export function FinalReportInputView({
           onPrintFinalReport(created.id);
           return;
         }
-        // Switch to blank form ready for the next student, or keep created student accessible
-        setDraft(createBlankStudentDraft(school, subjects, prepared.kelas));
+        // Keep created student visible when identity is locked; otherwise reset blank form
+        if (lockIdentityFields) {
+          setEntryTarget('existing');
+          setSelectedExistingId(created.id);
+          setDraft(created);
+        } else {
+          setDraft(createBlankStudentDraft(school, subjects, prepared.kelas));
+        }
       } else {
         await onSaveExistingStudent(prepared);
         setDraft(prepared);
@@ -1219,32 +1270,38 @@ export function FinalReportInputView({
   return (
     <div className="space-y-6 print:space-y-0">
       {/* Top Mode Bar */}
-      <div className="no-print bg-white border border-slate-200 rounded-lg p-4 space-y-4">
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-          <div className="inline-flex items-center p-1 bg-slate-100 rounded-md self-start">
-            <button
-              type="button"
-              onClick={() => setInputMode('single')}
-              className={`px-3.5 py-2 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
-                inputMode === 'single'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Input per Siswa (Format 3 Halaman)
-            </button>
-            <button
-              type="button"
-              onClick={() => setInputMode('batch')}
-              className={`px-3.5 py-2 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
-                inputMode === 'batch'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Impor Massal Excel / Tempel Data Jadi
-            </button>
-          </div>
+      {(!lockIdentityFields || errorMessage || statusMessage || ((onUpdateSubjects || onSaveSubjectsNow) && !hasWajibPilihanStructure)) && (
+        <div className="no-print bg-white border border-slate-200 rounded-lg p-4 space-y-4">
+          {(!lockIdentityFields || ((onUpdateSubjects || onSaveSubjectsNow) && !hasWajibPilihanStructure)) && (
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+              {!lockIdentityFields ? (
+                <div className="inline-flex items-center p-1 bg-slate-100 rounded-md self-start">
+                  <button
+                    type="button"
+                    onClick={() => setInputMode('single')}
+                    className={`px-3.5 py-2 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+                      inputMode === 'single'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Input per Siswa (Format 3 Halaman)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInputMode('batch')}
+                    className={`px-3.5 py-2 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+                      inputMode === 'batch'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Impor Massal Excel / Tempel Data Jadi
+                  </button>
+                </div>
+              ) : (
+                <div />
+              )}
 
           {(onUpdateSubjects || onSaveSubjectsNow) && !hasWajibPilihanStructure && (
             <div className="flex flex-wrap items-center gap-2">
@@ -1259,79 +1316,92 @@ export function FinalReportInputView({
               </button>
             </div>
           )}
-        </div>
+            </div>
+          )}
 
-        {errorMessage && (
-          <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-md">
-            {errorMessage}
-          </div>
-        )}
-        {statusMessage && (
-          <div className="flex items-center gap-2 p-3 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{statusMessage}</span>
-          </div>
-        )}
-      </div>
+          {errorMessage && (
+            <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-md">
+              {errorMessage}
+            </div>
+          )}
+          {statusMessage && (
+            <div className="flex items-center gap-2 p-3 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{statusMessage}</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {inputMode === 'single' ? (
         <>
           {/* Target Selector & Action Strip */}
           <div className="no-print bg-white border border-slate-200 rounded-lg p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-3">
-              <div className="inline-flex flex-wrap items-center p-1 bg-slate-100 rounded-md gap-0.5">
-                <button
-                  type="button"
-                  onClick={() => handleSwitchTarget('new')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                    entryTarget === 'new'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  Siswa &amp; Rapor Baru
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSwitchTarget('existing')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                    entryTarget === 'existing'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Perbarui Siswa Ada
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSwitchTarget('kelas_x')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                    entryTarget === 'kelas_x'
-                      ? 'bg-white text-blue-900 shadow-xs font-semibold'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  Format Kelas X (2 Hal)
-                </button>
-              </div>
-
-              {entryTarget === 'existing' && (
-                <>
-                  <select
-                    value={selectedClass}
-                    onChange={(e) => onSelectClass(e.target.value)}
-                    aria-label="Filter Kelas"
-                    className="px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+              {!forceExistingMode && !lockIdentityFields ? (
+                <div className="inline-flex flex-wrap items-center p-1 bg-slate-100 rounded-md gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchTarget('new')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                      entryTarget === 'new'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
                   >
-                    <option value="ALL">Semua Kelas ({students.length})</option>
-                    {availableClasses.map((cls) => (
-                      <option key={cls} value={cls}>
-                        Kelas {cls}
-                      </option>
-                    ))}
-                  </select>
+                    <UserPlus className="w-3.5 h-3.5" />
+                    Siswa &amp; Rapor Baru
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchTarget('existing')}
+                    className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                      entryTarget === 'existing'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Perbarui Siswa Ada
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchTarget('kelas_x')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                      entryTarget === 'kelas_x'
+                        ? 'bg-white text-blue-900 shadow-xs font-semibold'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Format Kelas X (2 Hal)
+                  </button>
+                </div>
+              ) : (
+                <div className="inline-flex items-center gap-2 px-3 py-1.5 bg-slate-100 border border-slate-200 rounded-md text-xs font-semibold text-slate-800">
+                  <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <span className="truncate">
+                    {draft.name || lockedDefaultName || 'Data Akun Personal'}
+                  </span>
+                </div>
+              )}
+
+              {entryTarget === 'existing' && (!lockIdentityFields || students.length > 1) && (
+                <>
+                  {!lockIdentityFields && (
+                    <select
+                      value={selectedClass}
+                      onChange={(e) => onSelectClass(e.target.value)}
+                      aria-label="Filter Kelas"
+                      className="px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+                    >
+                      <option value="ALL">Semua Kelas ({students.length})</option>
+                      {availableClasses.map((cls) => (
+                        <option key={cls} value={cls}>
+                          Kelas {cls}
+                        </option>
+                      ))}
+                    </select>
+                  )}
 
                   <select
                     value={selectedExistingId}
@@ -1468,43 +1538,79 @@ export function FinalReportInputView({
             <div className="p-5 border-b border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="space-y-3">
                 <div className="grid grid-cols-[120px_1fr] items-center gap-2">
-                  <label className="text-xs font-medium text-slate-600">Nama Murid *</label>
+                  <label className="text-xs font-medium text-slate-600 inline-flex items-center gap-1">
+                    Nama Murid *
+                    {lockIdentityFields && (
+                      <Lock className="w-3 h-3 text-slate-400 shrink-0" aria-label="Dikunci" />
+                    )}
+                  </label>
                   <input
                     type="text"
                     maxLength={120}
                     value={draft.name}
+                    readOnly={lockIdentityFields}
+                    disabled={lockIdentityFields}
                     placeholder="Contoh: FLOREAN FEBIOLA ARISANDI"
-                    onChange={(e) =>
-                      setDraft((prev) => ({ ...prev, name: e.target.value.toUpperCase() }))
-                    }
-                    className="px-3 py-1.5 text-sm font-medium uppercase border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+                    onChange={(e) => {
+                      if (lockIdentityFields) return;
+                      setDraft((prev) => ({ ...prev, name: e.target.value.toUpperCase() }));
+                    }}
+                    className={`px-3 py-1.5 text-sm font-medium uppercase border rounded-md ${
+                      lockIdentityFields
+                        ? 'bg-slate-100 border-slate-200 text-slate-700 cursor-not-allowed'
+                        : 'border-slate-200 focus:outline-none focus:border-blue-700'
+                    }`}
                   />
                 </div>
                 <div className="grid grid-cols-[120px_1fr] items-center gap-2">
-                  <label className="text-xs font-medium text-slate-600">NIS / NISN</label>
+                  <label className="text-xs font-medium text-slate-600 inline-flex items-center gap-1">
+                    NIS / NISN
+                    {lockIdentityFields && (
+                      <Lock className="w-3 h-3 text-slate-400 shrink-0" aria-label="Dikunci" />
+                    )}
+                  </label>
                   <div className="grid grid-cols-2 gap-2">
                     <input
                       type="text"
                       maxLength={30}
                       value={draft.nis}
+                      readOnly={lockIdentityFields}
+                      disabled={lockIdentityFields}
                       placeholder="NIS (mis. 13154)"
-                      onChange={(e) =>
-                        setDraft((prev) => ({ ...prev, nis: e.target.value }))
-                      }
-                      className="px-3 py-1.5 text-sm font-mono-num border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+                      onChange={(e) => {
+                        if (lockIdentityFields) return;
+                        setDraft((prev) => ({ ...prev, nis: e.target.value }));
+                      }}
+                      className={`px-3 py-1.5 text-sm font-mono-num border rounded-md ${
+                        lockIdentityFields
+                          ? 'bg-slate-100 border-slate-200 text-slate-700 cursor-not-allowed'
+                          : 'border-slate-200 focus:outline-none focus:border-blue-700'
+                      }`}
                     />
                     <input
                       type="text"
                       maxLength={30}
                       value={draft.nisn}
+                      readOnly={lockIdentityFields}
+                      disabled={lockIdentityFields}
                       placeholder="NISN (mis. 0097890979)"
-                      onChange={(e) =>
-                        setDraft((prev) => ({ ...prev, nisn: e.target.value }))
-                      }
-                      className="px-3 py-1.5 text-sm font-mono-num border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+                      onChange={(e) => {
+                        if (lockIdentityFields) return;
+                        setDraft((prev) => ({ ...prev, nisn: e.target.value }));
+                      }}
+                      className={`px-3 py-1.5 text-sm font-mono-num border rounded-md ${
+                        lockIdentityFields
+                          ? 'bg-slate-100 border-slate-200 text-slate-700 cursor-not-allowed'
+                          : 'border-slate-200 focus:outline-none focus:border-blue-700'
+                      }`}
                     />
                   </div>
                 </div>
+                {lockIdentityFields && (
+                  <p className="text-[11px] text-slate-500 pl-[128px]">
+                    Nama, NIS, dan NISN dikunci otomatis sesuai data akun.
+                  </p>
+                )}
                 <div className="grid grid-cols-[120px_1fr] items-center gap-2">
                   <label className="text-xs font-medium text-slate-600">Sekolah</label>
                   <input

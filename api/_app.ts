@@ -2542,11 +2542,15 @@ export function createApiApp(): Express {
           : existing.tanggapanOrangTua;
       const operatorMeta = resolveOperatorAccountMeta(store, authUser);
 
+      const lockIdentity = authUser.role === 'input_rapor';
+
       const updatedStudent: StudentRecord = {
         ...existing,
-        name: sanitizeStr(body.name, 120, existing.name).toUpperCase(),
-        nis: sanitizeStr(body.nis, 30, existing.nis),
-        nisn: sanitizeStr(body.nisn, 30, ''),
+        name: lockIdentity
+          ? existing.name
+          : sanitizeStr(body.name, 120, existing.name).toUpperCase(),
+        nis: lockIdentity ? existing.nis : sanitizeStr(body.nis, 30, existing.nis),
+        nisn: lockIdentity ? (existing.nisn ?? '') : sanitizeStr(body.nisn, 30, ''),
         kelas: nextKelas,
         ...(nextSchoolName ? { namaSekolah: nextSchoolName.toUpperCase() } : {}),
         ...(nextAddress ? { alamatSekolah: nextAddress.toUpperCase() } : {}),

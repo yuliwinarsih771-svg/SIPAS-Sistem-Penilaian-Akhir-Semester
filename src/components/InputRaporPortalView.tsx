@@ -5,20 +5,17 @@ import {
   ChevronRight,
   Copy,
   Download,
-  ExternalLink,
   Eye,
   FilePlus2,
   FileText,
   GraduationCap,
   Home,
   LayoutGrid,
-  Loader2,
   LogOut,
   Menu,
   Minus,
   Pencil,
   Plus,
-  Printer,
   RefreshCw,
   Send,
   Shield,
@@ -47,7 +44,6 @@ import {
 import { AppBrandLogo } from './AppBrandLogo';
 import { FinalReportInputView } from './FinalReportInputView';
 import { PrintableFinalReportSheet } from './PrintableFinalReportSheet';
-import { printReportDirectly } from '../utils/directPrint';
 import {
   buildPersonalSyncPacket,
   encodePersonalSyncCode,
@@ -93,6 +89,29 @@ function getInitials(raw: string): string {
   return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
 }
 
+function normalizeAlphaKey(raw: string): string {
+  return raw.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function splitBrandDisplay(appName: string): { shortTitle: string; subtitle: string } {
+  const trimmed = appName.trim();
+  const match = trimmed.match(/^([^-–:]+)\s*[-–:]\s*(.+)$/);
+  if (match && match[1].trim() && match[2].trim()) {
+    return { shortTitle: match[1].trim(), subtitle: match[2].trim() };
+  }
+  return { shortTitle: trimmed || 'RaporSAS', subtitle: 'Sistem Penilaian Akhir Semester' };
+}
+
+function getGreetingName(primaryName: string, fallback: string): string {
+  const cleaned = primaryName.trim();
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return fallback.toUpperCase();
+  if (parts[0].replace(/\./g, '').length <= 2 && parts[1]) {
+    return `${parts[0]} ${parts[1]}`.toUpperCase();
+  }
+  return parts[0].toUpperCase();
+}
+
 function countFilledSubjects(student: Student): number {
   const finalScores = student.finalScores ?? {};
   let count = 0;
@@ -134,16 +153,14 @@ export function InputRaporPortalView({
   const [selectedStudentId, setSelectedStudentId] = useState<string>(() => students[0]?.id ?? '');
   const [printScope, setPrintScope] = useState<'single' | 'all'>('single');
   const [startPageNo, setStartPageNo] = useState<number>(1);
-  const [exportingPdf, setExportingPdf] = useState(false);
   const [syncingData, setSyncingData] = useState(false);
   const [copiedSyncCode, setCopiedSyncCode] = useState(false);
   const [syncPacketTick, setSyncPacketTick] = useState(0);
+  const [sessionTouchedStudentIds, setSessionTouchedStudentIds] = useState<string[]>([]);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [printBlockedHint, setPrintBlockedHint] = useState(false);
   const hasCustomizedOptionsRef = useRef(false);
   const menuScrollRef = useRef<HTMLDivElement>(null);
-  const printContainerRef = useRef<HTMLDivElement>(null);
   const [localPrintOptions, setLocalPrintOptions] = useState<PrintOptions>(() => ({
     ...printOptions,
     reportFormat: 'rapor_akhir',
@@ -187,52 +204,6 @@ export function InputRaporPortalView({
     [students, subjects, effectiveSubjects]
   );
 
-  const availableClasses = useMemo(() => {
-    const byLower = new Map<string, string>();
-    const add = (raw?: string) => {
-      const cleaned = (raw ?? '').trim();
-      if (!cleaned) return;
-      const key = cleaned.toLowerCase();
-      if (!byLower.has(key)) byLower.set(key, cleaned);
-    };
-    add(school.kelas);
-    for (const c of school.classes ?? []) add(c);
-    for (const cls of classes) add(cls.name);
-    for (const st of effectiveStudents) add(st.kelas);
-    for (const w of waliKelasAccounts) add(w.className);
-    for (const e of inputRaporEntries) add(e.kelas);
-    return Array.from(byLower.values()).sort((a, b) => a.localeCompare(b));
-  }, [
-    school.kelas,
-    school.classes,
-    classes,
-    effectiveStudents,
-    waliKelasAccounts,
-    inputRaporEntries,
-  ]);
-
-  const classOptionsList = useMemo(() => ['ALL', ...availableClasses], [availableClasses]);
-
-  const classStudents = useMemo(() => {
-    if (selectedClass === 'ALL') return effectiveStudents;
-    const targetCls = selectedClass.trim().toLowerCase();
-    return effectiveStudents.filter(
-      (s) => (s.kelas || school.kelas || '').trim().toLowerCase() === targetCls
-    );
-  }, [effectiveStudents, selectedClass, school.kelas]);
-
-  useEffect(() => {
-    if (classStudents.length === 0) return;
-    if (!selectedStudentId || !classStudents.some((s) => s.id === selectedStudentId)) {
-      setSelectedStudentId(classStudents[0].id);
-    }
-  }, [classStudents, selectedStudentId]);
-
-  const selectedStudent =
-    classStudents.find((s) => s.id === selectedStudentId) ?? classStudents[0] ?? effectiveStudents[0];
-  const sheetsToRender =
-    printScope === 'all' ? classStudents : selectedStudent ? [selectedStudent] : [];
-
   const myAccountEntries = useMemo(() => {
     const targetUser = username.trim().toLowerCase();
     return inputRaporEntries.filter((entry) => {
@@ -243,7 +214,7 @@ export function InputRaporPortalView({
 
   const currentFontSize = normalizeReportFontSize(localPrintOptions.fontSize);
   const appName = getAppName(school.appName);
-  const firstName = displayName.trim().split(/\s+/)[0] || displayName || username;
+  const { shortTitle: appShortTitle, subtitle: appSubtitle } = splitBrandDisplay(appName);
 
   const syncPacket = useMemo(
     () =>
@@ -257,6 +228,188 @@ export function InputRaporPortalView({
       }),
     [accountId, username, displayName, students, effectiveSubjects, inputRaporEntries, syncPacketTick]
   );
+
+  // Match this personal account strictly to its own student record(s)
+  const myOwnStudents = useMemo(() => {
+    const displayKey = normalizeAlphaKey(displayName);
+    const userKey = normalizeAlphaKey(username);
+
+    // 1. Exact alphanumeric match on account full name (e.g. "AJIANSYAH AKBAR" -> "AJIANSYAH AKBAR")
+    if (displayKey.length >= 2) {
+      const exactDisplay = effectiveStudents.filter(
+        (s) => normalizeAlphaKey(s.name) === displayKey
+      );
+      if (exactDisplay.length > 0) return exactDisplay;
+    }
+
+    // 2. Exact alphanumeric match on username (e.g. "ahmadwildan" -> "AHMAD WILDAN")
+    if (userKey.length >= 3) {
+      const exactUser = effectiveStudents.filter(
+        (s) => normalizeAlphaKey(s.name) === userKey
+      );
+      if (exactUser.length > 0) return exactUser;
+    }
+
+    // 3. Unambiguous prefix / contains match preferring displayName over username
+    const findFuzzy = (key: string): Student[] => {
+      if (key.length < 3) return [];
+      const prefixMatches = effectiveStudents.filter((s) => {
+        const sk = normalizeAlphaKey(s.name);
+        return sk.length >= 3 && (sk.startsWith(key) || (key.length >= 5 && key.startsWith(sk)));
+      });
+      if (key.length === 3) {
+        return prefixMatches.length === 1 ? prefixMatches : [];
+      }
+      if (prefixMatches.length > 0) return prefixMatches;
+      if (key.length >= 5) {
+        const containsMatches = effectiveStudents.filter((s) =>
+          normalizeAlphaKey(s.name).includes(key)
+        );
+        if (containsMatches.length > 0) return containsMatches;
+      }
+      return [];
+    };
+
+    const fuzzyDisplay = findFuzzy(displayKey);
+    if (fuzzyDisplay.length > 0) return fuzzyDisplay;
+
+    const fuzzyUser = findFuzzy(userKey);
+    if (fuzzyUser.length > 0) return fuzzyUser;
+
+    // 4. Fallback only when zero name matches exist in the roster
+    const targetUser = username.trim().toLowerCase();
+    const ownedIds = new Set<string>(sessionTouchedStudentIds);
+    for (const e of myAccountEntries) {
+      if (e.studentId) ownedIds.add(e.studentId);
+    }
+    for (const s of syncPacket.students) {
+      if (s.id) ownedIds.add(s.id);
+    }
+    const byId = new Map<string, Student>();
+    for (const s of effectiveStudents) {
+      const isOwnedByMeta =
+        (Boolean(accountId) && s.lastInputByAccountId === accountId) ||
+        (Boolean(targetUser) && (s.lastInputByUsername || '').trim().toLowerCase() === targetUser);
+      if (ownedIds.has(s.id) || isOwnedByMeta) {
+        byId.set(s.id, s);
+      }
+    }
+    for (const s of syncPacket.students) {
+      if (!byId.has(s.id)) {
+        byId.set(s.id, normalizeStudentEnrollmentForRapor(s, subjects, effectiveSubjects));
+      }
+    }
+    return Array.from(byId.values());
+  }, [
+    effectiveStudents,
+    displayName,
+    username,
+    accountId,
+    subjects,
+    effectiveSubjects,
+    myAccountEntries,
+    syncPacket.students,
+    sessionTouchedStudentIds,
+  ]);
+
+  const hasOwnStudentRecord = myOwnStudents.length > 0;
+
+  const availableClasses = useMemo(() => {
+    const byLower = new Map<string, string>();
+    const add = (raw?: string) => {
+      const cleaned = (raw ?? '').trim();
+      if (!cleaned) return;
+      const key = cleaned.toLowerCase();
+      if (!byLower.has(key)) byLower.set(key, cleaned);
+    };
+    if (hasOwnStudentRecord) {
+      for (const st of myOwnStudents) add(st.kelas || school.kelas);
+      return Array.from(byLower.values()).sort((a, b) => a.localeCompare(b));
+    }
+    add(school.kelas);
+    for (const c of school.classes ?? []) add(c);
+    for (const cls of classes) add(cls.name);
+    for (const w of waliKelasAccounts) add(w.className);
+    return Array.from(byLower.values()).sort((a, b) => a.localeCompare(b));
+  }, [hasOwnStudentRecord, myOwnStudents, school.kelas, school.classes, classes, waliKelasAccounts]);
+
+  const classOptionsList = useMemo(
+    () => (availableClasses.length <= 1 ? availableClasses : ['ALL', ...availableClasses]),
+    [availableClasses]
+  );
+
+  useEffect(() => {
+    if (availableClasses.length === 1 && selectedClass !== availableClasses[0]) {
+      setSelectedClass(availableClasses[0]);
+    } else if (availableClasses.length > 1 && selectedClass !== 'ALL' && !availableClasses.includes(selectedClass)) {
+      setSelectedClass('ALL');
+    }
+  }, [availableClasses, selectedClass]);
+
+  const classStudents = useMemo(() => {
+    if (selectedClass === 'ALL' || availableClasses.length <= 1) return myOwnStudents;
+    const targetCls = selectedClass.trim().toLowerCase();
+    return myOwnStudents.filter(
+      (s) => (s.kelas || school.kelas || '').trim().toLowerCase() === targetCls
+    );
+  }, [myOwnStudents, selectedClass, availableClasses.length, school.kelas]);
+
+  useEffect(() => {
+    if (classStudents.length === 0) return;
+    if (!selectedStudentId || !classStudents.some((s) => s.id === selectedStudentId)) {
+      setSelectedStudentId(classStudents[0].id);
+    }
+  }, [classStudents, selectedStudentId]);
+
+  const myFilledStudents = useMemo(() => {
+    const targetUser = username.trim().toLowerCase();
+    const ownedIds = new Set<string>(sessionTouchedStudentIds);
+    for (const e of myAccountEntries) {
+      if (e.studentId) ownedIds.add(e.studentId);
+    }
+    for (const s of syncPacket.students) {
+      if (s.id) ownedIds.add(s.id);
+    }
+    return myOwnStudents.filter((s) => {
+      const isOwnedByMeta =
+        (Boolean(accountId) && s.lastInputByAccountId === accountId) ||
+        (Boolean(targetUser) && (s.lastInputByUsername || '').trim().toLowerCase() === targetUser);
+      return ownedIds.has(s.id) || isOwnedByMeta || countFilledSubjects(s) > 0;
+    });
+  }, [
+    myOwnStudents,
+    myAccountEntries,
+    syncPacket.students,
+    accountId,
+    username,
+    sessionTouchedStudentIds,
+  ]);
+
+  const myFilledIds = useMemo(
+    () => new Set(myFilledStudents.map((s) => s.id)),
+    [myFilledStudents]
+  );
+
+  const myClassFilledStudents = useMemo(() => {
+    if (selectedClass === 'ALL' || availableClasses.length <= 1) return myFilledStudents;
+    const targetCls = selectedClass.trim().toLowerCase();
+    return myFilledStudents.filter(
+      (s) => (s.kelas || school.kelas || '').trim().toLowerCase() === targetCls
+    );
+  }, [myFilledStudents, selectedClass, availableClasses.length, school.kelas]);
+
+  const previewTargetStudents =
+    myClassFilledStudents.length > 0 ? myClassFilledStudents : myFilledStudents;
+
+  const selectedPreviewStudent =
+    previewTargetStudents.find((s) => s.id === selectedStudentId) ?? previewTargetStudents[0];
+
+  const sheetsToRender =
+    printScope === 'all'
+      ? previewTargetStudents
+      : selectedPreviewStudent
+        ? [selectedPreviewStudent]
+        : [];
 
   function cycleClass(step: -1 | 1) {
     if (classOptionsList.length <= 1) return;
@@ -287,70 +440,8 @@ export function InputRaporPortalView({
     }));
   }
 
-  function buildExportFilename(): string {
-    if (printScope === 'single' && selectedStudent) {
-      return `Rapor_${sanitizeFileSegment(selectedStudent.name, 'Siswa')}_${sanitizeFileSegment(
-        selectedStudent.kelas || school.kelas,
-        'Kelas'
-      )}.pdf`;
-    }
-    const scopeLabel =
-      selectedClass === 'ALL'
-        ? 'Semua_Kelas'
-        : `Kelas_${sanitizeFileSegment(selectedClass, 'Semua')}`;
-    return `Rapor_${scopeLabel}.pdf`;
-  }
-
-  function handlePrint() {
-    setActionError(null);
-    setActionNotice(null);
-    setPrintBlockedHint(false);
-
-    printReportDirectly({
-      title: buildExportFilename().replace(/\.pdf$/i, ''),
-      container: printContainerRef.current,
-      paperSize: localPrintOptions.paperSize,
-      onStarted: () => setPrintBlockedHint(false),
-      onBlocked: () => setPrintBlockedHint(true),
-    });
-  }
-
-  async function handleSavePdf() {
-    if (sheetsToRender.length === 0 || exportingPdf) {
-      if (sheetsToRender.length === 0) {
-        setActionError('Tidak ada data siswa yang siap diunduh sebagai PDF.');
-      }
-      return;
-    }
-
-    setExportingPdf(true);
-    setActionError(null);
-    setActionNotice(null);
-    setPrintBlockedHint(false);
-
-    try {
-      const { exportVectorReportPdf } = await import('../utils/vectorPdfExport');
-      const fileName = buildExportFilename();
-      const totalPages = exportVectorReportPdf({
-        students: sheetsToRender,
-        school,
-        subjects: effectiveSubjects,
-        printOptions: { ...localPrintOptions, reportFormat: 'rapor_akhir' },
-        waliKelasAccounts,
-        startPageNumber: startPageNo,
-        fileName,
-      });
-      setActionNotice(
-        `File PDF vektor "${fileName}" (${totalPages} halaman ${localPrintOptions.paperSize}) berhasil diunduh.`
-      );
-    } catch (err) {
-      setActionError(
-        err instanceof Error ? `Gagal membuat file PDF: ${err.message}` : 'Gagal membuat file PDF.'
-      );
-    } finally {
-      setExportingPdf(false);
-    }
-  }
+  const selectedStudent =
+    classStudents.find((s) => s.id === selectedStudentId) ?? classStudents[0] ?? myOwnStudents[0];
 
   function handleEditStudent(studentId?: string) {
     setInputExternalTarget({
@@ -363,6 +454,10 @@ export function InputRaporPortalView({
   }
 
   function handleCreateNewStudent() {
+    if (hasOwnStudentRecord) {
+      handleEditStudent(myOwnStudents[0]?.id);
+      return;
+    }
     setInputExternalTarget({
       mode: 'new',
       nonce: Date.now(),
@@ -449,20 +544,45 @@ export function InputRaporPortalView({
     }
   }
 
-  const cardDisplayName = selectedStudent?.name || displayName;
-  const cardSubLabel = selectedStudent
-    ? school.namaSekolah
-    : email || `Akun @${username}`;
-  const cardCodeLabel = selectedStudent ? 'NISN / NIS' : 'USERNAME';
+  const greetingName = getGreetingName(selectedStudent?.name || displayName, username);
+  const cardDisplayName = selectedStudent?.name || displayName || username.toUpperCase();
+  const cardSchoolName = selectedStudent?.namaSekolah || school.namaSekolah;
+  const cardSchoolAddress =
+    selectedStudent?.alamatSekolah ||
+    school.alamatSekolah ||
+    `Tahun Pelajaran ${selectedStudent?.tahunPelajaran || school.tahunPelajaran}`;
+  const cardSemesterValue = `${selectedStudent?.semester || school.semester} · ${
+    selectedStudent?.tahunPelajaran || school.tahunPelajaran
+  }`;
+  const cardSubLabel = selectedStudent ? cardSchoolName : email || `Akun @${username}`;
+  const hasNisn = Boolean(selectedStudent?.nisn && selectedStudent.nisn.trim() && selectedStudent.nisn.trim() !== '-');
+  const hasNis = Boolean(selectedStudent?.nis && selectedStudent.nis.trim() && selectedStudent.nis.trim() !== '-');
+  const cardCodeLabel = selectedStudent
+    ? hasNisn && hasNis
+      ? 'NISN / NIS'
+      : hasNisn
+        ? 'NISN'
+        : 'NIS'
+    : 'USERNAME';
   const cardCodeValue = selectedStudent
-    ? selectedStudent.nisn || selectedStudent.nis || '-'
+    ? hasNisn && hasNis
+      ? `${selectedStudent.nisn!.trim()} / ${selectedStudent.nis.trim()}`
+      : hasNisn
+        ? selectedStudent.nisn!.trim()
+        : hasNis
+          ? selectedStudent.nis.trim()
+          : '-'
     : `@${username}`;
   const cardClassValue = selectedStudent
     ? selectedStudent.kelas || school.kelas || '-'
-    : selectedClass === 'ALL'
-      ? 'Semua'
-      : selectedClass;
-  const classLabelShort = selectedClass === 'ALL' ? 'Semua' : selectedClass;
+    : availableClasses.length === 1
+      ? availableClasses[0]
+      : selectedClass === 'ALL'
+        ? 'Semua'
+        : selectedClass;
+  const classLabelShort =
+    selectedStudent?.kelas ||
+    (availableClasses.length === 1 ? availableClasses[0] : selectedClass === 'ALL' ? 'Semua' : selectedClass);
 
   const quickMenuItems = [
     {
@@ -479,13 +599,17 @@ export function InputRaporPortalView({
       onClick: () => setPortalTab('input'),
       active: portalTab === 'input',
     },
-    {
-      id: 'baru',
-      label: 'Siswa Baru',
-      icon: UserPlus,
-      onClick: handleCreateNewStudent,
-      active: false,
-    },
+    ...(!hasOwnStudentRecord
+      ? [
+          {
+            id: 'baru',
+            label: 'Siswa Baru',
+            icon: UserPlus,
+            onClick: handleCreateNewStudent,
+            active: false,
+          },
+        ]
+      : []),
     {
       id: 'sinkron',
       label: syncingData ? 'Proses...' : 'Sinkron',
@@ -506,18 +630,6 @@ export function InputRaporPortalView({
       label: 'Unduh JSON',
       icon: Download,
       onClick: handleDownloadSyncPacket,
-      active: false,
-    },
-    {
-      id: 'cetak',
-      label: 'Cetak',
-      icon: Printer,
-      onClick: () => {
-        setPortalTab('rapor');
-        if (sheetsToRender.length > 0) {
-          window.setTimeout(() => handlePrint(), 120);
-        }
-      },
       active: false,
     },
     {
@@ -628,14 +740,16 @@ export function InputRaporPortalView({
 
               <div className="pt-3 border-t border-white/10 space-y-1">
                 <p className="px-3 text-[11px] font-semibold text-slate-400">Aksi Cepat</p>
-                <button
-                  type="button"
-                  onClick={handleCreateNewStudent}
-                  className="w-full min-h-[44px] px-3 rounded-xl flex items-center gap-3 text-sm text-slate-200 hover:bg-white/10 transition-colors"
-                >
-                  <UserPlus className="w-4 h-4 shrink-0 text-blue-300" />
-                  <span>Input Siswa Baru</span>
-                </button>
+                {!hasOwnStudentRecord && (
+                  <button
+                    type="button"
+                    onClick={handleCreateNewStudent}
+                    className="w-full min-h-[44px] px-3 rounded-xl flex items-center gap-3 text-sm text-slate-200 hover:bg-white/10 transition-colors"
+                  >
+                    <UserPlus className="w-4 h-4 shrink-0 text-blue-300" />
+                    <span>Input Siswa Baru</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -693,13 +807,13 @@ export function InputRaporPortalView({
               >
                 <Menu className="w-6 h-6" />
               </button>
-              <div className="min-w-0">
+              <div className="min-w-0 leading-tight">
                 <p className="text-xs text-blue-100/95 truncate">
-                  Assalamualaikum, {firstName}
+                  Assalamualaikum, {greetingName}
                 </p>
                 <h1 className="font-display text-base sm:text-lg font-bold tracking-tight text-white truncate">
                   {portalTab === 'beranda'
-                    ? `Portal ${appName}`
+                    ? `Portal ${appShortTitle}`
                     : portalTab === 'rapor'
                       ? 'Tampilan Rapor Jadi'
                       : portalTab === 'input'
@@ -708,6 +822,9 @@ export function InputRaporPortalView({
                           ? 'Sinkron & Kirim Data'
                           : 'Akun Personal'}
                 </h1>
+                {portalTab === 'beranda' && (
+                  <p className="text-[11px] text-blue-100/85 truncate">{appSubtitle}</p>
+                )}
               </div>
             </div>
 
@@ -787,32 +904,39 @@ export function InputRaporPortalView({
               </button>
             </div>
 
-            <div className="inline-flex items-center bg-[#1E4FD6]/85 border border-white/20 rounded-full p-0.5 sm:p-1 shadow-inner min-w-0">
-              <button
-                type="button"
-                onClick={() => cycleClass(-1)}
-                disabled={classOptionsList.length <= 1}
-                aria-label="Kelas sebelumnya"
-                className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-white hover:bg-white/15 disabled:opacity-40 transition shrink-0"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <div className="px-2 sm:px-3 text-center leading-tight min-w-[72px] max-w-[130px]">
+            {classOptionsList.length > 1 ? (
+              <div className="inline-flex items-center bg-[#1E4FD6]/85 border border-white/20 rounded-full p-0.5 sm:p-1 shadow-inner min-w-0">
+                <button
+                  type="button"
+                  onClick={() => cycleClass(-1)}
+                  aria-label="Kelas sebelumnya"
+                  className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-white hover:bg-white/15 transition shrink-0"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <div className="px-2 sm:px-3 text-center leading-tight min-w-[72px] max-w-[130px]">
+                  <p className="text-xs font-bold text-white truncate tabular-nums">
+                    {classLabelShort}
+                  </p>
+                  <p className="text-[10px] text-blue-100/90 truncate">Kelas Aktif</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => cycleClass(1)}
+                  aria-label="Kelas berikutnya"
+                  className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-white hover:bg-white/15 transition shrink-0"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <div className="inline-flex flex-col items-center justify-center bg-[#1E4FD6]/85 border border-white/20 rounded-full px-4 py-1.5 shadow-inner leading-tight min-w-[84px]">
                 <p className="text-xs font-bold text-white truncate tabular-nums">
                   {classLabelShort}
                 </p>
                 <p className="text-[10px] text-blue-100/90 truncate">Kelas Aktif</p>
               </div>
-              <button
-                type="button"
-                onClick={() => cycleClass(1)}
-                disabled={classOptionsList.length <= 1}
-                aria-label="Kelas berikutnya"
-                className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-white hover:bg-white/15 disabled:opacity-40 transition shrink-0"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
+            )}
           </div>
         </div>
       </header>
@@ -867,11 +991,11 @@ export function InputRaporPortalView({
                     size="sm"
                   />
                   <span className="text-[11px] font-semibold text-blue-100 truncate">
-                    {school.namaSekolah}
+                    {cardSchoolName}
                   </span>
                 </div>
                 <span className="px-2 py-0.5 rounded bg-white/10 border border-white/15 text-[10px] font-bold tracking-wide text-amber-300 whitespace-nowrap shrink-0">
-                  {appName}
+                  {appShortTitle}
                 </span>
               </div>
 
@@ -921,7 +1045,7 @@ export function InputRaporPortalView({
                         SEMESTER
                       </p>
                       <p className="text-xs font-bold text-white tabular-nums truncate">
-                        {school.semester} · {school.tahunPelajaran}
+                        {cardSemesterValue}
                       </p>
                     </div>
                     <div className="min-w-0">
@@ -929,7 +1053,7 @@ export function InputRaporPortalView({
                         TERCATAT
                       </p>
                       <p className="text-xs font-bold text-amber-300 tabular-nums truncate">
-                        {effectiveStudents.length} Siswa
+                        {myOwnStudents.length} Siswa
                       </p>
                     </div>
                   </div>
@@ -940,10 +1064,10 @@ export function InputRaporPortalView({
               <div className="bg-white text-slate-900 px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-xs font-bold text-slate-900 truncate">
-                    {school.namaSekolah}
+                    {cardSchoolName}
                   </p>
                   <p className="text-[10px] text-slate-600 truncate">
-                    {school.alamatSekolah || `Tahun Pelajaran ${school.tahunPelajaran}`}
+                    {cardSchoolAddress}
                   </p>
                 </div>
                 <div className="w-8 h-8 rounded-full bg-blue-50 border border-blue-200 flex items-center justify-center text-[#0D4BE1] shrink-0">
@@ -965,14 +1089,14 @@ export function InputRaporPortalView({
                     </span>
                   </div>
                   <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#0B33A8] leading-tight">
-                    Siap Kelola &amp; Cetak Rapor
+                    Siap Kelola &amp; Pratinjau Rapor
                   </h2>
                   <p className="text-xs text-slate-700 leading-relaxed">
                     <span className="font-semibold tabular-nums">
-                      {syncPacket.students.length} siswa
+                      {myFilledStudents.length} siswa
                     </span>{' '}
-                    tercatat siap dicetak (Halaman 1–3). Klik <strong>Sinkron</strong> agar data
-                    akun personal ditarik &amp; disimpan permanen ke database.
+                    sudah Anda isi dan siap dipratinjau (Halaman 1–3). Klik <strong>Sinkron</strong>{' '}
+                    agar data akun personal tersimpan permanen ke database.
                   </p>
                 </div>
 
@@ -1128,14 +1252,16 @@ export function InputRaporPortalView({
                     {classStudents.length} siswa ditampilkan
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleCreateNewStudent}
-                  className="min-h-[40px] px-3 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
-                >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  Siswa Baru
-                </button>
+                {!hasOwnStudentRecord && (
+                  <button
+                    type="button"
+                    onClick={handleCreateNewStudent}
+                    className="min-h-[40px] px-3 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    Siswa Baru
+                  </button>
+                )}
               </div>
 
               {classStudents.length === 0 ? (
@@ -1199,18 +1325,31 @@ export function InputRaporPortalView({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleOpenStudentRapor(st.id)}
+                            onClick={() =>
+                              myFilledIds.has(st.id)
+                                ? handleOpenStudentRapor(st.id)
+                                : handleEditStudent(st.id)
+                            }
                             className="min-h-[40px] px-3 rounded-xl bg-white/15 hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1 transition whitespace-nowrap"
                           >
-                            <Eye className="w-3.5 h-3.5" />
-                            Rapor
+                            {myFilledIds.has(st.id) ? (
+                              <>
+                                <Eye className="w-3.5 h-3.5" />
+                                Pratinjau
+                              </>
+                            ) : (
+                              <>
+                                <Pencil className="w-3.5 h-3.5" />
+                                Isi Data
+                              </>
+                            )}
                           </button>
                         </div>
                       </div>
                     );
                   })}
 
-                  {classStudents.length > 8 && (
+                  {myFilledStudents.length > 0 && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1219,7 +1358,7 @@ export function InputRaporPortalView({
                       }}
                       className="w-full min-h-[46px] px-4 text-xs font-semibold text-blue-300 hover:bg-white/5 transition"
                     >
-                      Lihat semua {classStudents.length} siswa di Tampilan Rapor
+                      Lihat pratinjau {myFilledStudents.length} hasil isian rapor Anda
                     </button>
                   )}
                 </div>
@@ -1228,91 +1367,84 @@ export function InputRaporPortalView({
           </div>
         )}
 
-        {/* TAB 2: TAMPILAN RAPOR (Official White Paper Sheets) */}
+        {/* TAB 2: PRATINJAU HASIL ISIAN RAPOR (Hanya yang diisi oleh akun personal ini, tanpa tombol cetak) */}
         {portalTab === 'rapor' &&
-          (students.length === 0 ? (
+          (myFilledStudents.length === 0 ? (
             <div className="bg-white text-slate-900 border border-slate-200 rounded-2xl p-8 sm:p-10 text-center space-y-3 shadow-xl">
               <p className="text-sm font-semibold text-slate-800">
-                Belum ada data rapor siswa untuk ditampilkan.
+                Belum ada hasil isian rapor yang dapat dipratinjau.
               </p>
-              <p className="text-xs text-slate-600">
-                Silakan tambahkan data siswa melalui menu Input &amp; Edit Data Rapor terlebih
-                dahulu.
+              <p className="text-xs text-slate-600 max-w-md mx-auto">
+                Halaman ini hanya menampilkan pratinjau hasil rapor siswa yang sudah Anda isi melalui
+                akun ini. Silakan input nilai rapor terlebih dahulu.
               </p>
               <button
                 type="button"
-                onClick={handleCreateNewStudent}
+                onClick={hasOwnStudentRecord ? () => handleEditStudent(myOwnStudents[0]?.id) : handleCreateNewStudent}
                 className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0D4BE1] rounded-xl hover:bg-[#0B33A8]"
               >
-                <UserPlus className="w-4 h-4" />
-                Input Siswa Baru
+                {hasOwnStudentRecord ? (
+                  <>
+                    <Pencil className="w-4 h-4" />
+                    Isi / Edit Data Rapor
+                  </>
+                ) : (
+                  <>
+                    <UserPlus className="w-4 h-4" />
+                    Input Data Rapor
+                  </>
+                )}
               </button>
             </div>
           ) : (
-            <div className="space-y-5 print:space-y-0">
-              <style media="print">{`
-                @page {
-                  size: ${localPrintOptions.paperSize === 'F4' ? '215mm 330mm' : '210mm 297mm'};
-                  margin: 0;
-                }
-                .report-sheet {
-                  width: ${localPrintOptions.paperSize === 'F4' ? '215mm' : '210mm'} !important;
-                  min-height: ${localPrintOptions.paperSize === 'F4' ? '330mm' : '297mm'} !important;
-                }
-              `}</style>
-
+            <div className="space-y-5">
               <div className="no-print bg-white text-slate-900 border border-slate-200 rounded-2xl p-4 space-y-4 shadow-xl">
                 <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <select
-                      value={selectedClass}
-                      onChange={(e) => setSelectedClass(e.target.value)}
-                      aria-label="Filter Kelas Rapor"
-                      className="min-h-[42px] px-3 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-blue-700"
-                    >
-                      <option value="ALL">Semua Kelas ({students.length})</option>
-                      {availableClasses.map((cls) => (
-                        <option key={cls} value={cls}>
-                          Kelas {cls}
-                        </option>
-                      ))}
-                    </select>
-
-                    <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl">
-                      <button
-                        type="button"
-                        onClick={() => setPrintScope('single')}
-                        className={`min-h-[36px] px-3 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                          printScope === 'single'
-                            ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Siswa Terpilih
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPrintScope('all')}
-                        className={`min-h-[36px] px-3 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                          printScope === 'all'
-                            ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {selectedClass === 'ALL'
-                          ? `Semua Siswa (${classStudents.length})`
-                          : `Semua ${selectedClass} (${classStudents.length})`}
-                      </button>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900">
+                        Pratinjau Hasil Isian Rapor Anda
+                      </p>
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        {myFilledStudents.length} siswa tercatat dari akun @{username}
+                      </p>
                     </div>
 
-                    {printScope === 'single' && selectedStudent && (
+                    {previewTargetStudents.length > 1 && (
+                      <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl">
+                        <button
+                          type="button"
+                          onClick={() => setPrintScope('single')}
+                          className={`min-h-[36px] px-3 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                            printScope === 'single'
+                              ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Satu Siswa
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPrintScope('all')}
+                          className={`min-h-[36px] px-3 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                            printScope === 'all'
+                              ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Semua Isian ({previewTargetStudents.length})
+                        </button>
+                      </div>
+                    )}
+
+                    {printScope === 'single' && selectedPreviewStudent && (
                       <select
-                        value={selectedStudent.id}
+                        value={selectedPreviewStudent.id}
                         onChange={(e) => setSelectedStudentId(e.target.value)}
-                        aria-label="Pilih Siswa"
+                        aria-label="Pilih Siswa Hasil Isian"
                         className="min-h-[42px] px-3 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-blue-700 min-w-[200px] max-w-full"
                       >
-                        {classStudents.map((s) => (
+                        {previewTargetStudents.map((s) => (
                           <option key={s.id} value={s.id}>
                             {s.name} ({s.kelas} · {s.nis})
                           </option>
@@ -1322,49 +1454,27 @@ export function InputRaporPortalView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {selectedStudent && (
+                    {selectedPreviewStudent && (
                       <button
                         type="button"
-                        onClick={() => handleEditStudent(selectedStudent.id)}
-                        className="min-h-[42px] inline-flex items-center gap-1.5 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+                        onClick={() => handleEditStudent(selectedPreviewStudent.id)}
+                        className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
                       >
                         <Pencil className="w-3.5 h-3.5 text-blue-800" />
-                        Edit
+                        Edit Isian
                       </button>
                     )}
 
-                    <button
-                      type="button"
-                      onClick={handleCreateNewStudent}
-                      className="min-h-[42px] inline-flex items-center gap-1.5 px-3 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 rounded-xl hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0"
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      Siswa Baru
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handlePrint}
-                      disabled={exportingPdf || sheetsToRender.length === 0}
-                      className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-                    >
-                      <Printer className="w-4 h-4" />
-                      Cetak
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => void handleSavePdf()}
-                      disabled={exportingPdf || sheetsToRender.length === 0}
-                      className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 text-xs font-semibold text-white bg-[#0D4BE1] rounded-xl hover:bg-[#0B33A8] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-                    >
-                      {exportingPdf ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Download className="w-4 h-4" />
-                      )}
-                      {exportingPdf ? 'Menyiapkan PDF...' : 'Simpan PDF'}
-                    </button>
+                    {!hasOwnStudentRecord && (
+                      <button
+                        type="button"
+                        onClick={handleCreateNewStudent}
+                        className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold text-white bg-[#0D4BE1] rounded-xl hover:bg-[#0B33A8] transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        Siswa Baru
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1472,31 +1582,9 @@ export function InputRaporPortalView({
                     />
                   </div>
                 </div>
-
-                {printBlockedHint && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
-                    <span>
-                      Jendela pratinjau membatasi dialog cetak langsung. Klik{' '}
-                      <strong>Buka di Tab Baru</strong> untuk langsung mencetak tanpa menyimpan PDF,
-                      atau tekan <strong>Ctrl + P / Cmd + P</strong>.
-                    </span>
-                    <a
-                      href={typeof window !== 'undefined' ? window.location.href : '#'}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-white bg-[#0D4BE1] rounded-lg hover:bg-[#0B33A8] whitespace-nowrap shrink-0"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      Buka di Tab Baru
-                    </a>
-                  </div>
-                )}
               </div>
 
-              <div
-                ref={printContainerRef}
-                className="print-only-container bg-slate-200/85 p-3 sm:p-6 rounded-2xl overflow-x-auto print:overflow-visible space-y-6 sm:space-y-8 print:bg-transparent print:p-0 print:rounded-none print:space-y-0"
-              >
+              <div className="bg-slate-200/85 p-3 sm:p-6 rounded-2xl overflow-x-auto space-y-6 sm:space-y-8">
                 {sheetsToRender.map((student) => {
                   const stClass = (student.kelas || school.kelas || '').trim().toLowerCase();
                   const matchedWali = waliKelasAccounts.find(
@@ -1529,19 +1617,25 @@ export function InputRaporPortalView({
         {portalTab === 'input' && (
           <div className="bg-white text-slate-900 rounded-2xl p-2 sm:p-4 shadow-xl border border-slate-200 print:bg-white print:p-0 print:rounded-none print:border-0 print:shadow-none">
             <FinalReportInputView
-              students={effectiveStudents}
+              students={myOwnStudents}
               subjects={effectiveSubjects}
               school={school}
-              selectedClass={selectedClass}
+              selectedClass={myOwnStudents.length <= 1 ? 'ALL' : selectedClass}
               availableClasses={availableClasses}
               waliKelasAccounts={waliKelasAccounts}
               onSelectClass={setSelectedClass}
+              lockIdentityFields
+              lockNewStudentMode={hasOwnStudentRecord}
+              lockedDefaultName={displayName || username}
               onCreateStudentReport={async (studentData) => {
                 const created = await onCreateStudentReport(studentData);
                 savePersonalLocalBackup(
                   { id: accountId || `irap_${username}`, username, fullName: displayName },
                   created,
                   effectiveSubjects
+                );
+                setSessionTouchedStudentIds((prev) =>
+                  prev.includes(created.id) ? prev : [...prev, created.id]
                 );
                 setSyncPacketTick((t) => t + 1);
                 setSelectedStudentId(created.id);
@@ -1554,12 +1648,18 @@ export function InputRaporPortalView({
                   updated,
                   effectiveSubjects
                 );
+                setSessionTouchedStudentIds((prev) =>
+                  prev.includes(updated.id) ? prev : [...prev, updated.id]
+                );
                 setSyncPacketTick((t) => t + 1);
                 setSelectedStudentId(updated.id);
               }}
               externalTarget={inputExternalTarget}
-              printActionLabel="Simpan & Tampilkan Rapor (3 Halaman)"
+              printActionLabel="Simpan & Pratinjau Rapor"
               onPrintFinalReport={(savedStudentId) => {
+                setSessionTouchedStudentIds((prev) =>
+                  prev.includes(savedStudentId) ? prev : [...prev, savedStudentId]
+                );
                 setSelectedStudentId(savedStudentId);
                 setPrintScope('single');
                 setPortalTab('rapor');
@@ -1691,13 +1791,13 @@ export function InputRaporPortalView({
                 </div>
                 <div className="min-w-0">
                   <h2 className="font-display text-lg font-bold text-white truncate">
-                    {displayName}
+                    {cardDisplayName}
                   </h2>
                   <p className="text-xs text-blue-200 truncate">
                     {email || `@${username} · Username Login`}
                   </p>
                   <p className="text-[11px] text-amber-300 font-semibold mt-0.5 truncate">
-                    {school.namaSekolah}
+                    {cardSchoolName}
                   </p>
                 </div>
               </div>
@@ -1706,19 +1806,19 @@ export function InputRaporPortalView({
                 <div>
                   <p className="text-blue-200/80 text-[11px]">Siswa Tercatat</p>
                   <p className="text-base font-bold text-white tabular-nums">
-                    {effectiveStudents.length}
+                    {myOwnStudents.length}
                   </p>
                 </div>
                 <div>
-                  <p className="text-blue-200/80 text-[11px]">Kelas Tersedia</p>
+                  <p className="text-blue-200/80 text-[11px]">Kelas Aktif</p>
                   <p className="text-base font-bold text-white tabular-nums">
-                    {availableClasses.length}
+                    {cardClassValue}
                   </p>
                 </div>
                 <div>
                   <p className="text-blue-200/80 text-[11px]">Semester</p>
                   <p className="font-semibold text-white">
-                    {school.semester} · {school.tahunPelajaran}
+                    {cardSemesterValue}
                   </p>
                 </div>
                 <div>

@@ -11,6 +11,7 @@ import {
   Eye,
   FilePlus2,
   FileSpreadsheet,
+  FileText,
   FileUp,
   GraduationCap,
   Home,
@@ -24,6 +25,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Settings,
   ShieldCheck,
   UserCheck,
@@ -226,6 +228,7 @@ export default function App() {
   const [selectedClass, setSelectedClass] = useState<string>('ALL');
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [berandaSearchNonce, setBerandaSearchNonce] = useState(0);
   const [waliManagedClasses, setWaliManagedClasses] = useState<string[]>([]);
   const [waliProfiles, setWaliProfiles] = useState<WaliKelasAccount[]>([]);
   const [googleSheetConfig, setGoogleSheetConfig] = useState<GoogleSheetLinkConfig | null>(null);
@@ -3037,9 +3040,12 @@ export default function App() {
   ];
 
   const isBeranda = activeTab === 'beranda';
+  const brandMatch = appName.trim().match(/^([^-–:]+)\s*[-–:]\s*(.+)$/);
+  const headerShortTitle = brandMatch?.[1]?.trim() || appName;
+  const headerSubtitle = brandMatch?.[2]?.trim() || 'Sistem Penilaian Akhir Semester';
 
   return (
-    <div className="min-h-screen bg-[#070E1B] text-slate-100 flex flex-col print:block print:min-h-0 print:bg-white print:text-slate-900">
+    <div className="min-h-screen bg-[#F5F7FB] text-slate-900 flex flex-col print:block print:min-h-0 print:bg-white print:text-slate-900">
       {/* Slide-Over Navigation Drawer (All Admin Menus) */}
       {mobileMenuOpen && (
         <div
@@ -3049,22 +3055,22 @@ export default function App() {
           aria-label="Menu navigasi aplikasi"
         >
           <div
-            className="fixed inset-0 bg-black/60 backdrop-blur-xs"
+            className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs"
             onClick={() => setMobileMenuOpen(false)}
             aria-hidden="true"
           />
-          <aside className="relative z-10 w-[292px] max-w-[85vw] h-full bg-[#0F172A] border-r border-white/10 text-slate-100 flex flex-col shadow-2xl">
-            <div className="px-4 py-4 border-b border-white/10 flex items-center justify-between gap-2">
+          <aside className="relative z-10 w-[292px] max-w-[85vw] h-full bg-white border-r border-slate-200 text-slate-900 flex flex-col shadow-2xl">
+            <div className="px-4 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 <AppBrandLogo
-                  appName={appName}
+                  appName={headerShortTitle}
                   logoUrl={database.school.appLogoUrl}
                   logoPreset={database.school.appLogoPreset}
                   logoColor={database.school.appLogoColor}
                   size="sm"
                 />
-                <span className="font-display font-bold text-base tracking-tight text-white truncate">
-                  {appName}
+                <span className="font-display font-bold text-base tracking-tight text-slate-900 truncate">
+                  {headerShortTitle}
                 </span>
                 <button
                   type="button"
@@ -3074,7 +3080,7 @@ export default function App() {
                   }}
                   title="Ubah Nama & Logo Aplikasi"
                   aria-label="Ubah Nama & Logo Aplikasi"
-                  className="p-1.5 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg transition-colors shrink-0 cursor-pointer"
+                  className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors shrink-0 cursor-pointer"
                 >
                   <Pencil className="w-3.5 h-3.5" />
                 </button>
@@ -3083,18 +3089,18 @@ export default function App() {
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
                 aria-label="Tutup menu"
-                className="p-1.5 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg cursor-pointer"
+                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="px-4 py-3 border-b border-white/10 space-y-0.5 text-xs">
-              <p className="font-semibold text-white truncate">{authUser.displayName}</p>
-              <p className="text-[11px] font-mono-num text-blue-200/80 truncate">
+            <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/70 space-y-0.5 text-xs">
+              <p className="font-semibold text-slate-900 truncate">{authUser.displayName}</p>
+              <p className="text-[11px] font-mono-num text-blue-700 truncate">
                 {authUser.email ?? `@${authUser.username}`}
               </p>
-              <p className="text-[11px] text-slate-400 truncate pt-1">
+              <p className="text-[11px] text-slate-500 truncate pt-1">
                 {database.school.namaSekolah} · Sem {database.school.semester}
               </p>
             </div>
@@ -3110,12 +3116,12 @@ export default function App() {
                     onClick={() => navigateTab(item.id)}
                     className={`w-full min-h-[42px] flex items-center gap-3 px-3 rounded-xl text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
                       isActive
-                        ? 'bg-[#0D4BE1] text-white shadow-xs'
-                        : 'text-slate-200 hover:bg-white/10 hover:text-white'
+                        ? 'bg-[#2563EB] text-white shadow-sm'
+                        : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
                     }`}
                   >
                     <Icon
-                      className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-blue-300'}`}
+                      className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-blue-600'}`}
                     />
                     <span className="truncate">{item.label}</span>
                   </button>
@@ -3123,21 +3129,23 @@ export default function App() {
               })}
             </nav>
 
-            <div className="p-3 border-t border-white/10 space-y-2">
+            <div className="p-3 border-t border-slate-200 space-y-2">
               {activeTab !== 'pengaturan' && (
                 <button
                   type="button"
                   onClick={() => navigateTab('pengaturan')}
-                  className="w-full min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-blue-100 flex items-center justify-center gap-2 text-xs font-semibold transition-colors cursor-pointer"
+                  className="w-full min-h-[40px] px-3 rounded-xl bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-800 flex items-center justify-center gap-2 text-xs font-semibold transition-colors cursor-pointer"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
-                  {googleSheetConfig ? 'Google Sheets Terhubung' : 'Atur Database Sheets'}
+                  {appsScriptConfig?.webAppUrl || googleSheetConfig
+                    ? 'Google Sheets Terhubung'
+                    : 'Atur Database Sheets'}
                 </button>
               )}
               <button
                 type="button"
                 onClick={handleSignOut}
-                className="w-full min-h-[44px] px-3 rounded-xl bg-red-500/15 border border-red-400/30 text-red-200 hover:bg-red-500/25 flex items-center justify-center gap-2 text-sm font-semibold transition-colors cursor-pointer"
+                className="w-full min-h-[44px] px-3 rounded-xl bg-red-50 border border-red-200 text-red-700 hover:bg-red-100 flex items-center justify-center gap-2 text-sm font-semibold transition-colors cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
                 Keluar
@@ -3147,40 +3155,66 @@ export default function App() {
         </div>
       )}
 
-      {/* Top Royal-Blue Curved Hero Header */}
+      {/* Top Blue-Indigo-Teal Wave Hero Header */}
       <header
-        className={`no-print relative bg-gradient-to-b from-[#0D4BE1] via-[#1245CC] to-[#0B33A8] text-white ${
-          isBeranda ? 'pb-20 sm:pb-24' : 'pb-5'
-        } rounded-b-[28px] sm:rounded-b-[36px] shadow-xl`}
+        className={`no-print relative overflow-hidden text-white bg-[linear-gradient(125deg,#2D3BA8_0%,#245CC8_48%,#2292C6_82%,#2FC1C4_100%)] ${
+          isBeranda ? 'pb-24 sm:pb-28' : 'pb-5'
+        } shadow-md`}
       >
-        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 pt-3 sm:pt-4 space-y-4">
-          {/* Row 1: Hamburger + Greeting / Pill Nav / Sync & Keluar */}
+        {/* Subtle Flowing Silk Wave Overlay */}
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 1200 320"
+          preserveAspectRatio="none"
+          className="pointer-events-none absolute inset-0 w-full h-full opacity-35"
+        >
+          <path
+            d="M0,190 C220,120 420,250 700,150 C920,75 1060,120 1200,80 L1200,320 L0,320 Z"
+            fill="rgba(255,255,255,0.18)"
+          />
+          <path
+            d="M0,250 C260,170 500,290 790,170 C980,95 1100,165 1200,120 L1200,320 L0,320 Z"
+            fill="rgba(255,255,255,0.14)"
+          />
+          <path
+            d="M-60,90 C180,220 480,30 820,150 C1020,220 1120,160 1260,190"
+            fill="none"
+            stroke="rgba(255,255,255,0.28)"
+            strokeWidth="2.5"
+          />
+        </svg>
+
+        <div className="relative z-10 max-w-[1280px] mx-auto px-4 sm:px-6 pt-3.5 sm:pt-4 space-y-4">
+          {/* Row 1: Hamburger + Greeting / Desktop Nav / Sync & Keluar */}
           <div className="flex items-center justify-between gap-2 sm:gap-4">
-            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
                 aria-label="Buka semua menu"
-                className="min-w-[44px] min-h-[44px] -ml-1 rounded-xl flex items-center justify-center text-white hover:bg-white/15 active:scale-95 transition shrink-0 cursor-pointer"
+                className="min-w-[42px] min-h-[42px] -ml-1.5 rounded-xl flex items-center justify-center text-white hover:bg-white/15 active:scale-95 transition shrink-0 cursor-pointer"
               >
                 <Menu className="w-6 h-6" />
               </button>
-              <div className="min-w-0">
-                <p className="text-xs text-blue-100/95 truncate">
+              <div className="min-w-0 leading-tight">
+                <p className="text-[11px] sm:text-xs text-blue-50/95 truncate">
                   Assalamualaikum, {firstName}
                 </p>
-                <h1 className="font-display text-base sm:text-lg font-bold tracking-tight text-white truncate">
+                <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-white truncate">
                   {isBeranda
-                    ? `Portal ${appName}`
-                    : ADMIN_NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? appName}
+                    ? `Portal ${headerShortTitle}`
+                    : ADMIN_NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? headerShortTitle}
                 </h1>
+                {isBeranda && (
+                  <p className="text-[11px] text-blue-50/85 truncate">{headerSubtitle}</p>
+                )}
               </div>
             </div>
 
-            {/* Center Capsule Navigation */}
+            {/* Center Capsule Navigation (Desktop) */}
             <nav
               aria-label="Navigasi utama"
-              className="hidden lg:flex items-center gap-1 p-1 rounded-full bg-white/10 border border-white/15"
+              className="hidden lg:flex items-center gap-1 p-1 rounded-full bg-white/15 border border-white/25 backdrop-blur-md"
             >
               {desktopHeaderTabs.map((item) => {
                 const Icon = item.icon;
@@ -3192,8 +3226,8 @@ export default function App() {
                     onClick={() => navigateTab(item.id)}
                     className={`min-h-[38px] px-4 rounded-full inline-flex items-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active
-                        ? 'bg-white text-blue-950 shadow-xs'
-                        : 'text-blue-50 hover:bg-white/15'
+                        ? 'bg-white text-[#1D4ED8] shadow-xs'
+                        : 'text-white/95 hover:bg-white/15'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />
@@ -3211,7 +3245,7 @@ export default function App() {
                 onClick={() => void handleHeaderSyncClick()}
                 aria-label="Sinkronkan database sekarang"
                 title="Sinkronkan Database"
-                className="min-w-[42px] min-h-[42px] rounded-xl bg-white/10 border border-white/15 hover:bg-white/20 flex items-center justify-center text-white transition active:scale-95 disabled:opacity-60 cursor-pointer"
+                className="min-w-[40px] min-h-[40px] rounded-xl bg-white/15 border border-white/25 backdrop-blur-md hover:bg-white/25 flex items-center justify-center text-white transition active:scale-95 disabled:opacity-60 cursor-pointer"
               >
                 <RefreshCw className={`w-4 h-4 ${syncingAllDb ? 'animate-spin' : ''}`} />
               </button>
@@ -3219,24 +3253,24 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleSignOut}
-                className="inline-flex min-h-[42px] px-3.5 rounded-xl bg-white/10 border border-white/15 hover:bg-red-500/80 hover:border-red-400 items-center gap-1.5 text-xs font-semibold text-white transition whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex min-h-[40px] px-3 sm:px-3.5 rounded-xl bg-white/15 border border-white/25 backdrop-blur-md hover:bg-red-500/85 hover:border-red-400 items-center gap-1.5 text-xs font-semibold text-white transition whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
-                <span className="hidden sm:inline">Keluar</span>
+                <span>Keluar</span>
               </button>
             </div>
           </div>
 
           {/* Row 2: Identitas / Rapor Pill Switcher + Class Stepper */}
           <div className="flex items-center justify-between gap-2 sm:gap-4">
-            <div className="inline-flex items-center gap-1 shrink-0">
+            <div className="inline-flex items-center p-1 rounded-full bg-white/15 border border-white/20 backdrop-blur-md shrink-0">
               <button
                 type="button"
                 onClick={() => navigateTab('beranda')}
-                className={`min-h-[38px] px-4 sm:px-5 rounded-full text-xs sm:text-sm font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[34px] px-4 sm:px-5 rounded-full text-xs sm:text-sm font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
                   isBeranda
-                    ? 'bg-white text-[#0B33A8] shadow-md'
-                    : 'text-blue-100 hover:bg-white/15'
+                    ? 'bg-white text-[#1D4ED8] shadow-sm'
+                    : 'text-white/95 hover:bg-white/10'
                 }`}
               >
                 Identitas
@@ -3244,23 +3278,23 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateTab('cetak')}
-                className={`min-h-[38px] px-3.5 sm:px-4 rounded-full text-xs sm:text-sm font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[34px] px-4 sm:px-5 rounded-full text-xs sm:text-sm font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === 'cetak'
-                    ? 'bg-white text-[#0B33A8] shadow-md'
-                    : 'text-blue-100 hover:bg-white/15'
+                    ? 'bg-white text-[#1D4ED8] shadow-sm'
+                    : 'text-white/95 hover:bg-white/10'
                 }`}
               >
                 Rapor
               </button>
             </div>
 
-            <div className="inline-flex items-center bg-[#1E4FD6]/85 border border-white/20 rounded-full p-0.5 sm:p-1 min-w-0">
+            <div className="inline-flex items-center bg-white/15 border border-white/25 backdrop-blur-md rounded-full p-0.5 sm:p-1 min-w-0">
               <button
                 type="button"
                 onClick={() => cycleHeaderClass(-1)}
                 disabled={classOptionsList.length <= 1}
                 aria-label="Kelas sebelumnya"
-                className="min-w-[34px] min-h-[34px] rounded-full flex items-center justify-center text-white hover:bg-white/15 disabled:opacity-40 transition shrink-0 cursor-pointer"
+                className="min-w-[32px] min-h-[32px] rounded-full flex items-center justify-center text-white hover:bg-white/15 disabled:opacity-40 transition shrink-0 cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -3268,14 +3302,14 @@ export default function App() {
                 <p className="text-xs font-bold text-white truncate tabular-nums">
                   {classLabelShort}
                 </p>
-                <p className="text-[10px] text-blue-100/90 truncate">Kelas Aktif</p>
+                <p className="text-[10px] text-blue-50/90 truncate">Kelas Aktif</p>
               </div>
               <button
                 type="button"
                 onClick={() => cycleHeaderClass(1)}
                 disabled={classOptionsList.length <= 1}
                 aria-label="Kelas berikutnya"
-                className="min-w-[34px] min-h-[34px] rounded-full flex items-center justify-center text-white hover:bg-white/15 disabled:opacity-40 transition shrink-0 cursor-pointer"
+                className="min-w-[32px] min-h-[32px] rounded-full flex items-center justify-center text-white hover:bg-white/15 disabled:opacity-40 transition shrink-0 cursor-pointer"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -3286,16 +3320,16 @@ export default function App() {
 
       {/* Main Content Area */}
       <main
-        className={`flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 pb-10 print:p-0 print:max-w-none print:m-0 ${
-          isBeranda ? '-mt-14 sm:-mt-16 space-y-5' : 'pt-5 space-y-4'
+        className={`flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 pb-20 md:pb-10 print:p-0 print:max-w-none print:m-0 ${
+          isBeranda ? '-mt-20 sm:-mt-24 space-y-5' : 'pt-5 space-y-4'
         }`}
       >
         {syncDbBanner && (
           <div
-            className={`no-print px-4 py-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-3 shadow-md ${
+            className={`no-print relative z-20 px-4 py-3 rounded-2xl border text-xs flex flex-wrap items-center justify-between gap-3 shadow-sm ${
               syncDbBanner.kind === 'success'
-                ? 'bg-emerald-950/90 border-emerald-400/40 text-emerald-100'
-                : 'bg-red-950/90 border-red-400/40 text-red-100'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-red-50 border-red-200 text-red-900'
             }`}
           >
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
@@ -3315,7 +3349,7 @@ export default function App() {
                       onClick={() =>
                         handleOpenPersonalEntry(latestEntry.studentId, 'rapor', latestEntry.kelas)
                       }
-                      className="px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-white rounded-md hover:bg-blue-50 whitespace-nowrap cursor-pointer"
+                      className="px-2.5 py-1 text-[11px] font-semibold text-blue-800 bg-white border border-blue-200 rounded-lg hover:bg-blue-50 whitespace-nowrap cursor-pointer"
                     >
                       Lihat: {latestEntry.studentName} ({latestEntry.kelas})
                     </button>
@@ -3323,7 +3357,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setActiveTab('akun_input_rapor')}
-                        className="px-2.5 py-1 text-[11px] font-semibold text-slate-900 bg-white rounded-md hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+                        className="px-2.5 py-1 text-[11px] font-semibold text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 whitespace-nowrap cursor-pointer"
                       >
                         Lihat Akun &amp; Entri ({allPersonalEntries.length})
                       </button>
@@ -3333,7 +3367,7 @@ export default function App() {
                       onClick={() =>
                         handleOpenPersonalEntry(latestEntry.studentId, 'cetak', latestEntry.kelas)
                       }
-                      className="px-2.5 py-1 text-[11px] font-semibold text-white bg-[#0D4BE1] rounded-md hover:bg-[#0B33A8] whitespace-nowrap cursor-pointer"
+                      className="px-2.5 py-1 text-[11px] font-semibold text-white bg-[#2563EB] rounded-lg hover:bg-[#1D4ED8] whitespace-nowrap cursor-pointer"
                     >
                       Pratinjau &amp; Cetak
                     </button>
@@ -3345,7 +3379,7 @@ export default function App() {
               type="button"
               onClick={() => setSyncDbBanner(null)}
               aria-label="Tutup pesan sinkronisasi"
-              className="p-0.5 rounded hover:bg-white/10 shrink-0 cursor-pointer"
+              className="p-0.5 rounded hover:bg-black/5 shrink-0 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -3354,8 +3388,8 @@ export default function App() {
 
         <Suspense
           fallback={
-            <div className="bg-[#131C2E] border border-white/10 rounded-2xl p-8 text-center">
-              <p className="text-sm text-slate-300">Memuat modul...</p>
+            <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center shadow-xs">
+              <p className="text-sm text-slate-600">Memuat modul...</p>
             </div>
           }
         >
@@ -3372,6 +3406,7 @@ export default function App() {
               isCloudMode={isCloudMode}
               googleSheetConfig={googleSheetConfig}
               appsScriptAutoSync={Boolean(appsScriptConfig?.autoSyncEnabled && appsScriptConfig?.webAppUrl)}
+              searchTriggerNonce={berandaSearchNonce}
               onSelectStudent={(id) => setSelectedStudentId(id)}
               onNavigateTab={(tab) => navigateTab(tab)}
               onEditStudent={(id) => {
@@ -3392,7 +3427,7 @@ export default function App() {
           )}
 
           {activeTab !== 'beranda' && (
-            <div className="rounded-2xl bg-slate-50 text-slate-900 p-4 sm:p-6 shadow-xl border border-white/10 space-y-4 print:bg-white print:p-0 print:rounded-none print:border-0 print:shadow-none print:space-y-0">
+            <div className="rounded-2xl bg-white text-slate-900 p-4 sm:p-6 shadow-sm border border-slate-200/80 space-y-4 print:bg-white print:p-0 print:rounded-none print:border-0 print:shadow-none print:space-y-0">
               <div className="no-print flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
                 <div className="min-w-0">
                   <p className="text-xs text-slate-500 truncate">{TAB_DESCRIPTIONS[activeTab]}</p>
@@ -3698,6 +3733,58 @@ export default function App() {
           )}
         </Suspense>
       </main>
+
+      {/* Mobile Fixed Bottom Navigation Bar */}
+      <nav
+        aria-label="Navigasi bawah"
+        className="no-print md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/80 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="grid grid-cols-4 h-14 items-center">
+          <button
+            type="button"
+            onClick={() => navigateTab('beranda')}
+            aria-label="Beranda"
+            className={`h-full flex items-center justify-center transition cursor-pointer ${
+              isBeranda ? 'text-[#1D4ED8]' : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Home className={`w-6 h-6 ${isBeranda ? 'stroke-[2.25]' : 'stroke-[1.75]'}`} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!isBeranda) {
+                navigateTab('beranda');
+              }
+              setBerandaSearchNonce(Date.now());
+            }}
+            aria-label="Cari siswa"
+            className="h-full flex items-center justify-center text-slate-500 hover:text-[#1D4ED8] transition cursor-pointer"
+          >
+            <Search className="w-6 h-6 stroke-[1.75]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateTab('cetak')}
+            aria-label="Rapor dan cetak"
+            className={`h-full flex items-center justify-center transition cursor-pointer ${
+              activeTab === 'cetak' ? 'text-[#1D4ED8]' : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <FileText className={`w-6 h-6 ${activeTab === 'cetak' ? 'stroke-[2.25]' : 'stroke-[1.75]'}`} />
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateTab('pengaturan')}
+            aria-label="Pengaturan"
+            className={`h-full flex items-center justify-center transition cursor-pointer ${
+              activeTab === 'pengaturan' ? 'text-[#1D4ED8]' : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Settings className={`w-6 h-6 ${activeTab === 'pengaturan' ? 'stroke-[2.25]' : 'stroke-[1.75]'}`} />
+          </button>
+        </div>
+      </nav>
 
       {renameModalOpen && (
         <div

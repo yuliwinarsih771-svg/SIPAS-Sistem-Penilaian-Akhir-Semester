@@ -1,26 +1,30 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronLeft,
-  ChevronRight,
+  BarChart3,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
-  Eye,
-  FilePlus2,
+  FileDown,
   FileSpreadsheet,
-  FileUp,
+  FileText,
   GraduationCap,
   IdCard,
   KeyRound,
   Layers,
-  LayoutGrid,
+  MapPin,
   Pencil,
+  Plus,
   Printer,
   RefreshCw,
+  Search,
   Settings,
   ShieldCheck,
+  SquarePen,
   UserCheck,
   UserCog,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { ActiveTab, AuthUser, GoogleSheetLinkConfig, SchoolConfig, Student, Subject } from '../types/sas';
 import { AppBrandLogo } from './AppBrandLogo';
@@ -37,6 +41,7 @@ interface AdminBerandaViewProps {
   isCloudMode: boolean;
   googleSheetConfig: GoogleSheetLinkConfig | null;
   appsScriptAutoSync?: boolean;
+  searchTriggerNonce?: number;
   onSelectStudent: (studentId: string) => void;
   onNavigateTab: (tab: ActiveTab) => void;
   onEditStudent: (studentId: string) => void;
@@ -70,6 +75,24 @@ function countFilledSubjects(student: Student): number {
   return student.enrolledSubjectIds?.length ?? 0;
 }
 
+function splitBrandDisplay(appName: string): { shortTitle: string; subtitle: string } {
+  const trimmed = appName.trim();
+  const match = trimmed.match(/^([^-–:]+)\s*[-–:]\s*(.+)$/);
+  if (match && match[1].trim() && match[2].trim()) {
+    return { shortTitle: match[1].trim(), subtitle: match[2].trim() };
+  }
+  return { shortTitle: trimmed || 'RaporSAS', subtitle: 'Sistem Penilaian Akhir Semester' };
+}
+
+interface QuickTile {
+  id: string;
+  label: string;
+  icon: typeof Users;
+  tileBg: string;
+  spin?: boolean;
+  onClick: () => void;
+}
+
 export function AdminBerandaView({
   appName,
   school,
@@ -82,6 +105,7 @@ export function AdminBerandaView({
   isCloudMode,
   googleSheetConfig,
   appsScriptAutoSync = false,
+  searchTriggerNonce = 0,
   onSelectStudent,
   onNavigateTab,
   onEditStudent,
@@ -89,18 +113,45 @@ export function AdminBerandaView({
   onAddNewStudent,
   onSyncNow,
 }: AdminBerandaViewProps) {
-  const menuScrollRef = useRef<HTMLDivElement>(null);
+  const [showMoreMenus, setShowMoreMenus] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const studentListSectionRef = useRef<HTMLElement>(null);
 
-  const filteredStudents = useMemo(() => {
+  useEffect(() => {
+    if (!searchTriggerNonce) return;
+    setSearchOpen(true);
+    window.setTimeout(() => {
+      studentListSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      searchInputRef.current?.focus();
+    }, 80);
+  }, [searchTriggerNonce]);
+
+  const { shortTitle, subtitle } = splitBrandDisplay(appName);
+
+  const classFilteredStudents = useMemo(() => {
     if (selectedClass === 'ALL') return students;
     const key = selectedClass.trim().toLowerCase();
     return students.filter((s) => (s.kelas || school.kelas || '').trim().toLowerCase() === key);
   }, [students, selectedClass, school.kelas]);
 
+  const displayedStudents = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return classFilteredStudents;
+    return classFilteredStudents.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        (s.nis ?? '').toLowerCase().includes(q) ||
+        (s.nisn ?? '').toLowerCase().includes(q) ||
+        (s.kelas ?? '').toLowerCase().includes(q)
+    );
+  }, [classFilteredStudents, searchQuery]);
+
   const featuredStudent =
-    (selectedStudent && filteredStudents.some((s) => s.id === selectedStudent.id)
+    (selectedStudent && classFilteredStudents.some((s) => s.id === selectedStudent.id)
       ? selectedStudent
-      : filteredStudents[0]) ?? null;
+      : classFilteredStudents[0]) ?? null;
 
   const cardDisplayName = featuredStudent?.name || authUser.displayName || 'ADMINISTRATOR';
   const cardSubLabel = featuredStudent
@@ -116,96 +167,106 @@ export function AdminBerandaView({
       ? 'Semua Kelas'
       : selectedClass;
 
-  const quickMenuItems: Array<{
-    id: string;
-    label: string;
-    icon: typeof Users;
-    active?: boolean;
-    spin?: boolean;
-    onClick: () => void;
-  }> = [
+  const primaryTiles: QuickTile[] = [
     {
       id: 'rapor_cetak',
       label: 'Rapor',
-      icon: Eye,
+      icon: FileText,
+      tileBg: 'bg-gradient-to-br from-[#3B82F6] to-[#1D4ED8] shadow-blue-500/25',
       onClick: () => onNavigateTab('cetak'),
     },
     {
       id: 'input_rapor',
       label: 'Input',
-      icon: FilePlus2,
+      icon: SquarePen,
+      tileBg: 'bg-gradient-to-br from-[#A855F7] to-[#7C3AED] shadow-purple-500/25',
       onClick: () => onNavigateTab('input_rapor'),
     },
     {
       id: 'siswa_baru',
       label: 'Siswa Baru',
       icon: UserPlus,
+      tileBg: 'bg-gradient-to-br from-[#34D399] to-[#059669] shadow-emerald-500/25',
       onClick: onAddNewStudent,
     },
     {
       id: 'rekap',
       label: 'Rekap',
-      icon: Users,
+      icon: BarChart3,
+      tileBg: 'bg-gradient-to-br from-[#FB923C] to-[#EA580C] shadow-orange-500/25',
       onClick: () => onNavigateTab('rekap'),
     },
     {
       id: 'edit_rapor',
       label: 'Edit Rapor',
       icon: ClipboardCheck,
+      tileBg: 'bg-gradient-to-br from-[#2DD4BF] to-[#0D9488] shadow-teal-500/25',
       onClick: () => onNavigateTab('rapor'),
     },
     {
       id: 'import',
       label: 'Import',
-      icon: FileUp,
+      icon: FileDown,
+      tileBg: 'bg-gradient-to-br from-[#6366F1] to-[#4338CA] shadow-indigo-500/25',
       onClick: () => onNavigateTab('import'),
     },
+  ];
+
+  const extraTiles: QuickTile[] = [
     {
       id: 'gabung',
       label: 'Gabung',
       icon: Layers,
+      tileBg: 'bg-gradient-to-br from-[#0EA5E9] to-[#0284C7] shadow-sky-500/20',
       onClick: () => onNavigateTab('gabung'),
     },
     {
       id: 'cetak',
       label: 'Cetak',
       icon: Printer,
+      tileBg: 'bg-gradient-to-br from-[#2563EB] to-[#1E40AF] shadow-blue-500/20',
       onClick: () => onNavigateTab('cetak'),
     },
     {
       id: 'kelas',
       label: 'Kelas',
       icon: GraduationCap,
+      tileBg: 'bg-gradient-to-br from-[#10B981] to-[#047857] shadow-emerald-500/20',
       onClick: () => onNavigateTab('kelas'),
     },
     {
       id: 'guru',
       label: 'Guru',
       icon: UserCog,
+      tileBg: 'bg-gradient-to-br from-[#8B5CF6] to-[#6D28D9] shadow-violet-500/20',
       onClick: () => onNavigateTab('guru'),
     },
     {
       id: 'walikelas',
       label: 'Wali Kelas',
       icon: ShieldCheck,
+      tileBg: 'bg-gradient-to-br from-[#F59E0B] to-[#D97706] shadow-amber-500/20',
       onClick: () => onNavigateTab('walikelas'),
     },
     {
       id: 'akun_input',
       label: 'Akun Rapor',
       icon: KeyRound,
+      tileBg: 'bg-gradient-to-br from-[#EC4899] to-[#BE185D] shadow-pink-500/20',
       onClick: () => onNavigateTab('akun_input_rapor'),
     },
     {
       id: 'input_sumatif',
       label: 'Sumatif',
       icon: UserCheck,
+      tileBg: 'bg-gradient-to-br from-[#14B8A6] to-[#0F766E] shadow-teal-500/20',
       onClick: () => onNavigateTab('siswa'),
     },
     {
       id: 'sinkron',
       label: 'Sinkron',
       icon: RefreshCw,
+      tileBg: 'bg-gradient-to-br from-[#3B82F6] to-[#0284C7] shadow-blue-500/20',
       spin: syncingAllDb,
       onClick: onSyncNow,
     },
@@ -213,99 +274,107 @@ export function AdminBerandaView({
       id: 'profil',
       label: 'Profil',
       icon: IdCard,
+      tileBg: 'bg-gradient-to-br from-[#64748B] to-[#334155] shadow-slate-500/20',
       onClick: () => onNavigateTab('profil'),
     },
     {
       id: 'pengaturan',
       label: 'Pengaturan',
       icon: Settings,
+      tileBg: 'bg-gradient-to-br from-[#475569] to-[#1E293B] shadow-slate-600/20',
       onClick: () => onNavigateTab('pengaturan'),
     },
   ];
 
-  function scrollQuickMenu(direction: -1 | 1) {
-    if (!menuScrollRef.current) return;
-    menuScrollRef.current.scrollBy({
-      left: direction * 280,
-      behavior: 'smooth',
-    });
-  }
+  const syncStatusLabel = appsScriptAutoSync
+    ? 'Google Sheets Auto-Sync Aktif'
+    : googleSheetConfig
+      ? 'Google Sheets Terhubung'
+      : isCloudMode
+        ? 'Tersinkron Database Cloud'
+        : 'Mode Penyimpanan Lokal';
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-      {/* Left Floating Royal-Navy Student / School ID Card */}
-      <div className="order-1 lg:order-1 lg:col-span-6 relative z-10 rounded-2xl overflow-hidden border border-white/15 shadow-2xl shadow-black/40 bg-gradient-to-br from-[#0F2B70] via-[#13388F] to-[#0B1E4F] flex flex-col">
-        <div className="px-4 sm:px-5 pt-3.5 pb-2.5 flex items-center justify-between gap-2 border-b border-white/10">
-          <div className="flex items-center gap-2 min-w-0">
+      {/* Floating Smoked-Glass Student / School ID Card */}
+      <div className="order-1 lg:order-1 lg:col-span-6 relative z-10 rounded-[24px] overflow-hidden border border-white/25 shadow-[0_18px_40px_rgba(15,23,42,0.28)] flex flex-col text-white bg-[radial-gradient(circle_at_92%_10%,rgba(251,191,36,0.20)_0%,rgba(30,58,95,0)_44%),linear-gradient(135deg,#1E3E62_0%,#152642_55%,#0E1A33_100%)]">
+        {/* Card Header */}
+        <div className="px-4 sm:px-5 pt-3.5 pb-3 flex items-center gap-2.5 border-b border-white/10">
+          <div className="shrink-0 drop-shadow-sm">
             <AppBrandLogo
-              appName={appName}
+              appName={shortTitle}
               logoUrl={school.appLogoUrl}
               logoPreset={school.appLogoPreset}
               logoColor={school.appLogoColor}
               size="sm"
             />
-            <span className="text-[11px] font-semibold text-blue-100 truncate">
-              {school.namaSekolah}
-            </span>
           </div>
-          <span className="px-2 py-0.5 rounded bg-white/10 border border-white/15 text-[10px] font-bold tracking-wide text-amber-300 whitespace-nowrap shrink-0">
-            {appName}
-          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-xs sm:text-[13px] font-bold tracking-wide text-white truncate uppercase">
+              {school.namaSekolah}
+            </p>
+            <p className="text-[11px] text-blue-100/80 truncate">
+              {shortTitle} - {subtitle}
+            </p>
+          </div>
         </div>
 
-        <div className="px-4 sm:px-5 py-4 flex items-center gap-3.5 sm:gap-4 flex-1">
-          <div className="relative w-[84px] h-[100px] sm:w-[98px] sm:h-[116px] rounded-xl bg-white text-[#0B33A8] flex flex-col items-center justify-center shadow-inner shrink-0 border-2 border-white/90">
-            <span className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight leading-none">
+        {/* Card Main Content */}
+        <div className="px-4 sm:px-5 py-4 flex items-center gap-3.5 sm:gap-5 flex-1">
+          {/* Student Initials Card */}
+          <div className="relative w-[86px] h-[106px] sm:w-[100px] sm:h-[120px] rounded-2xl bg-gradient-to-b from-[#F4F7FC] to-[#DCE4EE] text-[#172A4D] flex flex-col items-center justify-center shadow-lg shrink-0 border border-white/80">
+            <span className="font-display text-3xl sm:text-[34px] font-extrabold tracking-tight leading-none">
               {getInitials(cardDisplayName)}
             </span>
-            <span className="mt-1.5 text-[9px] font-bold tracking-wider text-slate-600 uppercase">
+            <span className="mt-1.5 text-[10px] font-semibold tracking-wider text-slate-600 uppercase">
               {featuredStudent ? 'SISWA' : 'ADMIN'}
             </span>
-            <div className="absolute -bottom-1.5 -right-1.5 w-6 h-6 rounded-lg bg-[#0D4BE1] text-white flex items-center justify-center shadow-md border border-white">
+            <div className="absolute -bottom-2 -right-2 w-7 h-7 rounded-full bg-gradient-to-br from-[#3B82F6] to-[#1D4ED8] text-white flex items-center justify-center shadow-md ring-2 ring-amber-300/90">
               <GraduationCap className="w-3.5 h-3.5" />
             </div>
           </div>
 
+          {/* Student Details */}
           <div className="min-w-0 flex-1 space-y-2.5">
             <div>
-              <h2 className="font-display text-base sm:text-lg font-extrabold text-white leading-snug line-clamp-2 uppercase">
+              <h2 className="font-display text-[17px] sm:text-xl font-extrabold text-white leading-snug line-clamp-2 uppercase tracking-tight">
                 {cardDisplayName}
               </h2>
-              <p className="text-[11px] font-medium text-blue-200 truncate">
+              <p className="text-[11px] sm:text-xs font-medium text-blue-100/85 truncate uppercase">
                 {cardSubLabel}
               </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-0.5">
+            <div className="grid grid-cols-2 gap-x-4 gap-y-2 pt-0.5">
               <div className="min-w-0">
-                <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/80">
+                <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/75">
                   {cardCodeLabel}
                 </p>
-                <p className="text-xs font-bold text-white tabular-nums truncate">
+                <p className="text-xs sm:text-[13px] font-bold text-[#FCD34D] tabular-nums truncate">
                   {cardCodeValue}
                 </p>
               </div>
               <div className="min-w-0">
-                <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/80">
+                <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/75">
                   KELAS
                 </p>
-                <p className="text-xs font-bold text-white tabular-nums truncate">
+                <p className="text-xs sm:text-[13px] font-bold text-white tabular-nums truncate">
                   {cardClassValue}
                 </p>
               </div>
               <div className="min-w-0">
-                <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/80">
+                <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/75">
                   SEMESTER
                 </p>
-                <p className="text-xs font-bold text-white tabular-nums truncate">
+                <p className="text-xs sm:text-[13px] font-bold text-white tabular-nums truncate">
                   {school.semester} · {school.tahunPelajaran}
                 </p>
               </div>
               <div className="min-w-0">
-                <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/80">
+                <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/75">
                   TERCATAT
                 </p>
-                <p className="text-xs font-bold text-amber-300 tabular-nums truncate">
+                <p className="text-xs sm:text-[13px] font-bold text-[#FCD34D] tabular-nums truncate">
                   {students.length} Siswa
                 </p>
               </div>
@@ -313,107 +382,68 @@ export function AdminBerandaView({
           </div>
         </div>
 
-        <div className="bg-white text-slate-900 px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-xs font-bold text-slate-900 truncate">
-              {school.namaSekolah}
-            </p>
-            <p className="text-[10px] text-slate-600 truncate">
-              {school.alamatSekolah || `Tahun Pelajaran ${school.tahunPelajaran}`}
-            </p>
+        {/* Card Footer */}
+        <div className="bg-black/20 border-t border-white/10 px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <MapPin className="w-4 h-4 text-blue-200/80 shrink-0" />
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-white truncate uppercase">
+                {school.namaSekolah}
+              </p>
+              <p className="text-[10px] text-blue-100/75 truncate uppercase">
+                {school.alamatSekolah || `Tahun Pelajaran ${school.tahunPelajaran}`}
+              </p>
+            </div>
           </div>
           <button
             type="button"
             onClick={() => onNavigateTab('kelas')}
             title="Buka Menu Kelas"
             aria-label="Buka Menu Kelas"
-            className="w-8 h-8 rounded-full bg-blue-50 border border-blue-200 hover:bg-blue-100 flex items-center justify-center text-[#0D4BE1] shrink-0 transition-colors cursor-pointer"
+            className="w-9 h-9 rounded-full bg-white/10 border border-white/20 hover:bg-white/20 flex items-center justify-center text-white shrink-0 transition-colors cursor-pointer"
           >
             <GraduationCap className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      {/* Right Crisp White Action Card */}
-      <div className="order-3 lg:order-2 lg:col-span-6 rounded-2xl bg-gradient-to-br from-white via-[#F4F8FF] to-[#E5EFFF] text-slate-900 border border-blue-200/80 shadow-xl p-5 flex flex-col justify-between gap-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1.5 min-w-0 flex-1">
-            <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#0B33A8]">
-              <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {appsScriptAutoSync
-                  ? 'Google Sheets Auto-Sync Aktif'
-                  : googleSheetConfig
-                    ? 'Google Sheets Terhubung'
-                    : isCloudMode
-                      ? 'Tersinkron Database Cloud'
-                      : 'Mode Penyimpanan Lokal'}
-              </span>
-            </p>
-            <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#0B33A8] leading-tight">
-              Siap Kelola &amp; Cetak Rapor
-            </h2>
-            <p className="text-xs text-slate-700 leading-relaxed">
-              <span className="font-semibold tabular-nums">
-                {filteredStudents.length} siswa
-              </span>{' '}
-              dan{' '}
-              <span className="font-semibold tabular-nums">
-                {subjects.length} mata pelajaran
-              </span>{' '}
-              tercatat aktif. Kelola nilai sumatif, rapor akhir semester, atau cetak langsung sesuai
-              ukuran kertas A4 / F4.
-            </p>
+      {/* Soft Ice-Blue Action Banner Card */}
+      <div className="order-3 lg:order-2 lg:col-span-6 rounded-[24px] bg-gradient-to-br from-[#E7F1FF] via-[#F2F7FF] to-[#E2EEFF] text-slate-900 border border-blue-100 shadow-[0_10px_28px_rgba(37,99,235,0.08)] p-5 flex flex-col justify-between gap-4">
+        <div className="space-y-2 min-w-0">
+          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+            <FileSpreadsheet className="w-4 h-4 shrink-0 text-emerald-600" />
+            <span>{syncStatusLabel}</span>
           </div>
-
-          <svg
-            viewBox="0 0 88 88"
-            aria-hidden="true"
-            className="w-[72px] h-[72px] sm:w-[84px] sm:h-[84px] shrink-0"
-          >
-            <rect x="6" y="10" width="76" height="68" rx="18" fill="#DCE8FF" />
-            <rect
-              x="20"
-              y="20"
-              width="38"
-              height="48"
-              rx="6"
-              fill="#FFFFFF"
-              stroke="#1D4ED8"
-              strokeWidth="2.5"
-            />
-            <path
-              d="M28 33H50M28 42H46M28 51H42"
-              stroke="#1E40AF"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-            />
-            <circle cx="58" cy="56" r="14" fill="#0D4BE1" stroke="#FFFFFF" strokeWidth="3" />
-            <path
-              d="M52 56L56 60L64 52"
-              stroke="#FFFFFF"
-              strokeWidth="2.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              fill="none"
-            />
-          </svg>
+          <h2 className="font-display text-lg sm:text-xl font-extrabold text-slate-900 leading-tight text-balance">
+            Siap Kelola &amp; Cetak Rapor
+          </h2>
+          <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed">
+            <span className="font-semibold text-slate-800 tabular-nums">
+              {classFilteredStudents.length} siswa
+            </span>{' '}
+            dan{' '}
+            <span className="font-semibold text-slate-800 tabular-nums">
+              {subjects.length} mata pelajaran
+            </span>{' '}
+            tercatat aktif. Kelola nilai sumatif, rapor akhir semester, atau cetak langsung sesuai
+            ukuran kertas A4 / F4.
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
           <button
             type="button"
             disabled={syncingAllDb}
             onClick={onSyncNow}
-            className="flex-1 min-w-[150px] min-h-[44px] px-3.5 rounded-xl bg-white border border-blue-200 text-slate-900 hover:bg-blue-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap disabled:opacity-60 cursor-pointer"
+            className="min-h-[44px] px-4 rounded-xl bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition whitespace-nowrap disabled:opacity-60 cursor-pointer"
           >
-            <RefreshCw className={`w-4 h-4 text-[#0D4BE1] ${syncingAllDb ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 text-slate-700 ${syncingAllDb ? 'animate-spin' : ''}`} />
             {syncingAllDb ? 'Menyinkronkan...' : 'Sinkronkan Database'}
           </button>
           <button
             type="button"
             onClick={() => onNavigateTab('cetak')}
-            className="flex-1 min-w-[150px] min-h-[44px] px-3.5 rounded-xl bg-[#0D4BE1] hover:bg-[#0B33A8] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm transition whitespace-nowrap cursor-pointer"
+            className="min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#1D4ED8] hover:to-[#1E40AF] text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-md shadow-blue-600/20 transition whitespace-nowrap cursor-pointer"
           >
             <Printer className="w-4 h-4" />
             Pratinjau &amp; Cetak
@@ -421,186 +451,239 @@ export function AdminBerandaView({
         </div>
       </div>
 
-      {/* Semua Menu Horizontal Icon Dock */}
-      <section className="order-2 lg:order-3 lg:col-span-12 space-y-2.5">
+      {/* Semua Menu — Colorful App-Tile Icon Grid */}
+      <section className="order-2 lg:order-3 lg:col-span-12 space-y-3 pt-1">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <LayoutGrid className="w-4 h-4 text-blue-300 shrink-0" />
-            <h2 className="font-display text-base font-bold text-white truncate">
-              Semua Menu
-            </h2>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => scrollQuickMenu(-1)}
-              aria-label="Geser menu ke kiri"
-              className="w-9 h-9 rounded-full bg-white/10 border border-white/15 hover:bg-white/20 flex items-center justify-center text-white transition cursor-pointer"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => scrollQuickMenu(1)}
-              aria-label="Geser menu ke kanan"
-              className="w-9 h-9 rounded-full bg-white/10 border border-white/15 hover:bg-white/20 flex items-center justify-center text-white transition cursor-pointer"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
+          <h2 className="font-display text-base font-bold text-slate-900">
+            Semua Menu
+          </h2>
+          <button
+            type="button"
+            onClick={() => setShowMoreMenus((prev) => !prev)}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:text-blue-800 transition cursor-pointer whitespace-nowrap"
+          >
+            <span>{showMoreMenus ? 'Sembunyikan' : 'Menu Lainnya'}</span>
+            {showMoreMenus ? (
+              <ChevronUp className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5" />
+            )}
+          </button>
         </div>
 
-        <div className="rounded-2xl bg-[#131C2E] border border-white/10 p-2 sm:p-3 shadow-lg">
-          <div
-            ref={menuScrollRef}
-            className="flex items-stretch gap-1.5 sm:gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          >
-            {quickMenuItems.map((item) => {
+        <div className="grid grid-cols-6 gap-1.5 sm:gap-4">
+          {primaryTiles.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={item.onClick}
+                className="group flex flex-col items-center gap-1.5 py-1 min-w-0 cursor-pointer active:scale-95 transition-transform"
+              >
+                <span
+                  className={`w-11 h-11 sm:w-14 sm:h-14 rounded-2xl flex items-center justify-center text-white shadow-md transition-transform group-hover:-translate-y-0.5 ${item.tileBg}`}
+                >
+                  <Icon className={`w-5 h-5 sm:w-6 sm:h-6 ${item.spin ? 'animate-spin' : ''}`} />
+                </span>
+                <span className="text-[11px] sm:text-xs font-medium text-slate-700 leading-tight text-center truncate w-full">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {showMoreMenus && (
+          <div className="pt-2 border-t border-slate-200/70 grid grid-cols-5 sm:grid-cols-6 lg:grid-cols-10 gap-2 sm:gap-3">
+            {extraTiles.map((item) => {
               const Icon = item.icon;
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={item.onClick}
-                  className={`min-w-[88px] sm:min-w-[104px] flex-1 min-h-[74px] px-2 py-2 rounded-xl flex flex-col items-center justify-center gap-1.5 transition active:scale-95 shrink-0 cursor-pointer ${
-                    item.active
-                      ? 'bg-[#1D4ED8]/30 border border-blue-400/50 text-white'
-                      : 'hover:bg-white/10 border border-transparent text-slate-200'
-                  }`}
+                  className="group flex flex-col items-center gap-1.5 py-1 min-w-0 cursor-pointer active:scale-95 transition-transform"
                 >
                   <span
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center ${
-                      item.active ? 'bg-[#1D4ED8] text-white' : 'bg-white/10 text-blue-200'
-                    }`}
+                    className={`w-11 h-11 rounded-2xl flex items-center justify-center text-white shadow-sm transition-transform group-hover:-translate-y-0.5 ${item.tileBg}`}
                   >
-                    <Icon className={`w-4 h-4 ${item.spin ? 'animate-spin' : ''}`} />
+                    <Icon className={`w-5 h-5 ${item.spin ? 'animate-spin' : ''}`} />
                   </span>
-                  <span className="text-[11px] font-medium leading-tight text-center whitespace-nowrap">
+                  <span className="text-[11px] font-medium text-slate-700 leading-tight text-center truncate w-full">
                     {item.label}
                   </span>
                 </button>
               );
             })}
           </div>
-        </div>
+        )}
       </section>
 
-      {/* Daftar Siswa Dark Card */}
-      <section className="order-4 lg:order-4 lg:col-span-12 rounded-2xl bg-[#131C2E] border border-white/10 overflow-hidden shadow-lg">
-        <div className="px-4 sm:px-5 py-3.5 border-b border-white/10 flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h3 className="text-sm font-bold text-white truncate">
-              Daftar Siswa {selectedClass === 'ALL' ? '' : `Kelas ${selectedClass}`}
-            </h3>
-            <p className="text-[11px] text-slate-400 tabular-nums">
-              {filteredStudents.length} siswa ditampilkan
-            </p>
-          </div>
+      {/* Daftar Siswa — Clean Crisp White Individual Cards */}
+      <section
+        ref={studentListSectionRef}
+        className="order-4 lg:order-4 lg:col-span-12 space-y-3 pt-1"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-display text-base font-bold text-slate-900 tabular-nums truncate">
+            Daftar Siswa{' '}
+            <span className="font-semibold text-slate-600">
+              ({classFilteredStudents.length} Siswa)
+            </span>
+          </h3>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => onNavigateTab('rekap')}
-              className="hidden sm:inline-flex min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-slate-100 text-xs font-semibold items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+              onClick={() => {
+                setSearchOpen((prev) => !prev);
+                if (!searchOpen) {
+                  window.setTimeout(() => searchInputRef.current?.focus(), 60);
+                } else {
+                  setSearchQuery('');
+                }
+              }}
+              aria-label="Cari siswa"
+              title="Cari Siswa"
+              className="hidden sm:inline-flex min-w-[36px] min-h-[36px] rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 items-center justify-center transition cursor-pointer"
             >
-              <Users className="w-3.5 h-3.5" />
+              <Search className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('rekap')}
+              className="min-h-[36px] px-3 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shadow-xs transition cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5 text-slate-600" />
               Semua Rekap
             </button>
             <button
               type="button"
               onClick={onAddNewStudent}
-              className="min-h-[40px] px-3.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
+              className="min-h-[36px] px-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shadow-sm transition cursor-pointer"
             >
-              <UserPlus className="w-3.5 h-3.5" />
+              <Plus className="w-3.5 h-3.5" />
               Siswa Baru
             </button>
           </div>
         </div>
 
-        {filteredStudents.length === 0 ? (
-          <div className="p-8 text-center space-y-3">
-            <p className="text-sm font-medium text-slate-200">
-              Belum ada siswa pada filter kelas ini.
+        {searchOpen && (
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari nama siswa, NIS, NISN, atau kelas..."
+              className="w-full min-h-[42px] pl-10 pr-10 rounded-xl bg-white border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 shadow-xs"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Hapus pencarian"
+                className="p-1.5 text-slate-400 hover:text-slate-700 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {displayedStudents.length === 0 ? (
+          <div className="bg-white border border-slate-200/80 rounded-2xl p-8 text-center space-y-3 shadow-xs">
+            <p className="text-sm font-medium text-slate-600">
+              {searchQuery
+                ? `Tidak ditemukan siswa untuk "${searchQuery}".`
+                : 'Belum ada siswa pada filter kelas ini.'}
             </p>
-            <button
-              type="button"
-              onClick={onAddNewStudent}
-              className="min-h-[44px] px-4 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <UserPlus className="w-4 h-4" />
-              Tambah Data Siswa
-            </button>
+            {!searchQuery && (
+              <button
+                type="button"
+                onClick={onAddNewStudent}
+                className="min-h-[40px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                Tambah Data Siswa
+              </button>
+            )}
           </div>
         ) : (
-          <>
-            <div className="divide-y divide-white/10">
-              {filteredStudents.slice(0, 10).map((st) => {
-                const isFocused = featuredStudent?.id === st.id;
-                const filledCount = countFilledSubjects(st);
-                return (
-                  <div
-                    key={st.id}
-                    className={`px-4 sm:px-5 py-3 flex items-center justify-between gap-3 transition ${
-                      isFocused ? 'bg-blue-500/15' : 'hover:bg-white/5'
-                    }`}
+          <div className="space-y-2.5">
+            {displayedStudents.slice(0, 10).map((st) => {
+              const isFocused = featuredStudent?.id === st.id;
+              const filledCount = countFilledSubjects(st);
+              return (
+                <div
+                  key={st.id}
+                  className={`rounded-2xl px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5 transition shadow-[0_2px_8px_rgba(15,23,42,0.04)] ${
+                    isFocused
+                      ? 'bg-white border border-blue-200 ring-1 ring-blue-100'
+                      : 'bg-white border border-slate-200/80 hover:border-slate-300'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectStudent(st.id)}
+                    className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
                   >
+                    <span
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center text-xs font-extrabold shrink-0 ${
+                        isFocused
+                          ? 'bg-[#DBEAFE] text-[#1D4ED8]'
+                          : 'bg-[#EEF3FF] text-[#1E3A8A]'
+                      }`}
+                    >
+                      {getInitials(st.name)}
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-bold text-slate-900 truncate uppercase">
+                        {st.name}
+                      </span>
+                      <span className="block text-[11px] sm:text-xs text-slate-500 tabular-nums truncate">
+                        {st.kelas || school.kelas} · NIS {st.nis || '-'} · {filledCount} mapel
+                      </span>
+                    </span>
+                  </button>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => onSelectStudent(st.id)}
-                      className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                      onClick={() => onEditStudent(st.id)}
+                      aria-label={`Edit ${st.name}`}
+                      title="Edit Nilai & Rapor"
+                      className="min-h-[36px] px-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium inline-flex items-center gap-1 transition whitespace-nowrap cursor-pointer"
                     >
-                      <span
-                        className={`w-10 h-10 rounded-xl flex items-center justify-center text-xs font-bold shrink-0 ${
-                          isFocused ? 'bg-[#1D4ED8] text-white' : 'bg-white/10 text-blue-200'
-                        }`}
-                      >
-                        {getInitials(st.name)}
-                      </span>
-                      <span className="min-w-0">
-                        <span className="block text-sm font-semibold text-white truncate uppercase">
-                          {st.name}
-                        </span>
-                        <span className="block text-[11px] text-slate-400 tabular-nums truncate">
-                          {st.kelas || school.kelas} · NIS {st.nis || '-'} · {filledCount} mapel
-                        </span>
-                      </span>
+                      <Pencil className="w-3.5 h-3.5 text-slate-600" />
+                      <span>Edit</span>
                     </button>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onEditStudent(st.id)}
-                        aria-label={`Edit ${st.name}`}
-                        title="Edit Nilai & Rapor"
-                        className="min-w-[40px] min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-slate-100 flex items-center justify-center transition cursor-pointer"
-                      >
-                        <Pencil className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onPrintStudent(st.id)}
-                        className="min-h-[40px] px-3 rounded-xl bg-white/15 hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        Rapor
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onPrintStudent(st.id)}
+                      className="min-h-[36px] px-2.5 rounded-xl bg-white border border-slate-200 hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700 text-slate-700 text-xs font-medium inline-flex items-center gap-1 transition whitespace-nowrap cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-slate-600" />
+                      <span>Rapor</span>
+                    </button>
                   </div>
-                );
-              })}
-            </div>
+                </div>
+              );
+            })}
 
-            {filteredStudents.length > 10 && (
-              <div className="px-4 sm:px-5 py-3 border-t border-white/10 flex justify-center">
+            {displayedStudents.length > 10 && (
+              <div className="pt-1 flex justify-center">
                 <button
                   type="button"
                   onClick={() => onNavigateTab('rekap')}
-                  className="min-h-[38px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-blue-200 transition cursor-pointer"
+                  className="min-h-[40px] px-4 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-blue-700 shadow-xs transition cursor-pointer"
                 >
-                  Lihat Semua Daftar &amp; Rekap ({filteredStudents.length} siswa)
+                  Lihat Semua Daftar &amp; Rekap ({displayedStudents.length} siswa)
                 </button>
               </div>
             )}
-          </>
+          </div>
         )}
       </section>
     </div>
