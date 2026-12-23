@@ -5297,6 +5297,93 @@ export async function syncAndBackfillOneToManyFirestore(
     }
   }
 
+  // Recover missing personal-account attributions from existing accountStudentLinks
+  // AND from unambiguous normalized fullName/username matches against master students.
+  const normAlpha = (raw: string | undefined) =>
+    (raw ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  const accountsWithEntries = new Set<string>();
+  for (const e of allCandidateEntries) {
+    const resolved = resolveInputAccount(e.accountId, e.accountUsername);
+    if (resolved) accountsWithEntries.add(resolved.canonicalId);
+  }
+  for (const st of mergedStudentsList) {
+    if (st.lastInputByAccountId || st.lastInputByUsername) {
+      const resolved = resolveInputAccount(st.lastInputByAccountId, st.lastInputByUsername);
+      if (resolved) accountsWithEntries.add(resolved.canonicalId);
+    }
+  }
+
+  const studentIndexById = new Map<string, Student>(mergedStudentsList.map((st) => [st.id, st]));
+
+  // 1) Recover from existing accountStudentLinks junction docs in Firestore
+  for (const d of accStuLinksSnap?.docs ?? []) {
+    const data = d.data() as Record<string, unknown>;
+    const resolved = resolveInputAccount(
+      clampStr(data.accountId, 128, ''),
+      clampStr(data.accountUsername, 40, '')
+    );
+    const stuId = toFirestoreDocId(clampStr(data.studentId, 128, ''), 'stu');
+    const st = studentIndexById.get(stuId);
+    if (!resolved || !st) continue;
+    if (!st.lastInputByAccountId && !st.lastInputByUsername) {
+      st.lastInputByAccountId = resolved.canonicalId;
+      st.lastInputByUsername = resolved.account.username;
+      personalUpdatedStudentIds.add(st.id);
+      summary.personalPulled += 1;
+    }
+    accountsWithEntries.add(resolved.canonicalId);
+  }
+
+  // 2) For personal accounts that still have 0 entries, match unambiguously (strictly 1 student)
+  //    by normalized fullName or username against the master student list.
+  const studentsByNormName = new Map<string, Student[]>();
+  for (const st of mergedStudentsList) {
+    const key = normAlpha(st.name);
+    if (!key) continue;
+    const list = studentsByNormName.get(key) ?? [];
+    list.push(st);
+    studentsByNormName.set(key, list);
+  }
+  for (const acc of mergedInputAccounts) {
+    const accId = toFirestoreDocId(acc.id, 'irap');
+    if (accountsWithEntries.has(accId)) continue;
+    const fullKey = normAlpha(acc.fullName);
+    const userKey = normAlpha(acc.username);
+    let matchedStudent: Student | undefined;
+
+    if (fullKey.length >= 4) {
+      const exactFull = studentsByNormName.get(fullKey) ?? [];
+      if (exactFull.length === 1) matchedStudent = exactFull[0];
+    }
+    if (!matchedStudent && userKey.length >= 5) {
+      const exactUser = studentsByNormName.get(userKey) ?? [];
+      if (exactUser.length === 1) matchedStudent = exactUser[0];
+    }
+    if (!matchedStudent && fullKey.length >= 6) {
+      const prefixFull = mergedStudentsList.filter((st) => normAlpha(st.name).startsWith(fullKey));
+      if (prefixFull.length === 1) matchedStudent = prefixFull[0];
+    }
+    if (!matchedStudent && userKey.length >= 6) {
+      const prefixUser = mergedStudentsList.filter((st) => normAlpha(st.name).startsWith(userKey));
+      if (prefixUser.length === 1) matchedStudent = prefixUser[0];
+    }
+    if (!matchedStudent) continue;
+
+    // Never steal a student already explicitly attributed to another personal account
+    if (
+      matchedStudent.lastInputByAccountId &&
+      toFirestoreDocId(matchedStudent.lastInputByAccountId, 'irap') !== accId
+    ) {
+      continue;
+    }
+    matchedStudent.lastInputByAccountId = accId;
+    matchedStudent.lastInputByUsername = acc.username;
+    accountsWithEntries.add(accId);
+    personalUpdatedStudentIds.add(matchedStudent.id);
+    summary.personalPulled += 1;
+  }
+
   // Compute complete class list across all sources so master settings/school.classes stays complete
   const existingSchoolData = schoolSnap?.exists()
     ? (schoolSnap.data() as Record<string, unknown>)

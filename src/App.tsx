@@ -151,6 +151,7 @@ import {
   AuthUser,
   GoogleSheetLinkConfig,
   InputRaporAccount,
+  InputRaporEntry,
   PrintOptions,
   ProvisionedCredential,
   ProvisionedWaliCredential,
@@ -164,11 +165,13 @@ import {
   PersonalSyncPacket,
   buildAccountRecordFromPacket,
   buildPersonalSyncPacket,
+  loadAllPersonalLocalBackups,
 } from './utils/personalSyncPacket';
 import {
   AppsScriptConfig,
   computeDatabaseSignature,
   loadAppsScriptConfig,
+  loadDatabaseFromAppsScript,
   saveAppsScriptConfig,
   syncDatabaseToAppsScript,
 } from './utils/appsScriptDatabase';
@@ -2195,10 +2198,98 @@ export default function App() {
           return retried ? fetchAdminBootstrap().catch(() => null) : null;
         });
       }
+      // Merge Express server snapshot + Google Sheets Apps Script snapshot + same-browser local backups
+      // so EVERY personal account record across all sources is pulled and saved permanently.
+      const combinedSchoolClasses = new Set<string>(databaseRef.current.school.classes ?? []);
+      const combinedAccountsMap = new Map<string, InputRaporAccount>();
+      const combinedStudentsMap = new Map<string, Student>();
+      const combinedEntriesMap = new Map<string, InputRaporEntry>();
+      const addSnapshotSource = (snap: Partial<SasDatabase> | null | undefined) => {
+        if (!snap) return;
+        for (const c of snap.school?.classes ?? []) {
+          if (c?.trim()) combinedSchoolClasses.add(c.trim());
+        }
+        for (const acc of snap.inputRaporAccounts ?? []) {
+          if (!acc?.id) continue;
+          if (!combinedAccountsMap.has(acc.id)) combinedAccountsMap.set(acc.id, acc);
+        }
+        for (const st of snap.students ?? []) {
+          if (!st?.id) continue;
+          const prev = combinedStudentsMap.get(st.id);
+          if (!prev) {
+            combinedStudentsMap.set(st.id, st);
+          } else {
+            const nextFinal = { ...(prev.finalScores ?? {}), ...(st.finalScores ?? {}) };
+            const nextNotes = { ...(prev.competencyNotes ?? {}), ...(st.competencyNotes ?? {}) };
+            const nextScores = { ...(prev.scores ?? {}), ...(st.scores ?? {}) };
+            combinedStudentsMap.set(st.id, {
+              ...prev,
+              ...st,
+              scores: nextScores,
+              ...(Object.keys(nextFinal).length > 0 ? { finalScores: nextFinal } : {}),
+              ...(Object.keys(nextNotes).length > 0 ? { competencyNotes: nextNotes } : {}),
+              lastInputByAccountId: st.lastInputByAccountId || prev.lastInputByAccountId,
+              lastInputByUsername: st.lastInputByUsername || prev.lastInputByUsername,
+            });
+          }
+        }
+        for (const entry of snap.inputRaporEntries ?? []) {
+          if (!entry?.studentId) continue;
+          const key = `${entry.accountId || entry.accountUsername || 'op'}__${entry.studentId}`;
+          const prev = combinedEntriesMap.get(key);
+          if (!prev || (entry.updatedAt ?? '') >= (prev.updatedAt ?? '')) {
+            combinedEntriesMap.set(key, entry);
+          }
+        }
+      };
+
+      addSnapshotSource(serverSnapshot);
+
+      const localBackups = loadAllPersonalLocalBackups();
+      if (localBackups.students.length > 0 || localBackups.inputRaporEntries.length > 0) {
+        addSnapshotSource({
+          school: { ...databaseRef.current.school, classes: localBackups.schoolClasses },
+          inputRaporAccounts: localBackups.inputRaporAccounts,
+          students: localBackups.students,
+          inputRaporEntries: localBackups.inputRaporEntries,
+        });
+      }
+
+      if (appsScriptConfig?.webAppUrl) {
+        try {
+          const remote = await loadDatabaseFromAppsScript(appsScriptConfig, databaseRef.current);
+          addSnapshotSource({
+            school: remote.database.school,
+            inputRaporAccounts: remote.database.inputRaporAccounts,
+            students: remote.database.students,
+            inputRaporEntries: remote.database.inputRaporEntries,
+          });
+        } catch (err) {
+          console.warn('Gagal menarik cadangan akun personal dari Google Sheets Apps Script:', err);
+        }
+      }
+
+      const combinedSnapshot: Partial<SasDatabase> | undefined =
+        combinedStudentsMap.size > 0 ||
+        combinedEntriesMap.size > 0 ||
+        combinedAccountsMap.size > 0
+          ? {
+              school: {
+                ...databaseRef.current.school,
+                classes: Array.from(combinedSchoolClasses).sort((a, b) => a.localeCompare(b)),
+              },
+              subjects: serverSnapshot?.subjects,
+              waliKelasAccounts: serverSnapshot?.waliKelasAccounts,
+              inputRaporAccounts: Array.from(combinedAccountsMap.values()),
+              students: Array.from(combinedStudentsMap.values()),
+              inputRaporEntries: Array.from(combinedEntriesMap.values()),
+            }
+          : serverSnapshot ?? undefined;
+
       const { syncAndBackfillOneToManyFirestore } = await loadFirestoreDb();
       const summary = await syncAndBackfillOneToManyFirestore(
         databaseRef.current,
-        serverSnapshot ?? undefined
+        combinedSnapshot
       );
       const nextDb = summary.mergedDb ?? databaseRef.current;
       if (summary.mergedDb) {

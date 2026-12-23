@@ -406,6 +406,63 @@ export function loadPersonalLocalBackup(username: string): LocalPersonalBackupSt
   }
 }
 
+export function loadAllPersonalLocalBackups(): {
+  inputRaporAccounts: InputRaporAccount[];
+  students: Student[];
+  inputRaporEntries: InputRaporEntry[];
+  schoolClasses: string[];
+} {
+  const accountsById = new Map<string, InputRaporAccount>();
+  const studentsById = new Map<string, Student>();
+  const entriesByKey = new Map<string, InputRaporEntry>();
+  const classesSet = new Set<string>();
+
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(LOCAL_BACKUP_PREFIX)) continue;
+      const uname = key.slice(LOCAL_BACKUP_PREFIX.length);
+      const backup = loadPersonalLocalBackup(uname);
+      if (!backup) continue;
+      const acc = backup.account;
+      accountsById.set(acc.id, {
+        id: acc.id,
+        username: acc.username,
+        email: '',
+        fullName: acc.fullName || acc.username,
+        note: 'Ditarik dari cadangan lokal browser',
+        active: true,
+        hasPassword: false,
+      });
+      for (const st of backup.students) {
+        if (st.kelas?.trim()) classesSet.add(st.kelas.trim());
+        studentsById.set(st.id, {
+          ...st,
+          lastInputByAccountId: st.lastInputByAccountId || acc.id,
+          lastInputByUsername: st.lastInputByUsername || acc.username,
+        });
+      }
+      for (const entry of backup.inputRaporEntries) {
+        if (entry.kelas?.trim()) classesSet.add(entry.kelas.trim());
+        const eKey = `${entry.accountId}__${entry.studentId}`;
+        const prev = entriesByKey.get(eKey);
+        if (!prev || (entry.updatedAt ?? '') >= (prev.updatedAt ?? '')) {
+          entriesByKey.set(eKey, entry);
+        }
+      }
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+
+  return {
+    inputRaporAccounts: Array.from(accountsById.values()),
+    students: Array.from(studentsById.values()),
+    inputRaporEntries: Array.from(entriesByKey.values()),
+    schoolClasses: Array.from(classesSet).sort((a, b) => a.localeCompare(b)),
+  };
+}
+
 export function savePersonalLocalBackup(
   account: PersonalSyncPacketAccount,
   student: Student,
