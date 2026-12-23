@@ -282,6 +282,36 @@
         "updatedAt"
       ]
     },
+    "AppsScriptIntegration": {
+      "title": "AppsScriptIntegration",
+      "description": "Singleton Google Apps Script Web App connection config (/integrations/appsScript), Admin-only.",
+      "type": "object",
+      "properties": {
+        "webAppUrl": {
+          "type": "string",
+          "minLength": 45,
+          "maxLength": 400,
+          "pattern": "^https://script\\.google\\.com/macros/s/[a-zA-Z0-9_\\-]+/exec$"
+        },
+        "secretKey": { "type": "string", "maxLength": 160 },
+        "autoSyncEnabled": { "type": "boolean" },
+        "spreadsheetTitle": { "type": "string", "maxLength": 160 },
+        "spreadsheetUrl": { "type": "string", "maxLength": 300 },
+        "lastSyncedAt": { "type": "string", "maxLength": 64 },
+        "lastSyncSummary": { "type": "string", "maxLength": 240 },
+        "lastSyncError": { "type": "string", "maxLength": 240 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "webAppUrl",
+        "secretKey",
+        "autoSyncEnabled",
+        "lastSyncedAt",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
     "AdminEmailInvite": {
       "title": "AdminEmailInvite",
       "description": "Delegated admin Google email invite keyed by lowercase email for multi-device/multi-operator access.",
@@ -593,7 +623,7 @@
     },
     "/integrations/{integrationId}": {
       "schema": { "$ref": "#/entities/GoogleSheetIntegration" },
-      "description": "Singleton Google Sheets integration link (/integrations/googleSheet)."
+      "description": "Singleton Google Sheets (/integrations/googleSheet) and Apps Script (/integrations/appsScript) integration links, Admin-only."
     },
     "/inputRaporAccounts/{accountId}": {
       "schema": { "$ref": "#/entities/InputRaporAccount" },

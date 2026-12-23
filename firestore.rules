@@ -361,6 +361,39 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidAppsScriptIntegration(data) {
+      return data.keys().hasAll([
+          'webAppUrl', 'secretKey', 'autoSyncEnabled', 'lastSyncedAt',
+          'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'webAppUrl', 'secretKey', 'autoSyncEnabled', 'spreadsheetTitle',
+          'spreadsheetUrl', 'lastSyncedAt', 'lastSyncSummary', 'lastSyncError',
+          'updatedByUid', 'updatedAt'
+        ])
+        && data.webAppUrl is string
+        && data.webAppUrl.size() >= 45
+        && data.webAppUrl.size() <= 400
+        && data.webAppUrl.matches('^https://script\\.google\\.com/macros/s/[a-zA-Z0-9_\\-]+/exec$')
+        && data.secretKey is string
+        && data.secretKey.size() <= 160
+        && data.autoSyncEnabled is bool
+        && (!data.keys().hasAny(['spreadsheetTitle']) || (data.spreadsheetTitle is string && data.spreadsheetTitle.size() <= 160))
+        && (!data.keys().hasAny(['spreadsheetUrl']) || (
+          data.spreadsheetUrl is string
+          && data.spreadsheetUrl.size() <= 300
+          && (data.spreadsheetUrl == '' || data.spreadsheetUrl.matches('^https://docs\\.google\\.com/spreadsheets/.*$'))
+        ))
+        && data.lastSyncedAt is string
+        && data.lastSyncedAt.size() <= 64
+        && (!data.keys().hasAny(['lastSyncSummary']) || (data.lastSyncSummary is string && data.lastSyncSummary.size() <= 240))
+        && (!data.keys().hasAny(['lastSyncError']) || (data.lastSyncError is string && data.lastSyncError.size() <= 240))
+        && data.updatedByUid is string
+        && data.updatedByUid == request.auth.uid
+        && data.updatedByUid.size() <= 128
+        && data.updatedAt == request.time;
+    }
+
     function isValidInputRaporAccount(data) {
       return data.keys().hasAll(['username', 'email', 'fullName', 'active', 'hasPassword', 'updatedAt'])
         && data.keys().hasOnly(['schoolId', 'username', 'email', 'fullName', 'note', 'active', 'hasPassword', 'updatedAt'])
@@ -895,15 +928,21 @@ service cloud.firestore {
       allow delete: if isValidEmailId(adminEmail) && isBootstrappedAdmin();
     }
 
-    // Linked Google Sheets integration config (singleton doc 'googleSheet', Admin-only)
+    // Linked Google Sheets & Apps Script integration configs (Admin-only)
     match /integrations/{integrationId} {
-      allow get: if isValidId(integrationId) && integrationId == 'googleSheet' && isAdmin();
+      allow get: if isValidId(integrationId)
+        && integrationId in ['googleSheet', 'appsScript']
+        && isAdmin();
       allow list: if false;
       allow create, update: if isValidId(integrationId)
-        && integrationId == 'googleSheet'
         && isAdmin()
-        && isValidGoogleSheetIntegration(incoming());
-      allow delete: if isValidId(integrationId) && integrationId == 'googleSheet' && isAdmin();
+        && (
+          (integrationId == 'googleSheet' && isValidGoogleSheetIntegration(incoming()))
+          || (integrationId == 'appsScript' && isValidAppsScriptIntegration(incoming()))
+        );
+      allow delete: if isValidId(integrationId)
+        && integrationId in ['googleSheet', 'appsScript']
+        && isAdmin();
     }
 
     // Many-to-Many Junction: Students <-> Subjects

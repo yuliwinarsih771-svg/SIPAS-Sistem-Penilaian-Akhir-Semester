@@ -470,7 +470,7 @@ export async function fetchInputRaporWorkspace(): Promise<{
 
 export async function createInputRaporStudentApi(
   student: Omit<Student, 'id'>
-): Promise<{ student: Student }> {
+): Promise<{ student: Student; sheetSynced?: boolean; sheetError?: string }> {
   return apiFetch('/api/input-rapor/students', {
     method: 'POST',
     body: JSON.stringify(student),
@@ -479,7 +479,7 @@ export async function createInputRaporStudentApi(
 
 export async function updateInputRaporStudentApi(
   student: Student
-): Promise<{ student: Student }> {
+): Promise<{ student: Student; sheetSynced?: boolean; sheetError?: string }> {
   return apiFetch(`/api/input-rapor/students/${encodeURIComponent(student.id)}`, {
     method: 'PUT',
     body: JSON.stringify(student),

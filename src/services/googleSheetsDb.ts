@@ -1,6 +1,9 @@
 import { setGoogleAccessToken } from '../firebaseAuth';
 import {
+  EkstrakurikulerItem,
   GoogleSheetLinkConfig,
+  InputRaporAccount,
+  InputRaporEntry,
   PrintOptions,
   SasDatabase,
   SchoolConfig,
@@ -22,8 +25,12 @@ export const SHEET_TABS = {
   SCHOOL: 'Sekolah & Cetak',
   SUBJECTS: 'Mata Pelajaran',
   WALI_ACCOUNTS: 'Akun Wali Kelas',
+  INPUT_ACCOUNTS: 'Akun Input Rapor',
   STUDENTS: 'Siswa & Absensi',
   SCORES: 'Nilai Sumatif',
+  FINAL_SCORES: 'Nilai Akhir & Kompetensi',
+  EKSKUL: 'Ekstrakurikuler',
+  PERSONAL_ENTRIES: 'Entri Rapor Personal',
 } as const;
 
 export interface SheetSyncSummary {
@@ -276,6 +283,8 @@ async function styleHeaderRows(
 function buildRowsFromDatabase(database: SasDatabase) {
   const { school, printOptions, subjects, students } = database;
   const waliAccounts = database.waliKelasAccounts ?? [];
+  const inputRaporAccounts = database.inputRaporAccounts ?? [];
+  const inputRaporEntries = database.inputRaporEntries ?? [];
   const subjectById = new Map(subjects.map((s) => [s.id, s]));
 
   const schoolRows: Array<Array<string | number>> = [
@@ -350,6 +359,58 @@ function buildRowsFromDatabase(database: SasDatabase) {
     ]),
   ];
 
+  const inputAccountMap = new Map<string, InputRaporAccount>();
+  for (const acc of inputRaporAccounts) {
+    if (!acc?.id && !acc?.username) continue;
+    const uname = (acc.username || '').trim().toLowerCase();
+    const aid = acc.id || `irap_${uname}`;
+    inputAccountMap.set(uname || aid, { ...acc, id: aid, username: uname || aid });
+  }
+  for (const en of inputRaporEntries) {
+    const uname = (en.accountUsername || '').trim().toLowerCase();
+    const aid = en.accountId || (uname ? `irap_${uname}` : '');
+    const key = uname || aid;
+    if (!key || inputAccountMap.has(key)) continue;
+    inputAccountMap.set(key, {
+      id: aid || key,
+      username: uname || aid,
+      email: '',
+      fullName: en.accountName || uname || aid,
+      note: 'Tercatat otomatis dari entri rapor personal',
+      active: true,
+      hasPassword: true,
+    });
+  }
+  for (const st of students) {
+    if (!st.lastInputByAccountId && !st.lastInputByUsername) continue;
+    const uname = (st.lastInputByUsername || '').trim().toLowerCase();
+    const aid = st.lastInputByAccountId || (uname ? `irap_${uname}` : '');
+    const key = uname || aid;
+    if (!key || inputAccountMap.has(key)) continue;
+    inputAccountMap.set(key, {
+      id: aid || key,
+      username: uname || aid,
+      email: '',
+      fullName: uname || aid,
+      note: 'Tercatat otomatis dari data siswa personal',
+      active: true,
+      hasPassword: true,
+    });
+  }
+
+  const inputAccountRows: Array<Array<string | number>> = [
+    ['ID Akun', 'Username', 'Email Google', 'Nama Lengkap', 'Catatan', 'Aktif', 'Password Aktif'],
+    ...Array.from(inputAccountMap.values()).map((a) => [
+      a.id,
+      a.username ?? '',
+      a.email ?? '',
+      a.fullName ?? '',
+      a.note ?? '',
+      a.active === false ? 'TIDAK' : 'YA',
+      a.hasPassword ? 'YA' : 'TIDAK',
+    ]),
+  ];
+
   const studentRows: Array<Array<string | number>> = [
     [
       'ID Siswa',
@@ -367,6 +428,10 @@ function buildRowsFromDatabase(database: SasDatabase) {
       'Tanpa Keterangan',
       'Catatan Wali Kelas',
       'Mapel Diikuti (JSON)',
+      'Kokurikuler',
+      'Tanggapan Orang Tua',
+      'ID Input Terakhir',
+      'Username Input Terakhir',
     ],
     ...students.map((st) => [
       st.id,
@@ -384,6 +449,10 @@ function buildRowsFromDatabase(database: SasDatabase) {
       Math.max(0, Number(st.attendance?.tanpaKeterangan) || 0),
       st.catatan ?? '',
       JSON.stringify(st.enrolledSubjectIds ?? []),
+      st.kokurikuler ?? '',
+      st.tanggapanOrangTua ?? '',
+      st.lastInputByAccountId ?? '',
+      st.lastInputByUsername ?? '',
     ]),
   ];
 
@@ -425,12 +494,119 @@ function buildRowsFromDatabase(database: SasDatabase) {
     }
   }
 
+  const finalRows: Array<Array<string | number>> = [
+    ['ID Siswa', 'Nama Siswa', 'Kelas', 'ID Mapel', 'Nama Mapel', 'Nilai Akhir', 'Capaian Kompetensi'],
+  ];
+  const ekskulRows: Array<Array<string | number>> = [
+    ['ID Siswa', 'Nama Siswa', 'Kelas', 'No', 'Nama Ekstrakurikuler', 'Keterangan'],
+  ];
+  for (const st of students) {
+    const fKeys = new Set([
+      ...Object.keys(st.finalScores ?? {}),
+      ...Object.keys(st.competencyNotes ?? {}),
+    ]);
+    for (const subId of fKeys) {
+      const rawVal = st.finalScores?.[subId];
+      const hasVal = typeof rawVal === 'number' && Number.isFinite(rawVal);
+      const note = st.competencyNotes?.[subId] ?? '';
+      if (!hasVal && !note.trim()) continue;
+      finalRows.push([
+        st.id,
+        st.name ?? '',
+        st.kelas ?? school.kelas ?? '',
+        subId,
+        subjectById.get(subId)?.name ?? subId,
+        hasVal ? rawVal : '',
+        note,
+      ]);
+    }
+    (st.ekstrakurikuler ?? []).forEach((item, idx) => {
+      if (!item?.name?.trim() && !item?.description?.trim()) return;
+      ekskulRows.push([
+        st.id,
+        st.name ?? '',
+        st.kelas ?? school.kelas ?? '',
+        idx + 1,
+        item.name ?? '',
+        item.description ?? '',
+      ]);
+    });
+  }
+
+  const personalEntryMap = new Map<string, InputRaporEntry>();
+  for (const en of inputRaporEntries) {
+    if (!en?.studentId) continue;
+    const key = `${(en.accountUsername || en.accountId || '').toLowerCase()}__${en.studentId}`;
+    const prev = personalEntryMap.get(key);
+    if (!prev || (en.updatedAt ?? '') >= (prev.updatedAt ?? '')) {
+      personalEntryMap.set(key, en);
+    }
+  }
+  const personalRows: Array<Array<string | number>> = [
+    [
+      'ID Entri',
+      'ID Akun',
+      'Username Akun',
+      'Nama Akun',
+      'ID Siswa',
+      'Nama Siswa',
+      'NIS',
+      'NISN',
+      'Kelas',
+      'Semester',
+      'Tahun Pelajaran',
+      'Jml Mapel Terisi',
+      'Rerata Nilai Akhir',
+      'Kokurikuler',
+      'Tanggapan Orang Tua',
+      'Sakit',
+      'Izin',
+      'Tanpa Keterangan',
+      'Catatan',
+      'Sumber',
+      'Diperbarui',
+      'Nilai Mapel (JSON)',
+      'Ekstrakurikuler (JSON)',
+      'Mapel Diikuti (JSON)',
+    ],
+    ...Array.from(personalEntryMap.values()).map((en) => [
+      en.id,
+      en.accountId ?? '',
+      en.accountUsername ?? '',
+      en.accountName ?? '',
+      en.studentId,
+      en.studentName ?? '',
+      en.nis ?? '',
+      en.nisn ?? '',
+      en.kelas ?? '',
+      en.semester ?? '',
+      en.tahunPelajaran ?? '',
+      Number(en.filledSubjectsCount) || 0,
+      en.averageFinalScore !== undefined ? Number(en.averageFinalScore) : '',
+      en.kokurikuler ?? '',
+      en.tanggapanOrangTua ?? '',
+      Math.max(0, Number(en.sakit) || 0),
+      Math.max(0, Number(en.izin) || 0),
+      Math.max(0, Number(en.tanpaKeterangan) || 0),
+      en.catatan ?? '',
+      en.source ?? 'manual',
+      en.updatedAt ?? '',
+      JSON.stringify(en.subjectEntries ?? []).slice(0, 49000),
+      JSON.stringify(en.ekstrakurikuler ?? []).slice(0, 49000),
+      JSON.stringify(en.enrolledSubjectIds ?? []).slice(0, 49000),
+    ]),
+  ];
+
   return {
     schoolRows,
     subjectRows,
     waliRows,
+    inputAccountRows,
     studentRows,
     scoreRows,
+    finalRows,
+    ekskulRows,
+    personalRows,
     scoreEntriesCount,
   };
 }
@@ -471,8 +647,18 @@ export async function syncDatabaseToGoogleSheet(
     spreadsheetId
   );
 
-  const { schoolRows, subjectRows, waliRows, studentRows, scoreRows, scoreEntriesCount } =
-    buildRowsFromDatabase(database);
+  const {
+    schoolRows,
+    subjectRows,
+    waliRows,
+    inputAccountRows,
+    studentRows,
+    scoreRows,
+    finalRows,
+    ekskulRows,
+    personalRows,
+    scoreEntriesCount,
+  } = buildRowsFromDatabase(database);
 
   const tabRanges = Object.values(SHEET_TABS).map((tab) => `${quoteSheetTitle(tab)}!A:Z`);
   await sheetsFetch(
@@ -490,13 +676,17 @@ export async function syncDatabaseToGoogleSheet(
     {
       method: 'POST',
       body: JSON.stringify({
-        valueInputOption: 'USER_ENTERED',
+        valueInputOption: 'RAW',
         data: [
           { range: `${quoteSheetTitle(SHEET_TABS.SCHOOL)}!A1`, values: schoolRows },
           { range: `${quoteSheetTitle(SHEET_TABS.SUBJECTS)}!A1`, values: subjectRows },
           { range: `${quoteSheetTitle(SHEET_TABS.WALI_ACCOUNTS)}!A1`, values: waliRows },
+          { range: `${quoteSheetTitle(SHEET_TABS.INPUT_ACCOUNTS)}!A1`, values: inputAccountRows },
           { range: `${quoteSheetTitle(SHEET_TABS.STUDENTS)}!A1`, values: studentRows },
           { range: `${quoteSheetTitle(SHEET_TABS.SCORES)}!A1`, values: scoreRows },
+          { range: `${quoteSheetTitle(SHEET_TABS.FINAL_SCORES)}!A1`, values: finalRows },
+          { range: `${quoteSheetTitle(SHEET_TABS.EKSKUL)}!A1`, values: ekskulRows },
+          { range: `${quoteSheetTitle(SHEET_TABS.PERSONAL_ENTRIES)}!A1`, values: personalRows },
         ],
       }),
     }
@@ -708,6 +898,50 @@ export async function loadDatabaseFromGoogleSheet(
     scoreEntriesCount += 1;
   }
 
+  const finalScoresByStudent = new Map<string, Record<string, number>>();
+  const notesByStudent = new Map<string, Record<string, string>>();
+  for (const row of (valuesByTab.get(SHEET_TABS.FINAL_SCORES) ?? []).slice(1)) {
+    const sid = String(row[0] ?? '').trim();
+    const subId = String(row[3] ?? '').trim();
+    if (!sid || !subId) continue;
+    const rawVal = row[5];
+    if (rawVal !== undefined && String(rawVal).trim() !== '' && Number.isFinite(Number(rawVal))) {
+      if (!finalScoresByStudent.has(sid)) finalScoresByStudent.set(sid, {});
+      finalScoresByStudent.get(sid)![subId] = Number(rawVal);
+    }
+    const note = String(row[6] ?? '').trim();
+    if (note) {
+      if (!notesByStudent.has(sid)) notesByStudent.set(sid, {});
+      notesByStudent.get(sid)![subId] = note;
+    }
+  }
+
+  const ekskulByStudent = new Map<string, EkstrakurikulerItem[]>();
+  for (const row of (valuesByTab.get(SHEET_TABS.EKSKUL) ?? []).slice(1)) {
+    const sid = String(row[0] ?? '').trim();
+    const name = String(row[4] ?? '').trim();
+    const description = String(row[5] ?? '').trim();
+    if (!sid || (!name && !description)) continue;
+    if (!ekskulByStudent.has(sid)) ekskulByStudent.set(sid, []);
+    ekskulByStudent.get(sid)!.push({ name, description });
+  }
+
+  const inputRaporAccounts: InputRaporAccount[] = [];
+  for (const row of (valuesByTab.get(SHEET_TABS.INPUT_ACCOUNTS) ?? []).slice(1)) {
+    const rawId = String(row[0] ?? '').trim();
+    const uname = String(row[1] ?? '').trim().toLowerCase();
+    if (!rawId && !uname) continue;
+    inputRaporAccounts.push({
+      id: rawId || `irap_${uname}`,
+      username: uname || rawId,
+      email: String(row[2] ?? '').trim().toLowerCase(),
+      fullName: String(row[3] ?? '').trim() || uname || rawId,
+      note: String(row[4] ?? '').trim(),
+      active: parseBooleanCell(row[5], true),
+      hasPassword: parseBooleanCell(row[6], false),
+    });
+  }
+
   // 5. Parse Students
   const defaultEnrolled = subjects.map((s) => s.id);
   const students: Student[] = [];
@@ -716,6 +950,9 @@ export async function loadDatabaseFromGoogleSheet(
     const name = String(row[1] ?? '').trim();
     if (!id || !name) continue;
     const enrolled = parseJsonStringArray(row[14]);
+    const finalScores = finalScoresByStudent.get(id);
+    const competencyNotes = notesByStudent.get(id);
+    const ekstrakurikuler = ekskulByStudent.get(id);
     students.push({
       id,
       name,
@@ -735,6 +972,67 @@ export async function loadDatabaseFromGoogleSheet(
       catatan: String(row[13] ?? '').trim(),
       enrolledSubjectIds: enrolled.length > 0 ? enrolled : [...defaultEnrolled],
       scores: scoresByStudent.get(id) ?? {},
+      ...(finalScores && Object.keys(finalScores).length > 0 ? { finalScores } : {}),
+      ...(competencyNotes && Object.keys(competencyNotes).length > 0 ? { competencyNotes } : {}),
+      ...(String(row[15] ?? '').trim() ? { kokurikuler: String(row[15]).trim() } : {}),
+      ...(String(row[16] ?? '').trim() ? { tanggapanOrangTua: String(row[16]).trim() } : {}),
+      ...(ekstrakurikuler && ekstrakurikuler.length > 0 ? { ekstrakurikuler } : {}),
+      ...(String(row[17] ?? '').trim() ? { lastInputByAccountId: String(row[17]).trim() } : {}),
+      ...(String(row[18] ?? '').trim() ? { lastInputByUsername: String(row[18]).trim() } : {}),
+    });
+  }
+
+  const inputRaporEntries: InputRaporEntry[] = [];
+  for (const row of (valuesByTab.get(SHEET_TABS.PERSONAL_ENTRIES) ?? []).slice(1)) {
+    const stuId = String(row[4] ?? '').trim();
+    if (!stuId) continue;
+    const accId = String(row[1] ?? '').trim();
+    const accUser = String(row[2] ?? '').trim();
+    const rawSubEntries = row[21];
+    const rawEkskul = row[22];
+    let subjectEntries: InputRaporEntry['subjectEntries'];
+    let ekstrakurikuler: EkstrakurikulerItem[] | undefined;
+    try {
+      const parsed = rawSubEntries ? JSON.parse(rawSubEntries) : [];
+      if (Array.isArray(parsed) && parsed.length > 0) subjectEntries = parsed;
+    } catch {
+      // ignore invalid json
+    }
+    try {
+      const parsed = rawEkskul ? JSON.parse(rawEkskul) : [];
+      if (Array.isArray(parsed) && parsed.length > 0) ekstrakurikuler = parsed;
+    } catch {
+      // ignore invalid json
+    }
+    const avgRaw = row[12];
+    const sourceRaw = String(row[19] ?? 'manual').trim();
+    inputRaporEntries.push({
+      id: String(row[0] ?? '').trim() || `${accId || accUser || 'op'}__${stuId}`,
+      accountId: accId || (accUser ? `irap_${accUser.toLowerCase()}` : ''),
+      accountUsername: accUser,
+      accountName: String(row[3] ?? '').trim(),
+      studentId: stuId,
+      studentName: String(row[5] ?? '').trim(),
+      nis: String(row[6] ?? '').trim(),
+      ...(String(row[7] ?? '').trim() ? { nisn: String(row[7]).trim() } : {}),
+      kelas: String(row[8] ?? '').trim(),
+      ...(String(row[9] ?? '').trim() ? { semester: String(row[9]).trim() } : {}),
+      ...(String(row[10] ?? '').trim() ? { tahunPelajaran: String(row[10]).trim() } : {}),
+      filledSubjectsCount: Math.max(0, Number(row[11]) || 0),
+      ...(avgRaw !== undefined && String(avgRaw).trim() !== '' && Number.isFinite(Number(avgRaw))
+        ? { averageFinalScore: Number(avgRaw) }
+        : {}),
+      ...(String(row[13] ?? '').trim() ? { kokurikuler: String(row[13]).trim() } : {}),
+      ...(String(row[14] ?? '').trim() ? { tanggapanOrangTua: String(row[14]).trim() } : {}),
+      sakit: Math.max(0, Number(row[15]) || 0),
+      izin: Math.max(0, Number(row[16]) || 0),
+      tanpaKeterangan: Math.max(0, Number(row[17]) || 0),
+      catatan: String(row[18] ?? '').trim(),
+      source: sourceRaw === 'import' || sourceRaw === 'sync' ? sourceRaw : 'manual',
+      ...(String(row[20] ?? '').trim() ? { updatedAt: String(row[20]).trim() } : {}),
+      ...(subjectEntries ? { subjectEntries } : {}),
+      ...(ekstrakurikuler ? { ekstrakurikuler } : {}),
+      ...(row[23] ? { enrolledSubjectIds: parseJsonStringArray(row[23]) } : {}),
     });
   }
 
@@ -744,6 +1042,8 @@ export async function loadDatabaseFromGoogleSheet(
     subjects: subjects.length > 0 ? subjects : fallbackDb.subjects,
     students,
     waliKelasAccounts,
+    inputRaporAccounts,
+    inputRaporEntries,
   };
 
   saveGoogleSheetConfig({

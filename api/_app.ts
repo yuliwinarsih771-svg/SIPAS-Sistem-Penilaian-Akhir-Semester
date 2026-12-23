@@ -2159,7 +2159,7 @@ export function createApiApp(): Express {
   app.post(
     '/api/input-rapor/students',
     requireAuth,
-    (req: AuthenticatedRequest, res: Response) => {
+    async (req: AuthenticatedRequest, res: Response) => {
       const authUser = req.authUser!;
       if (authUser.role !== 'input_rapor' && authUser.role !== 'admin') {
         res.status(403).json({ error: 'Akses ditolak. Khusus akun Input Data Rapor Jadi.' });
@@ -2264,24 +2264,32 @@ export function createApiApp(): Express {
       store.pendingInputRaporStudents = pending;
 
       writeStore(store);
+      let sheetSynced = false;
+      let sheetError: string | undefined;
       if (store.appsScriptConfig?.webAppUrl) {
         const latestEntries = (store.inputRaporEntries ?? []).filter(
           (e) => e.studentId === newStudent.id && (!operatorMeta || e.accountId === operatorMeta.id)
         );
-        void relayPersonalDataToAppsScript({
+        const relayRes = await relayPersonalDataToAppsScript({
           accountMeta: operatorMeta,
           students: [newStudent],
           entries: latestEntries,
-        }).catch(() => {});
+        });
+        sheetSynced = relayRes.synced;
+        sheetError = relayRes.error;
       }
-      res.json({ student: newStudent });
+      res.json({
+        student: newStudent,
+        sheetSynced,
+        ...(sheetError ? { sheetError } : {}),
+      });
     }
   );
 
   app.put(
     '/api/input-rapor/students/:studentId',
     requireAuth,
-    (req: AuthenticatedRequest, res: Response) => {
+    async (req: AuthenticatedRequest, res: Response) => {
       const authUser = req.authUser!;
       if (authUser.role !== 'input_rapor' && authUser.role !== 'admin') {
         res.status(403).json({ error: 'Akses ditolak. Khusus akun Input Data Rapor Jadi.' });
@@ -2413,18 +2421,26 @@ export function createApiApp(): Express {
       store.pendingInputRaporStudents = pending;
 
       writeStore(store);
+      let sheetSynced = false;
+      let sheetError: string | undefined;
       if (store.appsScriptConfig?.webAppUrl) {
         const latestEntries = (store.inputRaporEntries ?? []).filter(
           (e) =>
             e.studentId === updatedStudent.id && (!operatorMeta || e.accountId === operatorMeta.id)
         );
-        void relayPersonalDataToAppsScript({
+        const relayRes = await relayPersonalDataToAppsScript({
           accountMeta: operatorMeta,
           students: [updatedStudent],
           entries: latestEntries,
-        }).catch(() => {});
+        });
+        sheetSynced = relayRes.synced;
+        sheetError = relayRes.error;
       }
-      res.json({ student: updatedStudent });
+      res.json({
+        student: updatedStudent,
+        sheetSynced,
+        ...(sheetError ? { sheetError } : {}),
+      });
     }
   );
 

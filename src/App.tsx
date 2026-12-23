@@ -242,6 +242,7 @@ export default function App() {
   const [syncingAllDb, setSyncingAllDb] = useState(false);
   const [syncDbBanner, setSyncDbBanner] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const hasCheckedSheetMigrationRef = useRef(false);
+  const hasCheckedAppsScriptMigrationRef = useRef(false);
   const hasFlushedPendingScoresRef = useRef(false);
   const hasRunOneToManyBackfillRef = useRef(false);
   const flushInFlightRef = useRef(false);
@@ -348,6 +349,7 @@ export default function App() {
   const subjectsSavePromiseRef = useRef<Promise<void> | null>(null);
   const firestoreUnsubRef = useRef<(() => void) | null>(null);
   const sheetUnsubRef = useRef<(() => void) | null>(null);
+  const appsScriptUnsubRef = useRef<(() => void) | null>(null);
   const adminEmailsUnsubRef = useRef<(() => void) | null>(null);
   const databaseRef = useRef<SasDatabase>(database);
   databaseRef.current = database;
@@ -358,6 +360,8 @@ export default function App() {
       firestoreUnsubRef.current = null;
       sheetUnsubRef.current?.();
       sheetUnsubRef.current = null;
+      appsScriptUnsubRef.current?.();
+      appsScriptUnsubRef.current = null;
       adminEmailsUnsubRef.current?.();
       adminEmailsUnsubRef.current = null;
       setAdminEmailInvites([]);
@@ -461,7 +465,13 @@ export default function App() {
               subscribeTeacherDatabase,
               subscribeWaliKelasDatabase,
             },
-            { saveGoogleSheetConfigFirestore, subscribeGoogleSheetConfigFirestore },
+            {
+              clearAppsScriptConfigFirestore,
+              saveAppsScriptConfigFirestore,
+              saveGoogleSheetConfigFirestore,
+              subscribeAppsScriptConfigFirestore,
+              subscribeGoogleSheetConfigFirestore,
+            },
           ] = await Promise.all([loadFirestoreDb(), loadGoogleSheetCloudLink()]);
           if (cancelled) return;
 
@@ -471,9 +481,11 @@ export default function App() {
             if (cancelled) return;
             firestoreUnsubRef.current?.();
             sheetUnsubRef.current?.();
+            appsScriptUnsubRef.current?.();
             adminEmailsUnsubRef.current?.();
             adminEmailsUnsubRef.current = null;
             hasCheckedSheetMigrationRef.current = false;
+            hasCheckedAppsScriptMigrationRef.current = false;
 
             firestoreUnsubRef.current = subscribeAdminDatabase(
               DEFAULT_DATABASE,
@@ -523,7 +535,51 @@ export default function App() {
               }
             );
 
-            void syncAppsScriptConfigFromServer(true);
+            void clearAppsScriptConfigFirestore;
+            appsScriptUnsubRef.current = subscribeAppsScriptConfigFirestore(
+              async (cloudCfg) => {
+                if (cancelled) return;
+                if (cloudCfg?.webAppUrl) {
+                  hasCheckedAppsScriptMigrationRef.current = true;
+                  setAppsScriptConfig(cloudCfg);
+                  saveAppsScriptConfig(cloudCfg);
+                  // Immediately mirror to Express server so personal accounts on this host relay to Google Sheets
+                  await runWithAdminServerAuth(() => saveAppsScriptConfigApi(cloudCfg)).catch(
+                    () => {}
+                  );
+                  return;
+                }
+                if (!hasCheckedAppsScriptMigrationRef.current) {
+                  hasCheckedAppsScriptMigrationRef.current = true;
+                  const localCfg = loadAppsScriptConfig();
+                  if (localCfg?.webAppUrl) {
+                    setAppsScriptConfig(localCfg);
+                    await saveAppsScriptConfigFirestore(localCfg).catch(() => {});
+                    await runWithAdminServerAuth(() => saveAppsScriptConfigApi(localCfg)).catch(
+                      () => {}
+                    );
+                    return;
+                  }
+                  const serverRes = await runWithAdminServerAuth(() =>
+                    fetchAppsScriptConfigApi()
+                  ).catch(() => null);
+                  if (serverRes?.appsScriptConfig?.webAppUrl && !cancelled) {
+                    setAppsScriptConfig(serverRes.appsScriptConfig);
+                    saveAppsScriptConfig(serverRes.appsScriptConfig);
+                    await saveAppsScriptConfigFirestore(serverRes.appsScriptConfig).catch(() => {});
+                    return;
+                  }
+                  return;
+                }
+                setAppsScriptConfig(null);
+                saveAppsScriptConfig(null);
+              },
+              () => {
+                if (!cancelled) {
+                  void syncAppsScriptConfigFromServer(true);
+                }
+              }
+            );
 
             if (authUser.email?.trim().toLowerCase() === PRIMARY_ADMIN_EMAIL) {
               adminEmailsUnsubRef.current = subscribeAdminEmailsFirestore(
@@ -3572,11 +3628,25 @@ export default function App() {
                     lastAppsScriptSigRef.current = computeDatabaseSignature(databaseRef.current);
                   }
                   if (next?.webAppUrl) {
+                    if (isCloudMode) {
+                      void loadGoogleSheetCloudLink()
+                        .then(({ saveAppsScriptConfigFirestore }) =>
+                          saveAppsScriptConfigFirestore(next)
+                        )
+                        .catch(() => {});
+                    }
                     void (isCloudMode
                       ? runWithAdminServerAuth(() => saveAppsScriptConfigApi(next))
                       : saveAppsScriptConfigApi(next)
                     ).catch(() => {});
                   } else {
+                    if (isCloudMode) {
+                      void loadGoogleSheetCloudLink()
+                        .then(({ clearAppsScriptConfigFirestore }) =>
+                          clearAppsScriptConfigFirestore()
+                        )
+                        .catch(() => {});
+                    }
                     void (isCloudMode
                       ? runWithAdminServerAuth(() => clearAppsScriptConfigApi())
                       : clearAppsScriptConfigApi()

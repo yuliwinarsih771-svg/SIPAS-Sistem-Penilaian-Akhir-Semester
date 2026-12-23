@@ -339,23 +339,39 @@ function isAuthorized(providedKey) {
   return String(providedKey || '').trim() === SECRET_KEY;
 }
 
+function sanitizeSheetCell(val) {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number') {
+    return isFinite(val) ? val : '';
+  }
+  if (typeof val === 'boolean') return val ? 'YA' : 'TIDAK';
+  let s = String(val);
+  if (s.length > 49000) {
+    s = s.slice(0, 49000);
+  }
+  // Protect formulas & preserve leading zeros on NIS/NISN-like strings
+  if (/^[=+\-@\t\r]/.test(s) || /^0\d+$/.test(s)) {
+    return "'" + s;
+  }
+  return s;
+}
+
 function writeTab(ss, tabName, rows) {
   let sh = ss.getSheetByName(tabName);
   if (!sh) {
     sh = ss.insertSheet(tabName);
   }
   const headers = TAB_HEADERS[tabName];
-  const allRows = [headers, ...(rows || [])];
+  const safeRows = (rows || []).map((r) => {
+    const padded = r.slice(0, headers.length).map(sanitizeSheetCell);
+    while (padded.length < headers.length) padded.push('');
+    return padded;
+  });
+  const allRows = [headers, ...safeRows];
 
   sh.clearContents();
   if (allRows.length > 0 && headers.length > 0) {
-    sh.getRange(1, 1, allRows.length, headers.length).setValues(
-      allRows.map((r) => {
-        const padded = r.slice(0, headers.length);
-        while (padded.length < headers.length) padded.push('');
-        return padded;
-      })
-    );
+    sh.getRange(1, 1, allRows.length, headers.length).setValues(allRows);
   }
   styleHeader(sh, headers.length);
   sh.setFrozenRows(1);
@@ -576,16 +592,67 @@ function syncFullDatabaseToSheet(ss, db, source) {
   ]);
   writeTab(ss, TABS.WALI, waliRows);
 
-  // 5. Akun Input Rapor
-  const inputAccountRows = inputAccounts.map((a) => [
-    a.id || '',
-    a.username || '',
-    a.email || '',
-    a.fullName || '',
-    a.note || '',
-    a.active === false ? 'TIDAK' : 'YA',
-    a.hasPassword ? 'YA' : 'TIDAK',
-  ]);
+  // 5. Akun Input Rapor (pastikan akun yang disebut di siswa/entri personal ikut tercatat)
+  const mergedInputAccountMap = {};
+  inputAccounts.forEach((a) => {
+    if (!a || (!a.id && !a.username)) return;
+    const uname = String(a.username || '').trim().toLowerCase();
+    const aid = String(a.id || ('irap_' + uname)).trim();
+    const key = uname || aid;
+    mergedInputAccountMap[key] = {
+      id: aid,
+      username: uname || aid,
+      email: a.email || '',
+      fullName: a.fullName || uname || aid,
+      note: a.note || '',
+      active: a.active !== false,
+      hasPassword: Boolean(a.hasPassword),
+    };
+  });
+  personalEntries.forEach((en) => {
+    if (!en) return;
+    const uname = String(en.accountUsername || '').trim().toLowerCase();
+    const aid = String(en.accountId || (uname ? 'irap_' + uname : '')).trim();
+    const key = uname || aid;
+    if (!key || mergedInputAccountMap[key]) return;
+    mergedInputAccountMap[key] = {
+      id: aid || key,
+      username: uname || aid,
+      email: '',
+      fullName: en.accountName || uname || aid,
+      note: 'Tercatat otomatis dari entri rapor personal',
+      active: true,
+      hasPassword: true,
+    };
+  });
+  students.forEach((st) => {
+    if (!st || (!st.lastInputByAccountId && !st.lastInputByUsername)) return;
+    const uname = String(st.lastInputByUsername || '').trim().toLowerCase();
+    const aid = String(st.lastInputByAccountId || (uname ? 'irap_' + uname : '')).trim();
+    const key = uname || aid;
+    if (!key || mergedInputAccountMap[key]) return;
+    mergedInputAccountMap[key] = {
+      id: aid || key,
+      username: uname || aid,
+      email: '',
+      fullName: uname || aid,
+      note: 'Tercatat otomatis dari data siswa personal',
+      active: true,
+      hasPassword: true,
+    };
+  });
+  const inputAccountRows = Object.keys(mergedInputAccountMap).map((k) => {
+    const a = mergedInputAccountMap[k];
+    return [
+      a.id || '',
+      a.username || '',
+      a.email || '',
+      a.fullName || '',
+      a.note || '',
+      a.active === false ? 'TIDAK' : 'YA',
+      a.hasPassword ? 'YA' : 'TIDAK',
+    ];
+  });
   writeTab(ss, TABS.INPUT_ACCOUNTS, inputAccountRows);
 
   // 6. Siswa & Absensi
@@ -678,35 +745,107 @@ function syncFullDatabaseToSheet(ss, db, source) {
   writeTab(ss, TABS.FINAL, finalRows);
   writeTab(ss, TABS.EKSKUL, ekskulRows);
 
-  // 10. Entri Rapor Personal
-  const personalRows = personalEntries.map((en) => [
-    en.id || '',
-    en.accountId || '',
-    en.accountUsername || '',
-    en.accountName || '',
-    en.studentId || '',
-    en.studentName || '',
-    en.nis || '',
-    en.nisn || '',
-    en.kelas || '',
-    en.semester || '',
-    en.tahunPelajaran || '',
-    Number(en.filledSubjectsCount) || 0,
-    en.averageFinalScore !== undefined && en.averageFinalScore !== null
-      ? Number(en.averageFinalScore)
-      : '',
-    en.kokurikuler || '',
-    en.tanggapanOrangTua || '',
-    Number(en.sakit) || 0,
-    Number(en.izin) || 0,
-    Number(en.tanpaKeterangan) || 0,
-    en.catatan || '',
-    en.source || 'manual',
-    en.updatedAt || '',
-    JSON.stringify(en.subjectEntries || []),
-    JSON.stringify(en.ekstrakurikuler || []),
-    JSON.stringify(en.enrolledSubjectIds || []),
-  ]);
+  // 10. Entri Rapor Personal (lengkapi otomatis dari siswa yang sudah beratribusi akun personal)
+  const mergedPersonalEntryMap = {};
+  personalEntries.forEach((en) => {
+    if (!en || !en.studentId) return;
+    const accKey = String(en.accountUsername || en.accountId || '').trim().toLowerCase();
+    const eKey = accKey + '__' + String(en.studentId).trim();
+    const prev = mergedPersonalEntryMap[eKey];
+    if (!prev || String(en.updatedAt || '') >= String(prev.updatedAt || '')) {
+      mergedPersonalEntryMap[eKey] = en;
+    }
+  });
+  students.forEach((st) => {
+    if (!st || !st.id || (!st.lastInputByAccountId && !st.lastInputByUsername)) return;
+    const uname = String(st.lastInputByUsername || '').trim().toLowerCase();
+    const accMeta = mergedInputAccountMap[uname] || mergedInputAccountMap[st.lastInputByAccountId] || null;
+    const accId = (accMeta && accMeta.id) || String(st.lastInputByAccountId || ('irap_' + uname)).trim();
+    const accUser = (accMeta && accMeta.username) || uname || accId;
+    const eKey = accUser.toLowerCase() + '__' + String(st.id).trim();
+    if (mergedPersonalEntryMap[eKey]) return;
+    const fScores = st.finalScores || {};
+    const cNotes = st.competencyNotes || {};
+    const subKeysObj = {};
+    Object.keys(fScores).forEach((k) => (subKeysObj[k] = true));
+    Object.keys(cNotes).forEach((k) => (subKeysObj[k] = true));
+    const subEntries = [];
+    let sum = 0;
+    let cnt = 0;
+    Object.keys(subKeysObj).forEach((subId) => {
+      const val = fScores[subId];
+      const hasVal = typeof val === 'number' && !isNaN(val);
+      const note = cNotes[subId] || '';
+      if (!hasVal && !String(note).trim()) return;
+      if (hasVal) {
+        sum += val;
+        cnt += 1;
+      }
+      subEntries.push({
+        subjectId: subId,
+        subjectName: (subjectById[subId] && subjectById[subId].name) || subId,
+        ...(hasVal ? { finalScore: val } : {}),
+        competencyNote: String(note || ''),
+      });
+    });
+    mergedPersonalEntryMap[eKey] = {
+      id: accId + '__' + st.id,
+      accountId: accId,
+      accountUsername: accUser,
+      accountName: (accMeta && accMeta.fullName) || accUser,
+      studentId: st.id,
+      studentName: st.name || '',
+      nis: st.nis || '',
+      nisn: st.nisn || '',
+      kelas: st.kelas || school.kelas || '',
+      semester: st.semester || school.semester || '',
+      tahunPelajaran: st.tahunPelajaran || school.tahunPelajaran || '',
+      filledSubjectsCount: subEntries.length,
+      averageFinalScore: cnt > 0 ? Number((sum / cnt).toFixed(2)) : undefined,
+      kokurikuler: st.kokurikuler || '',
+      tanggapanOrangTua: st.tanggapanOrangTua || '',
+      sakit: Number(st.attendance && st.attendance.sakit) || 0,
+      izin: Number(st.attendance && st.attendance.izin) || 0,
+      tanpaKeterangan: Number(st.attendance && st.attendance.tanpaKeterangan) || 0,
+      catatan: st.catatan || '',
+      source: 'sync',
+      updatedAt: nowIso,
+      subjectEntries: subEntries,
+      ekstrakurikuler: Array.isArray(st.ekstrakurikuler) ? st.ekstrakurikuler : [],
+      enrolledSubjectIds: Array.isArray(st.enrolledSubjectIds) ? st.enrolledSubjectIds : [],
+    };
+  });
+  const personalRows = Object.keys(mergedPersonalEntryMap).map((k) => {
+    const en = mergedPersonalEntryMap[k];
+    return [
+      en.id || (en.accountId + '__' + en.studentId),
+      en.accountId || '',
+      en.accountUsername || '',
+      en.accountName || '',
+      en.studentId || '',
+      en.studentName || '',
+      en.nis || '',
+      en.nisn || '',
+      en.kelas || '',
+      en.semester || '',
+      en.tahunPelajaran || '',
+      Number(en.filledSubjectsCount) || 0,
+      en.averageFinalScore !== undefined && en.averageFinalScore !== null
+        ? Number(en.averageFinalScore)
+        : '',
+      en.kokurikuler || '',
+      en.tanggapanOrangTua || '',
+      Number(en.sakit) || 0,
+      Number(en.izin) || 0,
+      Number(en.tanpaKeterangan) || 0,
+      en.catatan || '',
+      en.source || 'manual',
+      en.updatedAt || '',
+      JSON.stringify(en.subjectEntries || []),
+      JSON.stringify(en.ekstrakurikuler || []),
+      JSON.stringify(en.enrolledSubjectIds || []),
+    ];
+  });
   writeTab(ss, TABS.PERSONAL_ENTRIES, personalRows);
 
   // 11. Log Sinkronisasi (simpan 100 riwayat terakhir)
@@ -789,16 +928,19 @@ function readFullDatabaseFromSheet(ss) {
     }));
 
   const inputRaporAccounts = readTabRows(ss, TABS.INPUT_ACCOUNTS)
-    .filter((r) => String(r[0] || '').trim() && String(r[1] || '').trim())
-    .map((r) => ({
-      id: String(r[0]).trim(),
-      username: String(r[1]).trim().toLowerCase(),
-      email: String(r[2] || '').trim().toLowerCase(),
-      fullName: String(r[3] || '').trim(),
-      note: String(r[4] || '').trim(),
-      active: parseBool(r[5], true),
-      hasPassword: parseBool(r[6], false),
-    }));
+    .filter((r) => String(r[0] || '').trim() || String(r[1] || '').trim())
+    .map((r) => {
+      const uname = String(r[1] || r[0] || '').trim().toLowerCase();
+      return {
+        id: String(r[0] || ('irap_' + uname)).trim(),
+        username: uname,
+        email: String(r[2] || '').trim().toLowerCase(),
+        fullName: String(r[3] || uname).trim(),
+        note: String(r[4] || '').trim(),
+        active: parseBool(r[5], true),
+        hasPassword: parseBool(r[6], false),
+      };
+    });
 
   const sumatifMap = {};
   readTabRows(ss, TABS.SUMATIF).forEach((r) => {
@@ -874,13 +1016,17 @@ function readFullDatabaseFromSheet(ss) {
     });
 
   const inputRaporEntries = readTabRows(ss, TABS.PERSONAL_ENTRIES)
-    .filter((r) => String(r[0] || '').trim() && String(r[4] || '').trim())
-    .map((r) => ({
-      id: String(r[0]).trim(),
-      accountId: String(r[1] || '').trim(),
-      accountUsername: String(r[2] || '').trim(),
-      accountName: String(r[3] || '').trim(),
-      studentId: String(r[4]).trim(),
+    .filter((r) => String(r[4] || '').trim())
+    .map((r) => {
+      const accId = String(r[1] || '').trim();
+      const accUser = String(r[2] || '').trim();
+      const stuId = String(r[4]).trim();
+      return {
+        id: String(r[0] || ((accId || accUser || 'op') + '__' + stuId)).trim(),
+        accountId: accId || (accUser ? 'irap_' + accUser.toLowerCase() : ''),
+        accountUsername: accUser,
+        accountName: String(r[3] || '').trim(),
+        studentId: stuId,
       studentName: String(r[5] || '').trim(),
       nis: String(r[6] || '').trim(),
       nisn: String(r[7] || '').trim() || undefined,
@@ -903,7 +1049,8 @@ function readFullDatabaseFromSheet(ss) {
       subjectEntries: safeJsonParse(r[21], []),
       ekstrakurikuler: safeJsonParse(r[22], []),
       enrolledSubjectIds: safeJsonParse(r[23], []),
-    }));
+      };
+    });
 
   return {
     school: {
