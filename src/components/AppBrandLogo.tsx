@@ -68,25 +68,25 @@ export function AppBrandLogo({
 
   const sizeClass =
     size === 'lg'
-      ? 'w-14 h-14 rounded-lg'
+      ? 'w-20 h-20 rounded-2xl'
       : size === 'md'
-        ? 'w-10 h-10 rounded-md'
-        : 'w-8 h-8 rounded-md';
+        ? 'w-14 h-14 rounded-xl'
+        : 'w-11 h-11 rounded-lg';
 
   const iconClass =
-    size === 'lg' ? 'w-7 h-7' : size === 'md' ? 'w-5 h-5' : 'w-4 h-4';
+    size === 'lg' ? 'w-10 h-10' : size === 'md' ? 'w-7 h-7' : 'w-5 h-5';
 
   if (cleanUrl && !imgFailed) {
     return (
       <div
-        className={`${sizeClass} bg-white border border-slate-200 flex items-center justify-center overflow-hidden shrink-0 p-0.5`}
+        className={`${sizeClass} bg-white border border-slate-200/80 flex items-center justify-center overflow-hidden shrink-0 shadow-xs`}
       >
         <img
           src={cleanUrl}
           alt={`Logo ${appName}`}
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
-          className="w-full h-full object-contain rounded"
+          className="w-full h-full object-contain"
         />
       </div>
     );

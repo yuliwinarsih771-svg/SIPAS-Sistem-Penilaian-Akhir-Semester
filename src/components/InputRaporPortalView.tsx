@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -49,6 +50,7 @@ import {
   encodePersonalSyncCode,
   savePersonalLocalBackup,
 } from '../utils/personalSyncPacket';
+import { matchesAcademicPeriod } from '../utils/semesterFilter';
 
 type PortalTab = 'beranda' | 'rapor' | 'input' | 'kirim' | 'akun';
 
@@ -64,6 +66,10 @@ interface InputRaporPortalViewProps {
   students: Student[];
   waliKelasAccounts?: WaliKelasAccount[];
   inputRaporEntries?: InputRaporEntry[];
+  activeSemester?: string;
+  activeTahunPelajaran?: string;
+  availableSemesters?: string[];
+  onChangeSemester?: (nextSemester: string) => void;
   onCreateStudentReport: (studentData: Omit<Student, 'id'>) => Promise<Student>;
   onSaveExistingStudent: (updated: Student) => Promise<void>;
   onSyncNow?: () => Promise<string>;
@@ -141,6 +147,10 @@ export function InputRaporPortalView({
   students,
   waliKelasAccounts = [],
   inputRaporEntries = [],
+  activeSemester,
+  activeTahunPelajaran,
+  availableSemesters = ['1', '2'],
+  onChangeSemester,
   onCreateStudentReport,
   onSaveExistingStudent,
   onSyncNow,
@@ -216,6 +226,9 @@ export function InputRaporPortalView({
   const appName = getAppName(school.appName);
   const { shortTitle: appShortTitle, subtitle: appSubtitle } = splitBrandDisplay(appName);
 
+  const currentSemesterKey = String(activeSemester ?? school.semester ?? '2').trim();
+  const currentTahunKey = String(activeTahunPelajaran ?? school.tahunPelajaran ?? '').trim();
+
   const syncPacket = useMemo(
     () =>
       buildPersonalSyncPacket({
@@ -227,6 +240,29 @@ export function InputRaporPortalView({
         inputRaporEntries,
       }),
     [accountId, username, displayName, students, effectiveSubjects, inputRaporEntries, syncPacketTick]
+  );
+
+  // Filter localStorage backup records strictly to the active semester & academic year
+  // so stale offline records from another period never leak into the current view.
+  const periodSyncStudents = useMemo(
+    () =>
+      syncPacket.students.filter((s) =>
+        matchesAcademicPeriod(
+          s.semester,
+          s.tahunPelajaran,
+          currentSemesterKey,
+          currentTahunKey,
+          school.semester,
+          school.tahunPelajaran
+        )
+      ),
+    [
+      syncPacket.students,
+      currentSemesterKey,
+      currentTahunKey,
+      school.semester,
+      school.tahunPelajaran,
+    ]
   );
 
   // Match this personal account strictly to its own student record(s)
@@ -282,7 +318,7 @@ export function InputRaporPortalView({
     for (const e of myAccountEntries) {
       if (e.studentId) ownedIds.add(e.studentId);
     }
-    for (const s of syncPacket.students) {
+    for (const s of periodSyncStudents) {
       if (s.id) ownedIds.add(s.id);
     }
     const byId = new Map<string, Student>();
@@ -294,7 +330,7 @@ export function InputRaporPortalView({
         byId.set(s.id, s);
       }
     }
-    for (const s of syncPacket.students) {
+    for (const s of periodSyncStudents) {
       if (!byId.has(s.id)) {
         byId.set(s.id, normalizeStudentEnrollmentForRapor(s, subjects, effectiveSubjects));
       }
@@ -308,7 +344,7 @@ export function InputRaporPortalView({
     subjects,
     effectiveSubjects,
     myAccountEntries,
-    syncPacket.students,
+    periodSyncStudents,
     sessionTouchedStudentIds,
   ]);
 
@@ -332,11 +368,6 @@ export function InputRaporPortalView({
     for (const w of waliKelasAccounts) add(w.className);
     return Array.from(byLower.values()).sort((a, b) => a.localeCompare(b));
   }, [hasOwnStudentRecord, myOwnStudents, school.kelas, school.classes, classes, waliKelasAccounts]);
-
-  const classOptionsList = useMemo(
-    () => (availableClasses.length <= 1 ? availableClasses : ['ALL', ...availableClasses]),
-    [availableClasses]
-  );
 
   useEffect(() => {
     if (availableClasses.length === 1 && selectedClass !== availableClasses[0]) {
@@ -367,7 +398,7 @@ export function InputRaporPortalView({
     for (const e of myAccountEntries) {
       if (e.studentId) ownedIds.add(e.studentId);
     }
-    for (const s of syncPacket.students) {
+    for (const s of periodSyncStudents) {
       if (s.id) ownedIds.add(s.id);
     }
     return myOwnStudents.filter((s) => {
@@ -379,7 +410,7 @@ export function InputRaporPortalView({
   }, [
     myOwnStudents,
     myAccountEntries,
-    syncPacket.students,
+    periodSyncStudents,
     accountId,
     username,
     sessionTouchedStudentIds,
@@ -410,14 +441,6 @@ export function InputRaporPortalView({
       : selectedPreviewStudent
         ? [selectedPreviewStudent]
         : [];
-
-  function cycleClass(step: -1 | 1) {
-    if (classOptionsList.length <= 1) return;
-    const currentIndex = classOptionsList.indexOf(selectedClass);
-    const safeIdx = currentIndex === -1 ? 0 : currentIndex;
-    const nextIdx = (safeIdx + step + classOptionsList.length) % classOptionsList.length;
-    setSelectedClass(classOptionsList[nextIdx]);
-  }
 
   function scrollQuickMenu(direction: -1 | 1) {
     const el = menuScrollRef.current;
@@ -550,10 +573,10 @@ export function InputRaporPortalView({
   const cardSchoolAddress =
     selectedStudent?.alamatSekolah ||
     school.alamatSekolah ||
-    `Tahun Pelajaran ${selectedStudent?.tahunPelajaran || school.tahunPelajaran}`;
-  const cardSemesterValue = `${selectedStudent?.semester || school.semester} · ${
-    selectedStudent?.tahunPelajaran || school.tahunPelajaran
-  }`;
+    `Tahun Pelajaran ${currentTahunKey}`;
+  const cardSemesterValue = currentTahunKey
+    ? `${currentSemesterKey} · ${currentTahunKey}`
+    : currentSemesterKey;
   const cardSubLabel = selectedStudent ? cardSchoolName : email || `Akun @${username}`;
   const hasNisn = Boolean(selectedStudent?.nisn && selectedStudent.nisn.trim() && selectedStudent.nisn.trim() !== '-');
   const hasNis = Boolean(selectedStudent?.nis && selectedStudent.nis.trim() && selectedStudent.nis.trim() !== '-');
@@ -580,10 +603,6 @@ export function InputRaporPortalView({
       : selectedClass === 'ALL'
         ? 'Semua'
         : selectedClass;
-  const classLabelShort =
-    selectedStudent?.kelas ||
-    (availableClasses.length === 1 ? availableClasses[0] : selectedClass === 'ALL' ? 'Semua' : selectedClass);
-
   const quickMenuItems = [
     {
       id: 'rapor',
@@ -712,31 +731,34 @@ export function InputRaporPortalView({
                 })}
               </div>
 
-              <div className="pt-3 border-t border-white/10 space-y-2">
-                <p className="px-3 text-[11px] font-semibold text-slate-400">Filter Kelas</p>
-                <div className="flex flex-wrap gap-1.5 px-2">
-                  {classOptionsList.map((cls) => {
-                    const active = selectedClass === cls;
-                    return (
-                      <button
-                        key={cls}
-                        type="button"
-                        onClick={() => {
-                          setSelectedClass(cls);
-                          setDrawerOpen(false);
-                        }}
-                        className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                          active
-                            ? 'bg-white text-blue-950 font-semibold'
-                            : 'bg-white/10 text-slate-200 hover:bg-white/20'
-                        }`}
-                      >
-                        {cls === 'ALL' ? 'Semua' : cls}
-                      </button>
-                    );
-                  })}
+              {onChangeSemester && availableSemesters.length > 1 && (
+                <div className="pt-3 border-t border-white/10 space-y-2">
+                  <p className="px-3 text-[11px] font-semibold text-slate-400">Semester Aktif</p>
+                  <div className="flex flex-wrap gap-1.5 px-2">
+                    {availableSemesters.map((sem) => {
+                      const active = currentSemesterKey === sem;
+                      return (
+                        <button
+                          key={sem}
+                          type="button"
+                          onClick={() => {
+                            onChangeSemester(sem);
+                            setDrawerOpen(false);
+                          }}
+                          aria-pressed={active}
+                          className={`flex-1 min-w-[76px] min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                            active
+                              ? 'bg-white text-blue-950 font-semibold'
+                              : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                          }`}
+                        >
+                          Semester {sem}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="pt-3 border-t border-white/10 space-y-1">
                 <p className="px-3 text-[11px] font-semibold text-slate-400">Aksi Cepat</p>
@@ -877,13 +899,13 @@ export function InputRaporPortalView({
             </div>
           </div>
 
-          {/* Segmented Pill Switcher + Class Stepper Row (Matches Uploaded Screenshot) */}
-          <div className="flex items-center justify-between gap-2 sm:gap-4">
+          {/* Segmented Pill Switcher + Semester & Class Steppers Row */}
+          <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
             <div className="inline-flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => setPortalTab('beranda')}
-                className={`min-h-[40px] px-4 sm:px-5 rounded-full text-xs sm:text-sm font-semibold transition whitespace-nowrap shrink-0 ${
+                className={`min-h-[40px] px-4 sm:px-5 rounded-full text-xs sm:text-sm font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
                   portalTab === 'beranda'
                     ? 'bg-white text-[#0B33A8] shadow-md'
                     : 'text-blue-100 hover:bg-white/15'
@@ -894,7 +916,7 @@ export function InputRaporPortalView({
               <button
                 type="button"
                 onClick={() => setPortalTab('rapor')}
-                className={`min-h-[40px] px-3.5 sm:px-4 rounded-full text-xs sm:text-sm font-semibold transition whitespace-nowrap shrink-0 ${
+                className={`min-h-[40px] px-3.5 sm:px-4 rounded-full text-xs sm:text-sm font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
                   portalTab === 'rapor'
                     ? 'bg-white text-[#0B33A8] shadow-md'
                     : 'text-blue-100 hover:bg-white/15'
@@ -904,39 +926,35 @@ export function InputRaporPortalView({
               </button>
             </div>
 
-            {classOptionsList.length > 1 ? (
-              <div className="inline-flex items-center bg-[#1E4FD6]/85 border border-white/20 rounded-full p-0.5 sm:p-1 shadow-inner min-w-0">
-                <button
-                  type="button"
-                  onClick={() => cycleClass(-1)}
-                  aria-label="Kelas sebelumnya"
-                  className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-white hover:bg-white/15 transition shrink-0"
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              {onChangeSemester && availableSemesters.length > 1 && (
+                <div
+                  role="group"
+                  aria-label="Pilih semester aktif"
+                  className="inline-flex items-center p-0.5 sm:p-1 rounded-full bg-[#1E4FD6]/85 border border-white/20 shadow-inner shrink-0"
                 >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <div className="px-2 sm:px-3 text-center leading-tight min-w-[72px] max-w-[130px]">
-                  <p className="text-xs font-bold text-white truncate tabular-nums">
-                    {classLabelShort}
-                  </p>
-                  <p className="text-[10px] text-blue-100/90 truncate">Kelas Aktif</p>
+                  {availableSemesters.map((sem) => {
+                    const active = currentSemesterKey === sem;
+                    return (
+                      <button
+                        key={sem}
+                        type="button"
+                        onClick={() => onChangeSemester(sem)}
+                        aria-pressed={active}
+                        className={`min-h-[34px] px-2.5 sm:px-3 rounded-full text-[11px] sm:text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                          active
+                            ? 'bg-white text-[#0B33A8] shadow-sm'
+                            : 'text-blue-100 hover:bg-white/15'
+                        }`}
+                      >
+                        Sem {sem}
+                      </button>
+                    );
+                  })}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => cycleClass(1)}
-                  aria-label="Kelas berikutnya"
-                  className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-white hover:bg-white/15 transition shrink-0"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-            ) : (
-              <div className="inline-flex flex-col items-center justify-center bg-[#1E4FD6]/85 border border-white/20 rounded-full px-4 py-1.5 shadow-inner leading-tight min-w-[84px]">
-                <p className="text-xs font-bold text-white truncate tabular-nums">
-                  {classLabelShort}
-                </p>
-                <p className="text-[10px] text-blue-100/90 truncate">Kelas Aktif</p>
-              </div>
-            )}
+              )}
+
+            </div>
           </div>
         </div>
       </header>
@@ -981,14 +999,14 @@ export function InputRaporPortalView({
             {/* Floating Royal-Navy Student / Account ID Card */}
             <div className="order-1 lg:order-1 lg:col-span-6 min-w-0 relative z-10 rounded-2xl overflow-hidden border border-white/15 shadow-2xl shadow-black/40 bg-gradient-to-br from-[#0F2B70] via-[#13388F] to-[#0B1E4F] flex flex-col">
               {/* Top Card Brand Row */}
-              <div className="px-4 sm:px-5 pt-3.5 pb-2.5 flex items-center justify-between gap-2 border-b border-white/10">
-                <div className="flex items-center gap-2 min-w-0">
+              <div className="px-4 sm:px-5 pt-3.5 pb-2.5 flex items-center justify-between gap-2.5 border-b border-white/10">
+                <div className="flex items-center gap-3 min-w-0">
                   <AppBrandLogo
                     appName={appName}
                     logoUrl={school.appLogoUrl}
                     logoPreset={school.appLogoPreset}
                     logoColor={school.appLogoColor}
-                    size="sm"
+                    size="md"
                   />
                   <span className="text-[11px] font-semibold text-blue-100 truncate">
                     {cardSchoolName}
@@ -1044,9 +1062,27 @@ export function InputRaporPortalView({
                       <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/80">
                         SEMESTER
                       </p>
-                      <p className="text-xs font-bold text-white tabular-nums truncate">
-                        {cardSemesterValue}
-                      </p>
+                      {onChangeSemester && availableSemesters.length > 1 ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const idx = Math.max(0, availableSemesters.indexOf(currentSemesterKey));
+                            const nextSem = availableSemesters[(idx + 1) % availableSemesters.length];
+                            onChangeSemester(nextSem);
+                          }}
+                          title="Klik untuk ganti semester aktif"
+                          className="group -mx-1.5 -my-0.5 px-1.5 py-0.5 rounded-lg inline-flex items-center gap-1 max-w-full hover:bg-white/15 active:scale-[0.98] transition cursor-pointer"
+                        >
+                          <span className="text-xs font-bold text-white tabular-nums truncate">
+                            {cardSemesterValue}
+                          </span>
+                          <ChevronDown className="w-3.5 h-3.5 text-amber-300 shrink-0 transition-transform group-hover:translate-y-0.5" />
+                        </button>
+                      ) : (
+                        <p className="text-xs font-bold text-white tabular-nums truncate">
+                          {cardSemesterValue}
+                        </p>
+                      )}
                     </div>
                     <div className="min-w-0">
                       <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/80">
@@ -1372,11 +1408,13 @@ export function InputRaporPortalView({
           (myFilledStudents.length === 0 ? (
             <div className="bg-white text-slate-900 border border-slate-200 rounded-2xl p-8 sm:p-10 text-center space-y-3 shadow-xl">
               <p className="text-sm font-semibold text-slate-800">
-                Belum ada hasil isian rapor yang dapat dipratinjau.
+                Belum ada hasil isian rapor untuk Semester {currentSemesterKey}
+                {currentTahunKey ? ` · ${currentTahunKey}` : ''}.
               </p>
               <p className="text-xs text-slate-600 max-w-md mx-auto">
-                Halaman ini hanya menampilkan pratinjau hasil rapor siswa yang sudah Anda isi melalui
-                akun ini. Silakan input nilai rapor terlebih dahulu.
+                Halaman ini hanya menampilkan pratinjau hasil rapor siswa sesuai semester dan tahun
+                ajaran yang Anda pilih. Silakan input nilai rapor terlebih dahulu atau periksa
+                semester aktif.
               </p>
               <button
                 type="button"

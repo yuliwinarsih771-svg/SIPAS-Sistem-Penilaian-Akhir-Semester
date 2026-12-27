@@ -27,6 +27,11 @@ import {
   X,
 } from 'lucide-react';
 import { ActiveTab, AuthUser, GoogleSheetLinkConfig, SchoolConfig, Student, Subject } from '../types/sas';
+import {
+  AcademicPeriod,
+  makeAcademicPeriodKey,
+  parseAcademicPeriodValue,
+} from '../utils/semesterFilter';
 import { AppBrandLogo } from './AppBrandLogo';
 
 interface AdminBerandaViewProps {
@@ -34,6 +39,7 @@ interface AdminBerandaViewProps {
   school: SchoolConfig;
   students: Student[];
   subjects: Subject[];
+  availableClasses?: string[];
   selectedClass: string;
   selectedStudent: Student | null;
   authUser: AuthUser;
@@ -41,7 +47,16 @@ interface AdminBerandaViewProps {
   isCloudMode: boolean;
   googleSheetConfig: GoogleSheetLinkConfig | null;
   appsScriptAutoSync?: boolean;
+  inputRaporAccountCount?: number;
+  inputRaporEntryCount?: number;
+  activeSemester?: string;
+  activeTahunPelajaran?: string;
+  availableSemesters?: string[];
+  availableAcademicPeriods?: AcademicPeriod[];
+  onChangeSemester?: (nextSemester: string) => void;
+  onChangeAcademicPeriod?: (nextSemester: string, nextTahunPelajaran: string) => void;
   searchTriggerNonce?: number;
+  onSelectClass?: (className: string) => void;
   onSelectStudent: (studentId: string) => void;
   onNavigateTab: (tab: ActiveTab) => void;
   onEditStudent: (studentId: string) => void;
@@ -105,6 +120,12 @@ export function AdminBerandaView({
   isCloudMode,
   googleSheetConfig,
   appsScriptAutoSync = false,
+  activeSemester,
+  activeTahunPelajaran,
+  availableSemesters = ['1', '2'],
+  availableAcademicPeriods = [],
+  onChangeSemester,
+  onChangeAcademicPeriod,
   searchTriggerNonce = 0,
   onSelectStudent,
   onNavigateTab,
@@ -299,14 +320,14 @@ export function AdminBerandaView({
       {/* Floating Smoked-Glass Student / School ID Card */}
       <div className="order-1 lg:order-1 lg:col-span-6 relative z-10 rounded-[24px] overflow-hidden border border-white/25 shadow-[0_18px_40px_rgba(15,23,42,0.28)] flex flex-col text-white bg-[radial-gradient(circle_at_92%_10%,rgba(251,191,36,0.20)_0%,rgba(30,58,95,0)_44%),linear-gradient(135deg,#1E3E62_0%,#152642_55%,#0E1A33_100%)]">
         {/* Card Header */}
-        <div className="px-4 sm:px-5 pt-3.5 pb-3 flex items-center gap-2.5 border-b border-white/10">
+        <div className="px-4 sm:px-5 pt-3.5 pb-3 flex items-center gap-3 border-b border-white/10">
           <div className="shrink-0 drop-shadow-sm">
             <AppBrandLogo
               appName={shortTitle}
               logoUrl={school.appLogoUrl}
               logoPreset={school.appLogoPreset}
               logoColor={school.appLogoColor}
-              size="sm"
+              size="md"
             />
           </div>
           <div className="min-w-0 flex-1">
@@ -366,9 +387,66 @@ export function AdminBerandaView({
                 <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/75">
                   SEMESTER
                 </p>
-                <p className="text-xs sm:text-[13px] font-bold text-white tabular-nums truncate">
-                  {school.semester} · {school.tahunPelajaran}
-                </p>
+                {(() => {
+                  const currSem = String(activeSemester ?? school.semester ?? '2').trim();
+                  const currTahun = String(activeTahunPelajaran ?? school.tahunPelajaran ?? '').trim();
+                  const currPeriodKey = makeAcademicPeriodKey(currSem, currTahun);
+                  const displayText = currTahun ? `${currSem} · ${currTahun}` : currSem;
+
+                  if (onChangeAcademicPeriod && availableAcademicPeriods.length > 1) {
+                    return (
+                      <div className="relative -mx-1.5 -my-0.5 inline-flex items-center max-w-full rounded-lg hover:bg-white/15 transition">
+                        <span className="px-1.5 py-0.5 pr-5 text-xs sm:text-[13px] font-bold text-white tabular-nums truncate">
+                          {displayText}
+                        </span>
+                        <ChevronDown className="w-3.5 h-3.5 text-amber-300 pointer-events-none absolute right-1 top-1/2 -translate-y-1/2" />
+                        <select
+                          aria-label="Pilih Tahun Ajaran dan Semester"
+                          value={currPeriodKey}
+                          onChange={(e) => {
+                            const parsed = parseAcademicPeriodValue(e.target.value);
+                            if (parsed) {
+                              onChangeAcademicPeriod(parsed.semester, parsed.tahunPelajaran);
+                            }
+                          }}
+                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                        >
+                          {availableAcademicPeriods.map((p) => (
+                            <option key={p.key} value={p.key} className="text-slate-900">
+                              {p.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  }
+
+                  if (onChangeSemester && availableSemesters.length > 1) {
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const idx = Math.max(0, availableSemesters.indexOf(currSem));
+                          const nextSem = availableSemesters[(idx + 1) % availableSemesters.length];
+                          onChangeSemester(nextSem);
+                        }}
+                        title="Klik untuk ganti semester aktif"
+                        className="group -mx-1.5 -my-0.5 px-1.5 py-0.5 rounded-lg inline-flex items-center gap-1 max-w-full hover:bg-white/15 active:scale-[0.98] transition cursor-pointer"
+                      >
+                        <span className="text-xs sm:text-[13px] font-bold text-white tabular-nums truncate">
+                          {displayText}
+                        </span>
+                        <ChevronDown className="w-3.5 h-3.5 text-amber-300 shrink-0 transition-transform group-hover:translate-y-0.5" />
+                      </button>
+                    );
+                  }
+
+                  return (
+                    <p className="text-xs sm:text-[13px] font-bold text-white tabular-nums truncate">
+                      {displayText}
+                    </p>
+                  );
+                })()}
               </div>
               <div className="min-w-0">
                 <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/75">
@@ -391,7 +469,7 @@ export function AdminBerandaView({
                 {school.namaSekolah}
               </p>
               <p className="text-[10px] text-blue-100/75 truncate uppercase">
-                {school.alamatSekolah || `Tahun Pelajaran ${school.tahunPelajaran}`}
+                {school.alamatSekolah || `Tahun Pelajaran ${activeTahunPelajaran ?? school.tahunPelajaran}`}
               </p>
             </div>
           </div>

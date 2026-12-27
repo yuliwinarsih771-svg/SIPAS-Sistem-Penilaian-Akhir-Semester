@@ -5,6 +5,7 @@
 
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
@@ -43,6 +44,22 @@ import {
   sanitizeAppLogoUrl,
 } from './constants/defaultData';
 import { cacheAppBrand } from './utils/appBrand';
+import {
+  formatAcademicPeriodLabel,
+  getAvailableAcademicPeriods,
+  getAvailableSemesters,
+  getAvailableTahunPelajaran,
+  loadActiveSemesterPref,
+  loadActiveTahunPelajaranPref,
+  makeAcademicPeriodKey,
+  matchesAcademicPeriod,
+  normalizeSemesterKey,
+  normalizeTahunPelajaran,
+  parseAcademicPeriodValue,
+  saveActiveAcademicPeriodPref,
+  saveActiveSemesterPref,
+  saveActiveTahunPelajaranPref,
+} from './utils/semesterFilter';
 import { AppBrandLogo } from './components/AppBrandLogo';
 
 const AdminBerandaView = lazy(() =>
@@ -224,6 +241,15 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [database, setDatabase] = useState<SasDatabase>(DEFAULT_DATABASE);
+  const [activeSemester, setActiveSemester] = useState<string>(
+    () => loadActiveSemesterPref() || normalizeSemesterKey(DEFAULT_DATABASE.school.semester) || '2'
+  );
+  const [activeTahunPelajaran, setActiveTahunPelajaran] = useState<string>(
+    () =>
+      loadActiveTahunPelajaranPref() ||
+      normalizeTahunPelajaran(DEFAULT_DATABASE.school.tahunPelajaran) ||
+      '2024/2025'
+  );
   const [activeTab, setActiveTab] = useState<ActiveTab>('beranda');
   const [selectedClass, setSelectedClass] = useState<string>('ALL');
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
@@ -328,6 +354,109 @@ export default function App() {
     };
   }, []);
 
+  const defaultSchoolSemesterKey = normalizeSemesterKey(database.school.semester) || '2';
+  const defaultSchoolTahunKey = normalizeTahunPelajaran(database.school.tahunPelajaran) || '2024/2025';
+
+  useEffect(() => {
+    if (!dataReady) return;
+    if (!loadActiveSemesterPref()) {
+      setActiveSemester(defaultSchoolSemesterKey);
+    }
+    if (!loadActiveTahunPelajaranPref()) {
+      setActiveTahunPelajaran(defaultSchoolTahunKey);
+    }
+  }, [dataReady, defaultSchoolSemesterKey, defaultSchoolTahunKey]);
+
+  const availableSemesters = useMemo(
+    () =>
+      getAvailableSemesters(
+        database.school.semester,
+        database.students,
+        database.inputRaporEntries
+      ),
+    [database.school.semester, database.students, database.inputRaporEntries]
+  );
+
+  const availableTahunPelajaran = useMemo(
+    () =>
+      getAvailableTahunPelajaran(
+        database.school.tahunPelajaran,
+        database.students,
+        database.inputRaporEntries
+      ),
+    [database.school.tahunPelajaran, database.students, database.inputRaporEntries]
+  );
+
+  const availableAcademicPeriods = useMemo(
+    () =>
+      getAvailableAcademicPeriods(
+        database.school.semester,
+        database.school.tahunPelajaran,
+        database.students,
+        database.inputRaporEntries
+      ),
+    [
+      database.school.semester,
+      database.school.tahunPelajaran,
+      database.students,
+      database.inputRaporEntries,
+    ]
+  );
+
+  const currentPeriodKey = makeAcademicPeriodKey(activeSemester, activeTahunPelajaran);
+  const currentPeriodLabel = formatAcademicPeriodLabel(activeSemester, activeTahunPelajaran);
+
+  const semesterStudents = useMemo(
+    () =>
+      database.students.filter((st) =>
+        matchesAcademicPeriod(
+          st.semester,
+          st.tahunPelajaran,
+          activeSemester,
+          activeTahunPelajaran,
+          database.school.semester,
+          database.school.tahunPelajaran
+        )
+      ),
+    [
+      database.students,
+      activeSemester,
+      activeTahunPelajaran,
+      database.school.semester,
+      database.school.tahunPelajaran,
+    ]
+  );
+
+  const semesterEntries = useMemo(
+    () =>
+      (database.inputRaporEntries ?? []).filter((entry) =>
+        matchesAcademicPeriod(
+          entry.semester,
+          entry.tahunPelajaran,
+          activeSemester,
+          activeTahunPelajaran,
+          database.school.semester,
+          database.school.tahunPelajaran
+        )
+      ),
+    [
+      database.inputRaporEntries,
+      activeSemester,
+      activeTahunPelajaran,
+      database.school.semester,
+      database.school.tahunPelajaran,
+    ]
+  );
+
+  const effectiveSchool = useMemo<SchoolConfig>(
+    () => ({
+      ...database.school,
+      semester: activeSemester,
+      tahunPelajaran: activeTahunPelajaran,
+    }),
+    [database.school, activeSemester, activeTahunPelajaran]
+  );
+
   const availableClasses = useMemo(() => {
     const byLower = new Map<string, string>();
     const add = (raw?: string) => {
@@ -339,18 +468,54 @@ export default function App() {
     add(database.school.kelas);
     for (const c of database.school.classes ?? []) add(c);
     for (const cls of database.classes ?? []) add(cls.name);
-    for (const st of database.students) add(st.kelas);
+    for (const st of semesterStudents) add(st.kelas);
     for (const w of database.waliKelasAccounts ?? []) add(w.className);
-    for (const e of database.inputRaporEntries ?? []) add(e.kelas);
+    for (const e of semesterEntries) add(e.kelas);
     return Array.from(byLower.values()).sort((a, b) => a.localeCompare(b));
   }, [
     database.school.kelas,
     database.school.classes,
     database.classes,
-    database.students,
+    semesterStudents,
     database.waliKelasAccounts,
-    database.inputRaporEntries,
+    semesterEntries,
   ]);
+
+  function handleChangeAcademicPeriod(nextSemesterRaw: string, nextYearRaw?: string) {
+    const nextSem = normalizeSemesterKey(nextSemesterRaw);
+    if (!nextSem) return;
+
+    const currDb = databaseRef.current;
+    const defSem = currDb.school.semester;
+    const defYear = currDb.school.tahunPelajaran;
+
+    const nextYear = normalizeTahunPelajaran(nextYearRaw) || activeTahunPelajaran;
+
+    if (nextSem === activeSemester && nextYear === activeTahunPelajaran) return;
+
+    saveActiveAcademicPeriodPref(nextSem, nextYear);
+    setActiveSemester(nextSem);
+    setActiveTahunPelajaran(nextYear);
+
+    const nextPeriodStudents = currDb.students.filter((st) =>
+      matchesAcademicPeriod(st.semester, st.tahunPelajaran, nextSem, nextYear, defSem, defYear)
+    );
+    setSelectedStudentId((currId) =>
+      nextPeriodStudents.some((s) => s.id === currId) ? currId : (nextPeriodStudents[0]?.id ?? '')
+    );
+    setSelectedClass((currClass) => {
+      if (currClass === 'ALL') return 'ALL';
+      const classKey = currClass.trim().toLowerCase();
+      const hasStudentInClass = nextPeriodStudents.some(
+        (s) => (s.kelas || currDb.school.kelas || '').trim().toLowerCase() === classKey
+      );
+      return hasStudentInClass ? currClass : 'ALL';
+    });
+  }
+
+  function handleChangeSemester(nextSemesterRaw: string) {
+    handleChangeAcademicPeriod(nextSemesterRaw);
+  }
 
   const debounceTimersRef = useRef<Record<string, number>>({});
   const pendingSubjectListRef = useRef<Subject[] | null>(null);
@@ -1111,7 +1276,7 @@ export default function App() {
   }, [isCloudMode, authUser?.role, dataReady, pendingScoresFlushed, database]);
 
   const selectedStudent =
-    database.students.find((s) => s.id === selectedStudentId) ?? database.students[0];
+    semesterStudents.find((s) => s.id === selectedStudentId) ?? semesterStudents[0];
 
   function scheduleDebouncedTask(key: string, task: () => Promise<void>) {
     if (debounceTimersRef.current[key]) {
@@ -1194,14 +1359,19 @@ export default function App() {
 
   async function handleAddStudent(studentData: Omit<Student, 'id'>) {
     await flushPendingSubjectsSave();
+    const taggedData: Omit<Student, 'id'> = {
+      ...studentData,
+      semester: studentData.semester?.trim() || activeSemester,
+      tahunPelajaran: studentData.tahunPelajaran?.trim() || activeTahunPelajaran,
+    };
     if (isCloudMode) {
       const { addStudentFirestore } = await loadFirestoreDb();
-      const created = await addStudentFirestore(studentData, databaseRef.current);
+      const created = await addStudentFirestore(taggedData, databaseRef.current);
       setSelectedStudentId(created.id);
       setActiveTab('siswa');
       return;
     }
-    const res = await addStudentApi(studentData);
+    const res = await addStudentApi(taggedData);
     setDatabase((prev) => {
       const nextClasses = Array.from(
         new Set(
@@ -1220,13 +1390,18 @@ export default function App() {
 
   async function handleCreateStudentReport(studentData: Omit<Student, 'id'>): Promise<Student> {
     await flushPendingSubjectsSave();
+    const taggedData: Omit<Student, 'id'> = {
+      ...studentData,
+      semester: studentData.semester?.trim() || activeSemester,
+      tahunPelajaran: studentData.tahunPelajaran?.trim() || activeTahunPelajaran,
+    };
     if (isCloudMode) {
       const { addStudentFirestore } = await loadFirestoreDb();
-      const created = await addStudentFirestore(studentData, databaseRef.current);
+      const created = await addStudentFirestore(taggedData, databaseRef.current);
       setSelectedStudentId(created.id);
       return created;
     }
-    const res = await addStudentApi(studentData);
+    const res = await addStudentApi(taggedData);
     setDatabase((prev) => {
       const nextClasses = Array.from(
         new Set(
@@ -1269,7 +1444,11 @@ export default function App() {
 
   function handleUpdateStudents(updatedStudents: Student[]) {
     const prevStudents = database.students;
-    setDatabase((prev) => ({ ...prev, students: updatedStudents }));
+    const updatedById = new Map(updatedStudents.map((s) => [s.id, s]));
+    setDatabase((prev) => ({
+      ...prev,
+      students: prev.students.map((s) => updatedById.get(s.id) ?? s),
+    }));
 
     for (const nextStudent of updatedStudents) {
       const oldStudent = prevStudents.find((s) => s.id === nextStudent.id);
@@ -1297,6 +1476,18 @@ export default function App() {
   }
 
   function handleUpdateSchool(nextSchool: SchoolConfig) {
+    const prevSem = normalizeSemesterKey(databaseRef.current.school.semester);
+    const nextSem = normalizeSemesterKey(nextSchool.semester);
+    if (nextSem && nextSem !== prevSem) {
+      saveActiveSemesterPref(nextSem);
+      setActiveSemester(nextSem);
+    }
+    const prevYear = normalizeTahunPelajaran(databaseRef.current.school.tahunPelajaran);
+    const nextYear = normalizeTahunPelajaran(nextSchool.tahunPelajaran);
+    if (nextYear && nextYear !== prevYear) {
+      saveActiveTahunPelajaranPref(nextYear);
+      setActiveTahunPelajaran(nextYear);
+    }
     setDatabase((prev) => ({ ...prev, school: nextSchool }));
     scheduleDebouncedTask('school_settings', async () => {
       if (isCloudMode) {
@@ -1326,6 +1517,18 @@ export default function App() {
       appLogoPreset: sanitizeAppLogoPreset(nextSchool.appLogoPreset),
       appLogoColor: sanitizeAppLogoColor(nextSchool.appLogoColor),
     };
+    const prevSem = normalizeSemesterKey(databaseRef.current.school.semester);
+    const nextSem = normalizeSemesterKey(cleanedSchool.semester);
+    if (nextSem && nextSem !== prevSem) {
+      saveActiveSemesterPref(nextSem);
+      setActiveSemester(nextSem);
+    }
+    const prevYear = normalizeTahunPelajaran(databaseRef.current.school.tahunPelajaran);
+    const nextYear = normalizeTahunPelajaran(cleanedSchool.tahunPelajaran);
+    if (nextYear && nextYear !== prevYear) {
+      saveActiveTahunPelajaranPref(nextYear);
+      setActiveTahunPelajaran(nextYear);
+    }
     setDatabase((prev) => ({ ...prev, school: cleanedSchool }));
     cacheAppBrand({
       appName: normalizedName,
@@ -2078,6 +2281,11 @@ export default function App() {
   async function handleOperatorCreateStudentReport(
     studentData: Omit<Student, 'id'>
   ): Promise<Student> {
+    const taggedData: Omit<Student, 'id'> = {
+      ...studentData,
+      semester: studentData.semester?.trim() || activeSemester,
+      tahunPelajaran: studentData.tahunPelajaran?.trim() || activeTahunPelajaran,
+    };
     if (isCloudMode) {
       const { addStudentFirestore } = await loadFirestoreDb();
       const operatorAccount = resolveCloudOperatorAccount();
@@ -2088,13 +2296,13 @@ export default function App() {
         ...baseDb,
         subjects: [...baseDb.subjects, ...raporSubjects.filter((s) => !seenIds.has(s.id))],
       };
-      return addStudentFirestore(studentData, mergedDb, {
+      return addStudentFirestore(taggedData, mergedDb, {
         isLimitedOperator: true,
         operatorAccount,
         source: 'manual',
       });
     }
-    const res = await createInputRaporStudentApi(studentData);
+    const res = await createInputRaporStudentApi(taggedData);
     setDatabase((prev) => ({
       ...prev,
       students: [...prev.students, res.student],
@@ -2196,9 +2404,17 @@ export default function App() {
     duplicateMode: 'skip' | 'update' | 'add';
     applySchoolFromFirst: boolean;
   }) {
+    const taggedPayload = {
+      ...payload,
+      students: payload.students.map((item) => ({
+        ...item,
+        semester: item.semester?.trim() || activeSemester,
+        tahunPelajaran: item.tahunPelajaran?.trim() || activeTahunPelajaran,
+      })),
+    };
     if (isCloudMode) {
       const { importStudentsFirestore } = await loadFirestoreDb();
-      const res = await importStudentsFirestore(payload, databaseRef.current);
+      const res = await importStudentsFirestore(taggedPayload, databaseRef.current);
       if (!selectedStudentId && res.students[0]?.id) {
         setSelectedStudentId(res.students[0].id);
       }
@@ -2208,7 +2424,7 @@ export default function App() {
         skippedCount: res.skippedCount,
       };
     }
-    const res = await importStudentsApi(payload);
+    const res = await importStudentsApi(taggedPayload);
     setDatabase((prev) => ({
       ...prev,
       students: res.students,
@@ -2879,7 +3095,24 @@ export default function App() {
           </div>
         }
       >
-        <LoginScreen onAuthenticated={(user) => setAuthUser(user)} />
+        <LoginScreen
+          onAuthenticated={(user, selectedPeriod) => {
+            if (selectedPeriod) {
+              saveActiveAcademicPeriodPref(
+                selectedPeriod.semester,
+                selectedPeriod.tahunPelajaran
+              );
+              setActiveSemester(selectedPeriod.semester);
+              setActiveTahunPelajaran(selectedPeriod.tahunPelajaran);
+            } else {
+              const savedSem = loadActiveSemesterPref();
+              const savedYear = loadActiveTahunPelajaranPref();
+              if (savedSem) setActiveSemester(savedSem);
+              if (savedYear) setActiveTahunPelajaran(savedYear);
+            }
+            setAuthUser(user);
+          }}
+        />
       </Suspense>
     );
   }
@@ -2925,10 +3158,10 @@ export default function App() {
           nip={authUser.nip}
           managedClasses={waliManagedClasses.length > 0 ? waliManagedClasses : (authUser.managedClasses ?? [])}
           waliProfiles={waliProfiles}
-          school={database.school}
+          school={effectiveSchool}
           printOptions={database.printOptions}
           subjects={database.subjects}
-          students={database.students}
+          students={semesterStudents}
           onSaveStudentNotes={handleSaveWaliStudentNotes}
           onSignOut={handleSignOut}
         />
@@ -2951,13 +3184,17 @@ export default function App() {
           username={authUser.username}
           email={authUser.email}
           displayName={authUser.displayName}
-          school={database.school}
+          school={effectiveSchool}
           classes={database.classes ?? []}
           printOptions={database.printOptions}
           subjects={database.subjects}
-          students={database.students}
+          students={semesterStudents}
           waliKelasAccounts={database.waliKelasAccounts}
-          inputRaporEntries={database.inputRaporEntries ?? []}
+          inputRaporEntries={semesterEntries}
+          activeSemester={activeSemester}
+          activeTahunPelajaran={activeTahunPelajaran}
+          availableSemesters={availableSemesters}
+          onChangeSemester={handleChangeSemester}
           onCreateStudentReport={handleOperatorCreateStudentReport}
           onSaveExistingStudent={handleOperatorSaveStudentNow}
           onSyncNow={handleOperatorSyncDatabase}
@@ -2982,8 +3219,8 @@ export default function App() {
           teacherUsername={authUser.username}
           teacherDisplayName={authUser.displayName}
           subjects={database.subjects}
-          students={database.students}
-          school={database.school}
+          students={semesterStudents}
+          school={effectiveSchool}
           onSaveStudentSubjectScores={handleSaveTeacherScore}
           onBatchSaveSubjectScores={handleBatchSaveTeacherScores}
           onSignOut={handleSignOut}
@@ -3006,8 +3243,8 @@ export default function App() {
           teacherUsername={authUser.username}
           teacherDisplayName={authUser.displayName}
           subjects={database.subjects}
-          students={database.students}
-          school={database.school}
+          students={semesterStudents}
+          school={effectiveSchool}
           initialSubjectId={previewTeacherSubjectId}
           onSaveStudentSubjectScores={handleSaveTeacherScore}
           onBatchSaveSubjectScores={handleBatchSaveTeacherScores}
@@ -3095,14 +3332,63 @@ export default function App() {
               </button>
             </div>
 
-            <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/70 space-y-0.5 text-xs">
-              <p className="font-semibold text-slate-900 truncate">{authUser.displayName}</p>
-              <p className="text-[11px] font-mono-num text-blue-700 truncate">
-                {authUser.email ?? `@${authUser.username}`}
-              </p>
-              <p className="text-[11px] text-slate-500 truncate pt-1">
-                {database.school.namaSekolah} · Sem {database.school.semester}
-              </p>
+            <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/70 space-y-2 text-xs">
+              <div className="space-y-0.5">
+                <p className="font-semibold text-slate-900 truncate">{authUser.displayName}</p>
+                <p className="text-[11px] font-mono-num text-blue-700 truncate">
+                  {authUser.email ?? `@${authUser.username}`}
+                </p>
+                <p className="text-[11px] text-slate-500 truncate pt-0.5">
+                  {database.school.namaSekolah} · {currentPeriodLabel}
+                </p>
+              </div>
+              <div className="pt-1 space-y-2">
+                <div>
+                  <label
+                    htmlFor="drawer-academic-year"
+                    className="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1"
+                  >
+                    Tahun Ajaran
+                  </label>
+                  <select
+                    id="drawer-academic-year"
+                    value={activeTahunPelajaran}
+                    onChange={(e) => handleChangeAcademicPeriod(activeSemester, e.target.value)}
+                    className="w-full min-h-[34px] px-2.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-800 focus:outline-none focus:border-blue-600 cursor-pointer"
+                  >
+                    {availableTahunPelajaran.map((yr) => (
+                      <option key={yr} value={yr}>
+                        {yr}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                    Pilih Semester Aktif
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {availableSemesters.map((sem) => {
+                      const isSelected = sem === activeSemester;
+                      return (
+                        <button
+                          key={sem}
+                          type="button"
+                          onClick={() => handleChangeAcademicPeriod(sem, activeTahunPelajaran)}
+                          aria-pressed={isSelected}
+                          className={`flex-1 min-w-[78px] min-h-[34px] px-2.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                            isSelected
+                              ? 'bg-[#2563EB] text-white shadow-xs'
+                              : 'bg-white text-slate-700 border border-slate-200 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200'
+                          }`}
+                        >
+                          Semester {sem}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
             </div>
 
             <nav className="flex-1 overflow-y-auto p-3 space-y-1">
@@ -3261,8 +3547,8 @@ export default function App() {
             </div>
           </div>
 
-          {/* Row 2: Identitas / Rapor Pill Switcher + Class Stepper */}
-          <div className="flex items-center justify-between gap-2 sm:gap-4">
+          {/* Row 2: Identitas / Rapor Pill Switcher + Semester & Class Steppers */}
+          <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
             <div className="inline-flex items-center p-1 rounded-full bg-white/15 border border-white/20 backdrop-blur-md shrink-0">
               <button
                 type="button"
@@ -3288,31 +3574,57 @@ export default function App() {
               </button>
             </div>
 
-            <div className="inline-flex items-center bg-white/15 border border-white/25 backdrop-blur-md rounded-full p-0.5 sm:p-1 min-w-0">
-              <button
-                type="button"
-                onClick={() => cycleHeaderClass(-1)}
-                disabled={classOptionsList.length <= 1}
-                aria-label="Kelas sebelumnya"
-                className="min-w-[32px] min-h-[32px] rounded-full flex items-center justify-center text-white hover:bg-white/15 disabled:opacity-40 transition shrink-0 cursor-pointer"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <div className="px-2 sm:px-3 text-center leading-tight min-w-[74px] max-w-[140px]">
-                <p className="text-xs font-bold text-white truncate tabular-nums">
-                  {classLabelShort}
-                </p>
-                <p className="text-[10px] text-blue-50/90 truncate">Kelas Aktif</p>
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              <div className="relative inline-flex items-center bg-white/15 border border-white/25 backdrop-blur-md rounded-full pl-3 pr-7 min-h-[38px] shrink-0 max-w-[190px] hover:bg-white/20 transition">
+                <span className="text-[11px] sm:text-xs font-semibold text-white whitespace-nowrap truncate tabular-nums">
+                  {currentPeriodLabel}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-blue-50 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                <select
+                  aria-label="Pilih Tahun Ajaran dan Semester"
+                  value={currentPeriodKey}
+                  onChange={(e) => {
+                    const parsed = parseAcademicPeriodValue(e.target.value);
+                    if (parsed) {
+                      handleChangeAcademicPeriod(parsed.semester, parsed.tahunPelajaran);
+                    }
+                  }}
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                >
+                  {availableAcademicPeriods.map((p) => (
+                    <option key={p.key} value={p.key} className="text-slate-900">
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <button
-                type="button"
-                onClick={() => cycleHeaderClass(1)}
-                disabled={classOptionsList.length <= 1}
-                aria-label="Kelas berikutnya"
-                className="min-w-[32px] min-h-[32px] rounded-full flex items-center justify-center text-white hover:bg-white/15 disabled:opacity-40 transition shrink-0 cursor-pointer"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
+
+              <div className="inline-flex items-center bg-white/15 border border-white/25 backdrop-blur-md rounded-full p-0.5 sm:p-1 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => cycleHeaderClass(-1)}
+                  disabled={classOptionsList.length <= 1}
+                  aria-label="Kelas sebelumnya"
+                  className="min-w-[30px] sm:min-w-[32px] min-h-[32px] rounded-full flex items-center justify-center text-white hover:bg-white/15 disabled:opacity-40 transition shrink-0 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <div className="px-1.5 sm:px-2.5 text-center leading-tight min-w-[60px] max-w-[125px]">
+                  <p className="text-xs font-bold text-white truncate tabular-nums">
+                    {classLabelShort}
+                  </p>
+                  <p className="text-[10px] text-blue-50/90 truncate">Kelas Aktif</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => cycleHeaderClass(1)}
+                  disabled={classOptionsList.length <= 1}
+                  aria-label="Kelas berikutnya"
+                  className="min-w-[30px] sm:min-w-[32px] min-h-[32px] rounded-full flex items-center justify-center text-white hover:bg-white/15 disabled:opacity-40 transition shrink-0 cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -3334,8 +3646,8 @@ export default function App() {
           >
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
               <span className="font-medium">{syncDbBanner.text}</span>
-              {syncDbBanner.kind === 'success' && (database.inputRaporEntries ?? []).length > 0 && (() => {
-                const allPersonalEntries = [...(database.inputRaporEntries ?? [])].sort((a, b) =>
+              {syncDbBanner.kind === 'success' && semesterEntries.length > 0 && (() => {
+                const allPersonalEntries = [...semesterEntries].sort((a, b) =>
                   (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
                 );
                 const latestEntry = allPersonalEntries[0];
@@ -3396,9 +3708,10 @@ export default function App() {
           {activeTab === 'beranda' && (
             <AdminBerandaView
               appName={appName}
-              school={database.school}
-              students={database.students}
+              school={effectiveSchool}
+              students={semesterStudents}
               subjects={database.subjects}
+              availableClasses={availableClasses}
               selectedClass={selectedClass}
               selectedStudent={selectedStudent ?? null}
               authUser={authUser}
@@ -3406,7 +3719,16 @@ export default function App() {
               isCloudMode={isCloudMode}
               googleSheetConfig={googleSheetConfig}
               appsScriptAutoSync={Boolean(appsScriptConfig?.autoSyncEnabled && appsScriptConfig?.webAppUrl)}
+              inputRaporAccountCount={(database.inputRaporAccounts ?? []).length}
+              inputRaporEntryCount={semesterEntries.length}
+              activeSemester={activeSemester}
+              activeTahunPelajaran={activeTahunPelajaran}
+              availableSemesters={availableSemesters}
+              availableAcademicPeriods={availableAcademicPeriods}
+              onChangeSemester={handleChangeSemester}
+              onChangeAcademicPeriod={handleChangeAcademicPeriod}
               searchTriggerNonce={berandaSearchNonce}
+              onSelectClass={(cls) => setSelectedClass(cls)}
               onSelectStudent={(id) => setSelectedStudentId(id)}
               onNavigateTab={(tab) => navigateTab(tab)}
               onEditStudent={(id) => {
@@ -3414,9 +3736,9 @@ export default function App() {
                 setActiveTab('input_rapor');
               }}
               onPrintStudent={(id) => {
-                const target = database.students.find((s) => s.id === id);
+                const target = semesterStudents.find((s) => s.id === id);
                 if (target) {
-                  setSelectedClass(target.kelas || database.school.kelas);
+                  setSelectedClass(target.kelas || effectiveSchool.kelas);
                 }
                 setSelectedStudentId(id);
                 setActiveTab('cetak');
@@ -3456,9 +3778,9 @@ export default function App() {
 
               {activeTab === 'kelas' && (
                 <ClassMenuView
-                  students={database.students}
+                  students={semesterStudents}
                   subjects={database.subjects}
-                  school={database.school}
+                  school={effectiveSchool}
                   selectedClass={selectedClass}
                   waliKelasAccounts={database.waliKelasAccounts ?? []}
                   onSelectClassAndNavigate={handleSelectClassAndNavigate}
@@ -3468,23 +3790,23 @@ export default function App() {
 
             {activeTab === 'rekap' && (
               <ClassLedgerView
-                students={database.students}
+                students={semesterStudents}
                 subjects={database.subjects}
-                school={database.school}
+                school={effectiveSchool}
                 selectedStudentId={selectedStudent?.id ?? ''}
                 selectedClass={selectedClass}
                 availableClasses={availableClasses}
-                inputRaporEntries={database.inputRaporEntries ?? []}
+                inputRaporEntries={semesterEntries}
                 onSelectClass={setSelectedClass}
                 onSelectAndEdit={(id) => {
                   setSelectedStudentId(id);
                   setActiveTab('siswa');
                 }}
                 onSelectAndPrint={(id) => {
-                  const target = database.students.find((s) => s.id === id);
+                  const target = semesterStudents.find((s) => s.id === id);
                   const hasPersonalOrFinal =
                     Boolean(target?.lastInputByUsername) ||
-                    (database.inputRaporEntries ?? []).some((e) => e.studentId === id);
+                    semesterEntries.some((e) => e.studentId === id);
                   if (hasPersonalOrFinal) {
                     handleOpenPersonalEntry(id, 'cetak', target?.kelas);
                   } else {
@@ -3501,8 +3823,8 @@ export default function App() {
 
             {activeTab === 'import' && (
               <ImportStudentsView
-                students={database.students}
-                school={database.school}
+                students={semesterStudents}
+                school={effectiveSchool}
                 availableClasses={availableClasses}
                 selectedClass={selectedClass}
                 onImportStudents={handleImportStudents}
@@ -3513,10 +3835,10 @@ export default function App() {
 
             {activeTab === 'siswa' && (
               <StudentEditorView
-                students={database.students}
+                students={semesterStudents}
                 selectedStudent={selectedStudent}
                 subjects={database.subjects}
-                school={database.school}
+                school={effectiveSchool}
                 selectedClass={selectedClass}
                 availableClasses={availableClasses}
                 onSelectClass={setSelectedClass}
@@ -3533,9 +3855,9 @@ export default function App() {
 
             {activeTab === 'input_rapor' && (
               <FinalReportInputView
-                students={database.students}
+                students={semesterStudents}
                 subjects={database.subjects}
-                school={database.school}
+                school={effectiveSchool}
                 selectedClass={selectedClass}
                 availableClasses={availableClasses}
                 waliKelasAccounts={database.waliKelasAccounts ?? []}
@@ -3560,10 +3882,10 @@ export default function App() {
 
             {activeTab === 'rapor' && (
               <FinalReportEditorView
-                students={database.students}
+                students={semesterStudents}
                 selectedStudent={selectedStudent}
                 subjects={database.subjects}
-                school={database.school}
+                school={effectiveSchool}
                 selectedClass={selectedClass}
                 availableClasses={availableClasses}
                 waliKelasAccounts={database.waliKelasAccounts ?? []}
@@ -3587,9 +3909,9 @@ export default function App() {
 
             {activeTab === 'gabung' && (
               <SubjectMergeView
-                students={database.students}
+                students={semesterStudents}
                 subjects={database.subjects}
-                school={database.school}
+                school={effectiveSchool}
                 selectedClass={selectedClass}
                 availableClasses={availableClasses}
                 onSelectClass={setSelectedClass}
@@ -3601,7 +3923,7 @@ export default function App() {
               <TeacherAccountsView
                 appName={appName}
                 subjects={database.subjects}
-                students={database.students}
+                students={semesterStudents}
                 isCloudMode={isCloudMode}
                 onSaveSubjectAccount={handleSaveSubjectAccount}
                 onSaveAllSubjectAccounts={handleSaveAllSubjectAccounts}
@@ -3614,9 +3936,9 @@ export default function App() {
               <WaliKelasAccountsView
                 accounts={database.waliKelasAccounts ?? []}
                 availableClasses={availableClasses}
-                students={database.students}
+                students={semesterStudents}
                 subjects={database.subjects}
-                school={database.school}
+                school={effectiveSchool}
                 isCloudMode={isCloudMode}
                 onSaveWaliAccount={handleSaveWaliAccount}
                 onSaveAllWaliAccounts={handleSaveAllWaliAccounts}
@@ -3630,7 +3952,7 @@ export default function App() {
               <InputRaporAccountsView
                 appName={appName}
                 accounts={database.inputRaporAccounts ?? []}
-                entries={database.inputRaporEntries ?? []}
+                entries={semesterEntries}
                 subjects={database.subjects}
                 waliAccounts={database.waliKelasAccounts ?? []}
                 isCloudMode={isCloudMode}
@@ -3649,15 +3971,15 @@ export default function App() {
 
             {activeTab === 'cetak' && (
               <PrintPreviewView
-                students={database.students}
+                students={semesterStudents}
                 selectedStudentId={selectedStudent?.id ?? ''}
-                school={database.school}
+                school={effectiveSchool}
                 subjects={database.subjects}
                 printOptions={database.printOptions}
                 selectedClass={selectedClass}
                 availableClasses={availableClasses}
                 waliKelasAccounts={database.waliKelasAccounts ?? []}
-                inputRaporEntries={database.inputRaporEntries ?? []}
+                inputRaporEntries={semesterEntries}
                 onSelectClass={setSelectedClass}
                 onSelectStudent={setSelectedStudentId}
                 onUpdatePrintOptions={handleUpdatePrintOptions}

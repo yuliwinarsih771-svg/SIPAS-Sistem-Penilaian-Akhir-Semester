@@ -21,15 +21,29 @@ import {
 } from '../services/apiClient';
 import { AuthUser } from '../types/sas';
 import { cacheAppBrand, CachedAppBrand, getCachedAppBrand } from '../utils/appBrand';
+import {
+  formatAcademicPeriodLabel,
+  loadActiveSemesterPref,
+  loadActiveTahunPelajaranPref,
+  parseAcademicPeriodValue,
+  saveActiveAcademicPeriodPref,
+} from '../utils/semesterFilter';
 import { AppBrandLogo } from './AppBrandLogo';
 
+export interface SelectedAcademicPeriod {
+  semester: string;
+  tahunPelajaran: string;
+}
+
 interface LoginScreenProps {
-  onAuthenticated: (user: AuthUser) => void;
+  onAuthenticated: (user: AuthUser, selectedPeriod?: SelectedAcademicPeriod) => void;
 }
 
 const DEFAULT_SCHOOL_OPTIONS = ['SMA NEGERI 2 PASURUAN'];
 const SEMESTER_OPTIONS = [
   { value: '', label: 'Pilih semester' },
+  { value: '2026/2027 Ganjil', label: '2026/2027 Ganjil' },
+  { value: '2026/2027 Genap', label: '2026/2027 Genap' },
   { value: '2025/2026 Ganjil', label: '2025/2026 Ganjil' },
   { value: '2025/2026 Genap', label: '2025/2026 Genap' },
   { value: '2024/2025 Ganjil', label: '2024/2025 Ganjil' },
@@ -45,7 +59,17 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [selectedSchool, setSelectedSchool] = useState(DEFAULT_SCHOOL_OPTIONS[0]);
-  const [selectedSemester, setSelectedSemester] = useState('');
+  const [selectedSemester, setSelectedSemester] = useState(() => {
+    const savedSem = loadActiveSemesterPref();
+    const savedYear = loadActiveTahunPelajaranPref();
+    if (savedSem && savedYear) {
+      const candidate = formatAcademicPeriodLabel(savedSem, savedYear);
+      if (SEMESTER_OPTIONS.some((opt) => opt.value === candidate)) {
+        return candidate;
+      }
+    }
+    return '';
+  });
   const [displayName, setDisplayName] = useState('Wali Kelas / Admin');
   const [showPassword, setShowPassword] = useState(false);
 
@@ -89,21 +113,31 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [showResetModal]);
 
+  function resolveChosenPeriod(): SelectedAcademicPeriod | undefined {
+    const parsed = parseAcademicPeriodValue(selectedSemester);
+    if (parsed) {
+      saveActiveAcademicPeriodPref(parsed.semester, parsed.tahunPelajaran);
+      return parsed;
+    }
+    return undefined;
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
     setErrorMsg(null);
     try {
+      const chosenPeriod = resolveChosenPeriod();
       if (mode === 'setup') {
         const res = await bootstrapAdminAccount({
           username: username.trim().toLowerCase(),
           password,
           displayName: displayName.trim() || 'Admin / Wali Kelas',
         });
-        onAuthenticated({ ...res.user, authProvider: 'server' });
+        onAuthenticated({ ...res.user, authProvider: 'server' }, chosenPeriod);
       } else {
         const res = await loginWithPassword(username.trim().toLowerCase(), password);
-        onAuthenticated({ ...res.user, authProvider: 'server' });
+        onAuthenticated({ ...res.user, authProvider: 'server' }, chosenPeriod);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Login gagal.');
@@ -142,7 +176,8 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
         await loginWithGoogleToken(idToken).catch(() => null);
       }
 
-      onAuthenticated(resolved);
+      const chosenPeriod = resolveChosenPeriod();
+      onAuthenticated(resolved, chosenPeriod);
     } catch (err) {
       setGoogleAccessToken(null);
       await signOut(auth).catch(() => {});
@@ -472,7 +507,14 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
                   <select
                     id="login-semester"
                     value={selectedSemester}
-                    onChange={(e) => setSelectedSemester(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSelectedSemester(val);
+                      const parsed = parseAcademicPeriodValue(val);
+                      if (parsed) {
+                        saveActiveAcademicPeriodPref(parsed.semester, parsed.tahunPelajaran);
+                      }
+                    }}
                     className="w-full min-h-[44px] pl-3.5 pr-9 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded-lg appearance-none focus:outline-none focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 transition-colors tabular-nums truncate"
                   >
                     {SEMESTER_OPTIONS.map((opt) => (
