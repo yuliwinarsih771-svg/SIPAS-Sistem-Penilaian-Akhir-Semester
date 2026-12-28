@@ -60,8 +60,48 @@ export const APPS_SCRIPT_TABS = [
   'Nilai Akhir & Kompetensi',
   'Ekstrakurikuler',
   'Entri Rapor Personal',
+  'Format eRapor K13',
   'Log Sinkronisasi',
 ] as const;
+
+export interface K13AppsScriptRecord {
+  key: string;
+  studentId: string;
+  studentName: string;
+  nis: string;
+  nisn: string;
+  kelas: string;
+  semester: string;
+  tahunPelajaran: string;
+  kkm: number;
+  cMin?: number;
+  intervalStep?: number;
+  sakit: number;
+  izin: number;
+  tanpaKeterangan: number;
+  catatanWali: string;
+  tanggapanOrangTua: string;
+  kenaikanKelas?: string;
+  kotaTanggal?: string;
+  skills: Array<{
+    id: string;
+    group: 'A' | 'B' | 'C';
+    name: string;
+    score?: number;
+    predicate?: string;
+    description: string;
+  }>;
+  ekskul: Array<{
+    name: string;
+    predicate: string;
+    description: string;
+  }>;
+  prestasi: Array<{
+    jenis: string;
+    description: string;
+  }>;
+  updatedAt: string;
+}
 
 export function isValidAppsScriptUrl(raw: string): boolean {
   const trimmed = raw.trim();
@@ -168,6 +208,7 @@ const TABS = {
   FINAL: 'Nilai Akhir & Kompetensi',
   EKSKUL: 'Ekstrakurikuler',
   PERSONAL_ENTRIES: 'Entri Rapor Personal',
+  K13_REPORTS: 'Format eRapor K13',
   LOGS: 'Log Sinkronisasi',
 };
 
@@ -286,6 +327,30 @@ const TAB_HEADERS = {
     'Ekstrakurikuler (JSON)',
     'Mapel Diikuti (JSON)',
   ],
+  [TABS.K13_REPORTS]: [
+    'Kunci Record',
+    'ID Siswa',
+    'Nama Siswa',
+    'NIS',
+    'NISN',
+    'Kelas',
+    'Semester',
+    'Tahun Pelajaran',
+    'KKM',
+    'Batas Awal C',
+    'Rentang Interval',
+    'Sakit',
+    'Izin',
+    'Tanpa Keterangan',
+    'Catatan Wali Kelas',
+    'Tanggapan Orang Tua',
+    'Keterangan Kenaikan Kelas',
+    'Kota & Tanggal',
+    'Keterampilan (JSON)',
+    'Ekstrakurikuler (JSON)',
+    'Prestasi (JSON)',
+    'Diperbarui',
+  ],
   [TABS.LOGS]: [
     'Waktu Sinkron',
     'Sumber',
@@ -353,7 +418,7 @@ function sanitizeSheetCell(val) {
     s = s.slice(0, 49000);
   }
   // Protect formulas & preserve leading zeros on NIS/NISN-like strings
-  if (/^[=+\-@\t\r]/.test(s) || /^0\d+$/.test(s)) {
+  if (/^[=+\\-@\\t\\r]/.test(s) || /^0\\d+$/.test(s)) {
     return "'" + s;
   }
   return s;
@@ -444,6 +509,24 @@ function doGet(e) {
     }
   }
 
+  if (action === 'load_k13') {
+    try {
+      const k13Reports = readK13ReportsFromSheet(ss);
+      return jsonResponse({
+        ok: true,
+        spreadsheetTitle: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        k13Reports: k13Reports,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      return jsonResponse({
+        ok: false,
+        error: err && err.message ? err.message : 'Gagal membaca data Format eRapor K13.',
+      });
+    }
+  }
+
   return jsonResponse({ ok: false, error: 'Aksi tidak dikenal: ' + action });
 }
 
@@ -492,6 +575,57 @@ function doPost(e) {
         spreadsheetUrl: ss.getUrl(),
         syncedAt: new Date().toISOString(),
         counts: counts,
+      });
+    }
+
+    if (action === 'load_k13') {
+      const k13Reports = readK13ReportsFromSheet(ss);
+      return jsonResponse({
+        ok: true,
+        spreadsheetTitle: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        k13Reports: k13Reports,
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    if (action === 'save_k13') {
+      const rec = payload.record;
+      if (!rec || !rec.key) {
+        return jsonResponse({ ok: false, error: 'Data eRapor K13 tidak lengkap (kunci record kosong).' });
+      }
+      const saved = upsertK13ReportRow(ss, rec);
+      return jsonResponse({
+        ok: true,
+        spreadsheetTitle: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        record: saved,
+        syncedAt: new Date().toISOString(),
+      });
+    }
+
+    if (action === 'sync_k13') {
+      const list = Array.isArray(payload.records) ? payload.records : [];
+      const count = syncK13ReportsBatch(ss, list);
+      return jsonResponse({
+        ok: true,
+        spreadsheetTitle: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        count: count,
+        syncedAt: new Date().toISOString(),
+      });
+    }
+
+    if (action === 'delete_k13') {
+      const key = String(payload.key || '').trim();
+      if (!key) {
+        return jsonResponse({ ok: false, error: 'Kunci record wajib diisi untuk menghapus.' });
+      }
+      const deleted = deleteK13ReportRow(ss, key);
+      return jsonResponse({
+        ok: true,
+        deleted: deleted,
+        timestamp: new Date().toISOString(),
       });
     }
 
@@ -887,7 +1021,13 @@ function syncFullDatabaseToSheet(ss, db, source) {
   });
   writeTab(ss, TABS.PERSONAL_ENTRIES, personalRows);
 
-  // 11. Log Sinkronisasi (simpan 100 riwayat terakhir)
+  // 11. Format eRapor K13 (hanya ditulis jika dikirim eksplisit agar sinkronisasi umum tidak menghapus data K13)
+  let k13Count = readK13ReportsFromSheet(ss).length;
+  if (Array.isArray(db.k13Reports)) {
+    k13Count = syncK13ReportsBatch(ss, db.k13Reports);
+  }
+
+  // 12. Log Sinkronisasi (simpan 100 riwayat terakhir)
   const logSheet = ss.getSheetByName(TABS.LOGS);
   if (logSheet) {
     logSheet.appendRow([
@@ -916,6 +1056,7 @@ function syncFullDatabaseToSheet(ss, db, source) {
     finalEntries: finalRows.length,
     ekskulEntries: ekskulRows.length,
     personalEntries: personalRows.length,
+    k13Reports: k13Count,
   };
 }
 
@@ -1143,8 +1284,135 @@ function readFullDatabaseFromSheet(ss) {
     waliKelasAccounts: waliKelasAccounts,
     inputRaporAccounts: inputRaporAccounts,
     students: students,
-    inputRaporEntries: inputRaporEntries,
-  };
+      inputRaporEntries: inputRaporEntries,
+      k13Reports: readK13ReportsFromSheet(ss),
+    };
+}
+
+function toK13RowValues(rec) {
+  const updated = rec.updatedAt || new Date().toISOString();
+  return [
+    String(rec.key || ''),
+    String(rec.studentId || ''),
+    String(rec.studentName || ''),
+    String(rec.nis || ''),
+    String(rec.nisn || ''),
+    String(rec.kelas || ''),
+    String(rec.semester || ''),
+    String(rec.tahunPelajaran || ''),
+    Number(rec.kkm) || 70,
+    rec.cMin !== undefined && rec.cMin !== null && rec.cMin !== '' ? Number(rec.cMin) : '',
+    rec.intervalStep !== undefined && rec.intervalStep !== null && rec.intervalStep !== ''
+      ? Number(rec.intervalStep)
+      : '',
+    Math.max(0, Number(rec.sakit) || 0),
+    Math.max(0, Number(rec.izin) || 0),
+    Math.max(0, Number(rec.tanpaKeterangan) || 0),
+    String(rec.catatanWali || ''),
+    String(rec.tanggapanOrangTua || ''),
+    String(rec.kenaikanKelas || ''),
+    String(rec.kotaTanggal || ''),
+    JSON.stringify(Array.isArray(rec.skills) ? rec.skills : []),
+    JSON.stringify(Array.isArray(rec.ekskul) ? rec.ekskul : []),
+    JSON.stringify(Array.isArray(rec.prestasi) ? rec.prestasi : []),
+    updated,
+  ];
+}
+
+function readK13ReportsFromSheet(ss) {
+  const rows = readTabRows(ss, TABS.K13_REPORTS);
+  const out = [];
+  rows.forEach((r) => {
+    const key = String(r[0] || '').trim();
+    if (!key) return;
+    const rawCMin = r[9];
+    const rawStep = r[10];
+    out.push({
+      key: key,
+      studentId: String(r[1] || '').trim(),
+      studentName: String(r[2] || '').trim(),
+      nis: String(r[3] || '').trim(),
+      nisn: String(r[4] || '').trim(),
+      kelas: String(r[5] || '').trim(),
+      semester: String(r[6] || '').trim(),
+      tahunPelajaran: String(r[7] || '').trim(),
+      kkm: Number(r[8]) || 70,
+      cMin: rawCMin !== '' && rawCMin !== null && rawCMin !== undefined && !isNaN(Number(rawCMin))
+        ? Number(rawCMin)
+        : undefined,
+      intervalStep: rawStep !== '' && rawStep !== null && rawStep !== undefined && !isNaN(Number(rawStep))
+        ? Number(rawStep)
+        : undefined,
+      sakit: Math.max(0, Number(r[11]) || 0),
+      izin: Math.max(0, Number(r[12]) || 0),
+      tanpaKeterangan: Math.max(0, Number(r[13]) || 0),
+      catatanWali: String(r[14] || ''),
+      tanggapanOrangTua: String(r[15] || ''),
+      kenaikanKelas: String(r[16] || ''),
+      kotaTanggal: String(r[17] || ''),
+      skills: safeJsonParse(r[18], []),
+      ekskul: safeJsonParse(r[19], []),
+      prestasi: safeJsonParse(r[20], []),
+      updatedAt: String(r[21] || '').trim(),
+    });
+  });
+  return out;
+}
+
+function upsertK13ReportRow(ss, rec) {
+  let sh = ss.getSheetByName(TABS.K13_REPORTS);
+  const headers = TAB_HEADERS[TABS.K13_REPORTS];
+  if (!sh) {
+    sh = ss.insertSheet(TABS.K13_REPORTS);
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]);
+    styleHeader(sh, headers.length);
+    sh.setFrozenRows(1);
+  }
+  const key = String(rec.key || '').trim();
+  const safeRow = toK13RowValues(rec).map(sanitizeSheetCell);
+  const lastRow = sh.getLastRow();
+  if (lastRow > 1) {
+    const keys = sh.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < keys.length; i++) {
+      if (String(keys[i][0] || '').trim() === key) {
+        sh.getRange(i + 2, 1, 1, headers.length).setValues([safeRow]);
+        return rec;
+      }
+    }
+  }
+  sh.appendRow(safeRow);
+  return rec;
+}
+
+function syncK13ReportsBatch(ss, records) {
+  const existing = readK13ReportsFromSheet(ss);
+  const merged = {};
+  existing.forEach((item) => {
+    if (item && item.key) merged[item.key] = item;
+  });
+  (records || []).forEach((item) => {
+    if (!item || !item.key) return;
+    const prev = merged[item.key];
+    if (!prev || String(item.updatedAt || '') >= String(prev.updatedAt || '')) {
+      merged[item.key] = item;
+    }
+  });
+  const rows = Object.keys(merged).map((k) => toK13RowValues(merged[k]));
+  writeTab(ss, TABS.K13_REPORTS, rows);
+  return rows.length;
+}
+
+function deleteK13ReportRow(ss, key) {
+  const sh = ss.getSheetByName(TABS.K13_REPORTS);
+  if (!sh || sh.getLastRow() <= 1) return false;
+  const keys = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
+  for (let i = keys.length - 1; i >= 0; i--) {
+    if (String(keys[i][0] || '').trim() === key) {
+      sh.deleteRow(i + 2);
+      return true;
+    }
+  }
+  return false;
 }
 `;
 }
@@ -1319,4 +1587,158 @@ export async function loadDatabaseFromAppsScript(
       inputRaporEntries,
     },
   };
+}
+
+export async function loadK13ReportsFromAppsScript(config: {
+  webAppUrl: string;
+  secretKey?: string;
+}): Promise<{
+  ok: boolean;
+  spreadsheetTitle?: string;
+  spreadsheetUrl?: string;
+  k13Reports: K13AppsScriptRecord[];
+  needsScriptUpdate?: boolean;
+}> {
+  try {
+    const res = await callAppsScriptPost<{
+      ok: boolean;
+      spreadsheetTitle?: string;
+      spreadsheetUrl?: string;
+      k13Reports?: K13AppsScriptRecord[];
+    }>(config.webAppUrl, {
+      action: 'load_k13',
+      secret: config.secretKey?.trim() || '',
+    });
+    return {
+      ok: true,
+      spreadsheetTitle: res.spreadsheetTitle,
+      spreadsheetUrl: res.spreadsheetUrl,
+      k13Reports: Array.isArray(res.k13Reports) ? res.k13Reports : [],
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (/aksi tidak dikenal/i.test(msg)) {
+      return { ok: false, k13Reports: [], needsScriptUpdate: true };
+    }
+    throw err;
+  }
+}
+
+export async function saveK13ReportToAppsScript(
+  config: { webAppUrl: string; secretKey?: string },
+  record: K13AppsScriptRecord
+): Promise<{
+  ok: boolean;
+  spreadsheetTitle?: string;
+  spreadsheetUrl?: string;
+  syncedAt?: string;
+  needsScriptUpdate?: boolean;
+}> {
+  try {
+    const res = await callAppsScriptPost<{
+      ok: boolean;
+      spreadsheetTitle?: string;
+      spreadsheetUrl?: string;
+      syncedAt?: string;
+    }>(config.webAppUrl, {
+      action: 'save_k13',
+      secret: config.secretKey?.trim() || '',
+      record,
+    });
+    return {
+      ok: true,
+      spreadsheetTitle: res.spreadsheetTitle,
+      spreadsheetUrl: res.spreadsheetUrl,
+      syncedAt: res.syncedAt,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (/aksi tidak dikenal/i.test(msg)) {
+      return { ok: false, needsScriptUpdate: true };
+    }
+    throw err;
+  }
+}
+
+export async function syncK13ReportsToAppsScript(
+  config: { webAppUrl: string; secretKey?: string },
+  records: K13AppsScriptRecord[]
+): Promise<{
+  ok: boolean;
+  count?: number;
+  spreadsheetTitle?: string;
+  spreadsheetUrl?: string;
+  syncedAt?: string;
+  needsScriptUpdate?: boolean;
+}> {
+  try {
+    const res = await callAppsScriptPost<{
+      ok: boolean;
+      count?: number;
+      spreadsheetTitle?: string;
+      spreadsheetUrl?: string;
+      syncedAt?: string;
+    }>(config.webAppUrl, {
+      action: 'sync_k13',
+      secret: config.secretKey?.trim() || '',
+      records,
+    });
+    return {
+      ok: true,
+      count: res.count,
+      spreadsheetTitle: res.spreadsheetTitle,
+      spreadsheetUrl: res.spreadsheetUrl,
+      syncedAt: res.syncedAt,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (/aksi tidak dikenal/i.test(msg)) {
+      return { ok: false, needsScriptUpdate: true };
+    }
+    throw err;
+  }
+}
+
+export async function fetchAppsScriptSpreadsheetMeta(config: {
+  webAppUrl: string;
+  secretKey?: string;
+}): Promise<{
+  spreadsheetTitle?: string;
+  spreadsheetUrl?: string;
+}> {
+  if (!isValidAppsScriptUrl(config.webAppUrl)) return {};
+  const url = new URL(config.webAppUrl.trim());
+  url.searchParams.set('action', 'load');
+  if (config.secretKey?.trim()) {
+    url.searchParams.set('secret', config.secretKey.trim());
+  }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 20000);
+  try {
+    const res = await fetch(url.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    const parsed = JSON.parse(text) as {
+      ok?: boolean;
+      spreadsheetTitle?: string;
+      spreadsheetUrl?: string;
+    };
+    if (!res.ok || parsed.ok === false) return {};
+    return {
+      spreadsheetTitle:
+        typeof parsed.spreadsheetTitle === 'string' ? parsed.spreadsheetTitle : undefined,
+      spreadsheetUrl:
+        typeof parsed.spreadsheetUrl === 'string' &&
+        parsed.spreadsheetUrl.startsWith('https://docs.google.com/spreadsheets/')
+          ? parsed.spreadsheetUrl
+          : undefined,
+    };
+  } catch {
+    return {};
+  } finally {
+    window.clearTimeout(timer);
+  }
 }

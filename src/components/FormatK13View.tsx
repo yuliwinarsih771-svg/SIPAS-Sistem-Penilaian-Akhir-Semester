@@ -1,20 +1,48 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
+  Database,
   Download,
+  ExternalLink,
   Eye,
   FileEdit,
   Loader2,
   Plus,
   Printer,
+  RefreshCw,
   RotateCcw,
   Save,
   Sparkles,
+  Table2,
   Trash2,
+  UploadCloud,
   UserPlus,
 } from 'lucide-react';
-import { REPORT_FONT_SIZE_OPTIONS } from '../constants/defaultData';
+import { REPORT_FONT_SIZE_OPTIONS, getAppName } from '../constants/defaultData';
+import { getGoogleAccessToken, requestGoogleSheetsToken } from '../firebaseAuth';
+import {
+  K13_SHEET_TAB,
+  ensureK13SheetTab,
+  extractSpreadsheetId,
+  loadK13ReportsFromGoogleSheet,
+  syncK13ReportsToGoogleSheet,
+  upsertK13ReportToGoogleSheet,
+} from '../services/googleSheetsDb';
 import { SchoolConfig, Student, Subject, WaliKelasAccount } from '../types/sas';
+import {
+  APPS_SCRIPT_TABS,
+  AppsScriptConfig,
+  DEFAULT_APPS_SCRIPT_WEB_APP_URL,
+  K13AppsScriptRecord,
+  buildAppsScriptCode,
+  fetchAppsScriptSpreadsheetMeta,
+  isValidAppsScriptUrl,
+  loadK13ReportsFromAppsScript,
+  saveK13ReportToAppsScript,
+  syncK13ReportsToAppsScript,
+} from '../utils/appsScriptDatabase';
 import {
   K13_EKSKUL_PREDICATE_OPTIONS,
   K13_GROUP_LABELS,
@@ -24,10 +52,13 @@ import {
   K13ReportMeta,
   computeK13Intervals,
   createDefaultK13Meta,
+  getAllK13ReportMetaMap,
   getDefaultK13KenaikanKelas,
   getK13Predicate,
   isK13SemesterDua,
   loadK13ReportMeta,
+  makeK13RecordKey,
+  mergeRemoteK13MetaMap,
   saveK13ReportMeta,
   suggestK13Description,
 } from '../utils/k13ReportMeta';
@@ -42,6 +73,7 @@ interface FormatK13ViewProps {
   selectedClass: string;
   availableClasses: string[];
   waliKelasAccounts?: WaliKelasAccount[];
+  appsScriptConfig?: AppsScriptConfig | null;
   onCreateStudentReport: (studentData: Omit<Student, 'id'>) => Promise<Student>;
   onSaveExistingStudent: (student: Student) => Promise<void>;
 }
@@ -55,6 +87,7 @@ export function FormatK13View({
   selectedClass,
   availableClasses,
   waliKelasAccounts = [],
+  appsScriptConfig = null,
   onCreateStudentReport,
   onSaveExistingStudent,
 }: FormatK13ViewProps) {
@@ -123,6 +156,347 @@ export function FormatK13View({
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const printContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // Apps Script database state
+  const activeDbUrl =
+    appsScriptConfig?.webAppUrl && isValidAppsScriptUrl(appsScriptConfig.webAppUrl)
+      ? appsScriptConfig.webAppUrl
+      : DEFAULT_APPS_SCRIPT_WEB_APP_URL;
+  const activeDbSecret = appsScriptConfig?.secretKey ?? '';
+  const [k13DbState, setK13DbState] = useState<
+    'idle' | 'loading' | 'connected' | 'needs_update' | 'error'
+  >('idle');
+  const [k13DbBusy, setK13DbBusy] = useState<'load' | 'sync' | 'create_sheet' | null>(null);
+  const [k13DbCount, setK13DbCount] = useState<number>(0);
+  const [k13DbTitle, setK13DbTitle] = useState<string>(
+    appsScriptConfig?.spreadsheetTitle || ''
+  );
+  const [k13DbSheetUrl, setK13DbSheetUrl] = useState<string>(
+    appsScriptConfig?.spreadsheetUrl || ''
+  );
+  const [k13DbMessage, setK13DbMessage] = useState<string | null>(null);
+  const [showScriptPanel, setShowScriptPanel] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
+  const [confirmCreateSheet, setConfirmCreateSheet] = useState(false);
+  const [k13SheetReadyViaApi, setK13SheetReadyViaApi] = useState(false);
+
+  const generatedAppsScriptCode = useMemo(
+    () =>
+      buildAppsScriptCode({
+        appName: getAppName(school.appName),
+        schoolName: school.namaSekolah,
+        secretKey: activeDbSecret,
+      }),
+    [school.appName, school.namaSekolah, activeDbSecret]
+  );
+
+  function buildK13Record(
+    student: Student,
+    targetMeta: K13ReportMeta
+  ): K13AppsScriptRecord {
+    const sem = student.semester || school.semester || '1';
+    const yr = student.tahunPelajaran || school.tahunPelajaran || '';
+    const updatedAt = targetMeta.updatedAt || new Date().toISOString();
+    return {
+      key: makeK13RecordKey(student.id, sem, yr),
+      studentId: student.id,
+      studentName: student.name,
+      nis: student.nis || '',
+      nisn: student.nisn || '',
+      kelas: student.kelas || school.kelas || '',
+      semester: sem,
+      tahunPelajaran: yr,
+      kkm: targetMeta.kkm,
+      cMin: targetMeta.cMin,
+      intervalStep: targetMeta.intervalStep,
+      sakit: Math.max(0, Math.floor(Number(targetMeta.sakit) || 0)),
+      izin: Math.max(0, Math.floor(Number(targetMeta.izin) || 0)),
+      tanpaKeterangan: Math.max(0, Math.floor(Number(targetMeta.tanpaKeterangan) || 0)),
+      catatanWali: targetMeta.catatanWali || '',
+      tanggapanOrangTua: targetMeta.tanggapanOrangTua || '',
+      kenaikanKelas: targetMeta.kenaikanKelas || '',
+      kotaTanggal: targetMeta.kotaTanggal || school.kotaTanggal || '',
+      skills: targetMeta.skills,
+      ekskul: targetMeta.ekskul,
+      prestasi: targetMeta.prestasi,
+      updatedAt,
+    };
+  }
+
+  async function resolveSpreadsheetId(): Promise<{
+    spreadsheetId: string | null;
+    title: string;
+    spreadsheetUrl: string;
+  }> {
+    let url = k13DbSheetUrl || appsScriptConfig?.spreadsheetUrl || '';
+    let title = k13DbTitle || appsScriptConfig?.spreadsheetTitle || '';
+    if (!url && isValidAppsScriptUrl(activeDbUrl)) {
+      const discovered = await fetchAppsScriptSpreadsheetMeta({
+        webAppUrl: activeDbUrl,
+        secretKey: activeDbSecret,
+      });
+      if (discovered.spreadsheetUrl) {
+        url = discovered.spreadsheetUrl;
+        setK13DbSheetUrl(url);
+      }
+      if (discovered.spreadsheetTitle) {
+        title = discovered.spreadsheetTitle;
+        setK13DbTitle(title);
+      }
+    }
+    return {
+      spreadsheetId: url ? extractSpreadsheetId(url) : null,
+      title: title || 'Database RaporSAS',
+      spreadsheetUrl: url,
+    };
+  }
+
+  function applyLoadedK13Records(records: K13AppsScriptRecord[]) {
+    const remoteMap: Record<string, Partial<K13ReportMeta>> = {};
+    for (const rec of records) {
+      if (!rec?.key) continue;
+      remoteMap[rec.key] = {
+        kkm: rec.kkm,
+        cMin: rec.cMin,
+        intervalStep: rec.intervalStep,
+        skills: rec.skills,
+        ekskul: rec.ekskul,
+        prestasi: rec.prestasi,
+        sakit: rec.sakit,
+        izin: rec.izin,
+        tanpaKeterangan: rec.tanpaKeterangan,
+        catatanWali: rec.catatanWali,
+        tanggapanOrangTua: rec.tanggapanOrangTua,
+        kenaikanKelas: rec.kenaikanKelas,
+        kotaTanggal: rec.kotaTanggal,
+        updatedAt: rec.updatedAt,
+      };
+    }
+    mergeRemoteK13MetaMap(remoteMap);
+    setK13DbCount(records.length);
+    if (!isNewStudent && activeStudent) {
+      setMeta(loadK13ReportMeta(activeStudent, school, subjects));
+    }
+  }
+
+  async function handleConfirmCreateK13Sheet() {
+    setConfirmCreateSheet(false);
+    setK13DbBusy('create_sheet');
+    setK13DbMessage(null);
+    try {
+      const { spreadsheetId } = await resolveSpreadsheetId();
+      if (!spreadsheetId) {
+        throw new Error(
+          'Tidak dapat menemukan file Google Spreadsheet yang terhubung dengan URL Apps Script tersebut.'
+        );
+      }
+      const token = getGoogleAccessToken() || (await requestGoogleSheetsToken());
+      const ensured = await ensureK13SheetTab(token, spreadsheetId);
+      setK13DbTitle(ensured.title);
+      setK13DbSheetUrl(ensured.spreadsheetUrl);
+      setK13SheetReadyViaApi(true);
+
+      const loaded = await loadK13ReportsFromGoogleSheet(token, spreadsheetId);
+      applyLoadedK13Records(loaded.k13Reports);
+      setK13DbState('connected');
+      setK13DbMessage(
+        ensured.created
+          ? `Sheet "${K13_SHEET_TAB}" (22 kolom) berhasil dibuat di "${ensured.title}". Data eRapor K13 kini dapat langsung disimpan dan dimuat.`
+          : `Sheet "${K13_SHEET_TAB}" sudah tersedia di "${ensured.title}" (${loaded.k13Reports.length} record).`
+      );
+    } catch (err) {
+      setK13DbState('error');
+      setK13DbMessage(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menambahkan sheet Format eRapor K13 ke Google Spreadsheet.'
+      );
+    } finally {
+      setK13DbBusy(null);
+    }
+  }
+
+  async function handleLoadFromK13Database(silent = false) {
+    if (!isValidAppsScriptUrl(activeDbUrl)) return;
+    setK13DbBusy('load');
+    if (!silent) {
+      setK13DbState('loading');
+      setK13DbMessage(null);
+    }
+    try {
+      const res = await loadK13ReportsFromAppsScript({
+        webAppUrl: activeDbUrl,
+        secretKey: activeDbSecret,
+      });
+      if (res.needsScriptUpdate) {
+        const metaInfo = await resolveSpreadsheetId();
+        const existingToken = getGoogleAccessToken();
+        if (existingToken && metaInfo.spreadsheetId) {
+          const direct = await loadK13ReportsFromGoogleSheet(existingToken, metaInfo.spreadsheetId);
+          if (direct.exists) {
+            setK13DbTitle(direct.title);
+            setK13DbSheetUrl(direct.spreadsheetUrl);
+            setK13SheetReadyViaApi(true);
+            applyLoadedK13Records(direct.k13Reports);
+            setK13DbState('connected');
+            setK13DbMessage(
+              silent
+                ? null
+                : `Berhasil memuat ${direct.k13Reports.length} data dari sheet "${K13_SHEET_TAB}".`
+            );
+            return;
+          }
+        }
+        setK13DbState('needs_update');
+        setK13DbMessage(
+          `Terhubung ke "${metaInfo.title}". Klik "Buat Sheet ${K13_SHEET_TAB}" untuk menambahkan sheet langsung ke spreadsheet Anda, atau perbarui Code.gs ke versi 12 tab.`
+        );
+        return;
+      }
+      if (res.spreadsheetTitle) setK13DbTitle(res.spreadsheetTitle);
+      if (res.spreadsheetUrl) setK13DbSheetUrl(res.spreadsheetUrl);
+      applyLoadedK13Records(res.k13Reports);
+      setK13DbState('connected');
+      setK13DbMessage(
+        silent
+          ? null
+          : `Berhasil memuat ${res.k13Reports.length} data eRapor K13 dari Google Sheets.`
+      );
+    } catch (err) {
+      setK13DbState('error');
+      setK13DbMessage(
+        err instanceof Error
+          ? err.message
+          : 'Gagal membaca database Format eRapor K13 dari Apps Script.'
+      );
+    } finally {
+      setK13DbBusy(null);
+    }
+  }
+
+  async function handleSyncAllLocalK13ToDatabase() {
+    if (!isValidAppsScriptUrl(activeDbUrl)) return;
+    setK13DbBusy('sync');
+    setK13DbMessage(null);
+    try {
+      const localMap = getAllK13ReportMetaMap();
+      const studentById = new Map(students.map((s) => [s.id, s]));
+      const records: K13AppsScriptRecord[] = [];
+      for (const [key, m] of Object.entries(localMap)) {
+        const studentId = key.split('__')[0] || '';
+        const st = studentById.get(studentId);
+        const parts = key.split('__');
+        const sem = st?.semester || (parts[1] && parts[1] !== 'default' ? parts[1] : school.semester || '1');
+        const yr = st?.tahunPelajaran || (parts[2] && parts[2] !== 'default' ? parts[2] : school.tahunPelajaran || '');
+        records.push({
+          key,
+          studentId,
+          studentName: st?.name || studentId,
+          nis: st?.nis || '',
+          nisn: st?.nisn || '',
+          kelas: st?.kelas || school.kelas || '',
+          semester: sem,
+          tahunPelajaran: yr,
+          kkm: m.kkm,
+          cMin: m.cMin,
+          intervalStep: m.intervalStep,
+          sakit: Math.max(0, Math.floor(Number(m.sakit) || 0)),
+          izin: Math.max(0, Math.floor(Number(m.izin) || 0)),
+          tanpaKeterangan: Math.max(0, Math.floor(Number(m.tanpaKeterangan) || 0)),
+          catatanWali: m.catatanWali || '',
+          tanggapanOrangTua: m.tanggapanOrangTua || '',
+          kenaikanKelas: m.kenaikanKelas || '',
+          kotaTanggal: m.kotaTanggal || school.kotaTanggal || '',
+          skills: m.skills || [],
+          ekskul: m.ekskul || [],
+          prestasi: m.prestasi || [],
+          updatedAt: m.updatedAt || new Date().toISOString(),
+        });
+      }
+      if (records.length === 0 && !isNewStudent && studentDraft.id) {
+        records.push(buildK13Record(studentDraft, meta));
+      }
+      const res = await syncK13ReportsToAppsScript(
+        { webAppUrl: activeDbUrl, secretKey: activeDbSecret },
+        records
+      );
+      if (res.needsScriptUpdate) {
+        const metaInfo = await resolveSpreadsheetId();
+        const token = getGoogleAccessToken();
+        if (token && metaInfo.spreadsheetId) {
+          const direct = await syncK13ReportsToGoogleSheet(
+            token,
+            metaInfo.spreadsheetId,
+            records
+          );
+          setK13DbTitle(direct.title);
+          setK13DbSheetUrl(direct.spreadsheetUrl);
+          setK13SheetReadyViaApi(true);
+          setK13DbCount(direct.count);
+          setK13DbState('connected');
+          setK13DbMessage(
+            `${direct.count} data berhasil disinkronkan langsung ke sheet "${K13_SHEET_TAB}" di "${direct.title}".`
+          );
+          return;
+        }
+        setK13DbState('needs_update');
+        setConfirmCreateSheet(true);
+        setK13DbMessage(
+          `Sheet "${K13_SHEET_TAB}" belum aktif di Apps Script. Klik "Buat Sheet ${K13_SHEET_TAB}" untuk menambahkannya langsung ke "${metaInfo.title}".`
+        );
+        return;
+      }
+      if (res.spreadsheetTitle) setK13DbTitle(res.spreadsheetTitle);
+      if (res.spreadsheetUrl) setK13DbSheetUrl(res.spreadsheetUrl);
+      setK13DbCount(res.count ?? records.length);
+      setK13DbState('connected');
+      setK13DbMessage(
+        `${res.count ?? records.length} data Format eRapor K13 berhasil disinkronkan ke Google Sheets.`
+      );
+    } catch (err) {
+      setK13DbState('error');
+      setK13DbMessage(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyinkronkan data Format eRapor K13 ke Google Sheets.'
+      );
+    } finally {
+      setK13DbBusy(null);
+    }
+  }
+
+  async function handleCopyK13Script() {
+    try {
+      await navigator.clipboard.writeText(generatedAppsScriptCode);
+      setCopiedScript(true);
+      window.setTimeout(() => setCopiedScript(false), 2200);
+      setK13DbMessage(
+        `Kode Apps Script (${APPS_SCRIPT_TABS.length} tab termasuk "Format eRapor K13") berhasil disalin.`
+      );
+    } catch {
+      setK13DbMessage('Gagal menyalin otomatis. Gunakan tombol "Unduh Code.gs".');
+    }
+  }
+
+  function handleDownloadK13Script() {
+    const blob = new Blob([generatedAppsScriptCode], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Code_RaporSAS_eRaporK13_12Tab.gs`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setK13DbMessage('File Code.gs (12 tab termasuk Format eRapor K13) berhasil diunduh.');
+  }
+
+  const initialDbLoadRef = useRef(false);
+  useEffect(() => {
+    if (initialDbLoadRef.current) return;
+    initialDbLoadRef.current = true;
+    void handleLoadFromK13Database(true);
+  }, []);
 
   // Sync draft when switching selected student
   const loadedKeyRef = useRef<string>('');
@@ -358,19 +732,63 @@ export function FormatK13View({
         setStudentDraft(savedStudent);
       }
 
+      const savedMeta: K13ReportMeta = {
+        ...meta,
+        sakit: nextAttendance.sakit,
+        izin: nextAttendance.izin,
+        tanpaKeterangan: nextAttendance.tanpaKeterangan,
+        updatedAt: new Date().toISOString(),
+      };
       saveK13ReportMeta(
         savedStudent.id,
         savedStudent.semester || school.semester,
         savedStudent.tahunPelajaran || school.tahunPelajaran,
-        {
-          ...meta,
-          sakit: nextAttendance.sakit,
-          izin: nextAttendance.izin,
-          tanpaKeterangan: nextAttendance.tanpaKeterangan,
-        }
+        savedMeta
       );
+      setMeta(savedMeta);
 
-      setNotice(`Data format eRapor K13 untuk ${savedStudent.name} berhasil disimpan.`);
+      // Push K13 record to Google Sheets (Apps Script 12 tab or direct Sheets API fallback)
+      let sheetNote = '';
+      if (isValidAppsScriptUrl(activeDbUrl)) {
+        const recordPayload = buildK13Record(savedStudent, savedMeta);
+        try {
+          const pushRes = await saveK13ReportToAppsScript(
+            { webAppUrl: activeDbUrl, secretKey: activeDbSecret },
+            recordPayload
+          );
+          if (pushRes.needsScriptUpdate) {
+            const existingToken = getGoogleAccessToken();
+            const metaInfo = await resolveSpreadsheetId();
+            if (existingToken && metaInfo.spreadsheetId && k13SheetReadyViaApi) {
+              const direct = await upsertK13ReportToGoogleSheet(
+                existingToken,
+                metaInfo.spreadsheetId,
+                recordPayload
+              );
+              setK13DbState('connected');
+              setK13DbTitle(direct.title);
+              setK13DbSheetUrl(direct.spreadsheetUrl);
+              setK13DbCount(direct.count);
+              sheetNote = ` dan tersimpan langsung ke sheet "${K13_SHEET_TAB}" di Google Sheets.`;
+            } else {
+              setK13DbState('needs_update');
+              sheetNote =
+                ' (Data siswa tersimpan ke database; detail K13 tersimpan di perangkat — klik "Buat Sheet Format eRapor K13" atau perbarui Code.gs 12 tab.)';
+            }
+          } else if (pushRes.ok) {
+            setK13DbState('connected');
+            if (pushRes.spreadsheetTitle) setK13DbTitle(pushRes.spreadsheetTitle);
+            if (pushRes.spreadsheetUrl) setK13DbSheetUrl(pushRes.spreadsheetUrl);
+            sheetNote = ` dan tersimpan ke tab "${K13_SHEET_TAB}" di Google Sheets.`;
+          }
+        } catch (syncErr) {
+          setK13DbState('error');
+          const errText = syncErr instanceof Error ? syncErr.message : 'gagal terhubung';
+          sheetNote = ` (Tersimpan di aplikasi, sinkron Google Sheets tertunda: ${errText})`;
+        }
+      }
+
+      setNotice(`Data format eRapor K13 untuk ${savedStudent.name} berhasil disimpan${sheetNote}`);
       return savedStudent;
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan data eRapor K13.');
@@ -621,6 +1039,181 @@ export function FormatK13View({
         {errorMsg && (
           <div className="p-2.5 text-xs text-red-700 bg-red-50 border border-red-200 rounded-md">
             {errorMsg}
+          </div>
+        )}
+      </div>
+
+      {/* Database Google Sheets (Apps Script) Bar */}
+      <div className="no-print bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <Database className="w-4 h-4 text-blue-800 shrink-0" />
+              <span className="text-xs font-semibold text-slate-900">
+                Database Format eRapor K13 (Google Apps Script)
+              </span>
+              {k13DbState === 'connected' && (
+                <span className="text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                  Tab K13 Aktif · {k13DbCount} record
+                </span>
+              )}
+              {k13DbState === 'needs_update' && (
+                <span className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                  Perlu Update Code.gs (12 Tab)
+                </span>
+              )}
+              {k13DbState === 'loading' && (
+                <span className="text-[11px] font-medium text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded">
+                  Menghubungkan...
+                </span>
+              )}
+              {k13DbState === 'error' && (
+                <span className="text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded">
+                  Koneksi Tertunda
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500 truncate font-mono-num">
+              {k13DbTitle ? `${k13DbTitle} · ` : ''}
+              {activeDbUrl}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={Boolean(k13DbBusy)}
+              onClick={() => setConfirmCreateSheet(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded-md hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Table2 className="w-3.5 h-3.5" />
+              {k13DbBusy === 'create_sheet' ? 'Membuat Sheet...' : `Buat Sheet ${K13_SHEET_TAB}`}
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(k13DbBusy)}
+              onClick={() => void handleLoadFromK13Database(false)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${k13DbBusy === 'load' ? 'animate-spin' : ''}`} />
+              Muat dari Database
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(k13DbBusy)}
+              onClick={() => void handleSyncAllLocalK13ToDatabase()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-white bg-blue-800 rounded-md hover:bg-blue-900 disabled:opacity-50 whitespace-nowrap"
+            >
+              <UploadCloud className="w-3.5 h-3.5" />
+              {k13DbBusy === 'sync' ? 'Menyinkronkan...' : 'Sinkron Semua K13'}
+            </button>
+            {k13DbSheetUrl && (
+              <a
+                href={k13DbSheetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Spreadsheet
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowScriptPanel((p) => !p)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 whitespace-nowrap"
+            >
+              {showScriptPanel ? 'Tutup Kode 12 Tab' : 'Kode Script 12 Tab'}
+            </button>
+          </div>
+        </div>
+
+        {confirmCreateSheet && (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="bg-white text-slate-900 border border-slate-200 rounded-lg max-w-md w-full p-5 space-y-4">
+              <h4 className="text-sm font-semibold text-slate-900">
+                Tambahkan Sheet &ldquo;{K13_SHEET_TAB}&rdquo;?
+              </h4>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Aplikasi akan menambahkan tab baru bernama <strong>{K13_SHEET_TAB}</strong>{' '}
+                (22 kolom lengkap termasuk Keterampilan A/B/C, Ekstrakurikuler, Prestasi, Absensi,
+                Catatan, Tanggapan Orang Tua, dan Keterangan Kenaikan Kelas) ke Google Spreadsheet{' '}
+                <strong>{k13DbTitle || 'Database RaporSAS'}</strong> dengan izin akun Google Anda.
+                Data di tab lain tidak akan diubah atau dihapus.
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmCreateSheet(false)}
+                  className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmCreateK13Sheet()}
+                  className="px-3 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md"
+                >
+                  Ya, Buat Sheet
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {k13DbMessage && (
+          <div
+            className={`p-2.5 text-xs rounded-md border ${
+              k13DbState === 'connected'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : k13DbState === 'needs_update'
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-red-50 border-red-200 text-red-700'
+            }`}
+          >
+            {k13DbMessage}
+          </div>
+        )}
+
+        {(showScriptPanel || k13DbState === 'needs_update') && (
+          <div className="pt-3 border-t border-slate-100 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-700 leading-relaxed">
+                Untuk menyimpan seluruh detail <strong>Format eRapor K13</strong> (Keterampilan
+                A/B/C, Predikat Ekskul, Prestasi, KKM/Interval, Tanggapan Orang Tua, &amp; Kenaikan
+                Kelas) ke tab khusus <strong>Format eRapor K13</strong> di Google Sheets Anda,
+                salin kode terbaru di bawah, tempel di <strong>Ekstensi → Apps Script</strong>,
+                jalankan <strong>setupDatabase</strong>, lalu <strong>Deploy → Kelola deployment →
+                Edit → Versi baru → Deploy</strong>.
+              </p>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyK13Script()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800 whitespace-nowrap"
+                >
+                  {copiedScript ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedScript ? 'Disalin' : 'Salin Code.gs (12 Tab)'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadK13Script}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Unduh Code.gs
+                </button>
+              </div>
+            </div>
+            {showScriptPanel && (
+              <pre className="max-h-56 overflow-auto p-3 rounded-md bg-slate-950 text-slate-100 text-[11px] leading-relaxed font-mono-num">
+                {generatedAppsScriptCode}
+              </pre>
+            )}
           </div>
         )}
       </div>

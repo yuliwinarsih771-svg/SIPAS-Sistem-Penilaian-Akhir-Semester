@@ -40,7 +40,7 @@ function K13IdentityHeader({
   const effectiveTahun = student.tahunPelajaran || school.tahunPelajaran || '-';
 
   return (
-    <div className="grid grid-cols-[1.6fr_1fr] gap-6 text-[0.98em] leading-[1.42] text-black mb-4">
+    <div className="grid grid-cols-[1.6fr_1fr] gap-6 text-[0.98em] leading-[1.42] text-black border-b border-black pb-2 mb-4">
       <table className="w-full border-collapse">
         <tbody>
           <tr>

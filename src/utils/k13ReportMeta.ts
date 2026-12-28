@@ -389,20 +389,133 @@ export function loadK13ReportMeta(
   };
 }
 
+export function makeK13RecordKey(
+  studentId: string,
+  semester?: string | null,
+  tahunPelajaran?: string | null
+): string {
+  const sid = String(studentId || 'draft').trim();
+  const sem = normalizeSemesterKey(semester) || '1';
+  const yr = normalizeTahunPelajaran(tahunPelajaran) || 'default';
+  return `${sid}__${sem}__${yr}`;
+}
+
+export function sanitizeK13Meta(
+  raw: Partial<K13ReportMeta> | null | undefined,
+  fallback?: K13ReportMeta
+): K13ReportMeta {
+  const base = fallback ?? createDefaultK13Meta();
+  if (!raw || typeof raw !== 'object') return base;
+  const kkm =
+    typeof raw.kkm === 'number' && Number.isFinite(raw.kkm)
+      ? Math.max(0, Math.min(100, Math.round(raw.kkm)))
+      : base.kkm;
+  const intervals = computeK13Intervals(kkm, raw.cMin, raw.intervalStep);
+
+  return {
+    kkm,
+    cMin: intervals.cMin,
+    intervalStep: intervals.bMin - intervals.cMin,
+    skills:
+      Array.isArray(raw.skills) && raw.skills.length > 0
+        ? raw.skills.map((item, idx) => {
+            const rawScore = Number(item?.score);
+            const hasScore =
+              item?.score !== undefined &&
+              item?.score !== null &&
+              String(item.score).trim() !== '' &&
+              Number.isFinite(rawScore);
+            return {
+              id: String(item?.id || `k13_sub_${idx + 1}`),
+              group:
+                item?.group === 'A' || item?.group === 'B' || item?.group === 'C'
+                  ? item.group
+                  : 'A',
+              name: String(item?.name ?? ''),
+              ...(hasScore ? { score: Math.max(0, Math.min(100, Math.round(rawScore))) } : {}),
+              predicate: String(item?.predicate ?? ''),
+              description: String(item?.description ?? ''),
+            };
+          })
+        : base.skills,
+    ekskul:
+      Array.isArray(raw.ekskul) && raw.ekskul.length > 0
+        ? raw.ekskul.map((e) => ({
+            name: String(e?.name ?? ''),
+            predicate: String(e?.predicate ?? ''),
+            description: String(e?.description ?? ''),
+          }))
+        : base.ekskul,
+    prestasi:
+      Array.isArray(raw.prestasi) && raw.prestasi.length > 0
+        ? raw.prestasi.map((p) => ({
+            jenis: String(p?.jenis ?? ''),
+            description: String(p?.description ?? ''),
+          }))
+        : base.prestasi,
+    sakit: Number.isFinite(Number(raw.sakit))
+      ? Math.max(0, Math.floor(Number(raw.sakit)))
+      : base.sakit,
+    izin: Number.isFinite(Number(raw.izin))
+      ? Math.max(0, Math.floor(Number(raw.izin)))
+      : base.izin,
+    tanpaKeterangan: Number.isFinite(Number(raw.tanpaKeterangan))
+      ? Math.max(0, Math.floor(Number(raw.tanpaKeterangan)))
+      : base.tanpaKeterangan,
+    catatanWali: typeof raw.catatanWali === 'string' ? raw.catatanWali : base.catatanWali,
+    tanggapanOrangTua:
+      typeof raw.tanggapanOrangTua === 'string'
+        ? raw.tanggapanOrangTua
+        : base.tanggapanOrangTua,
+    kenaikanKelas:
+      typeof raw.kenaikanKelas === 'string' && raw.kenaikanKelas.trim()
+        ? raw.kenaikanKelas
+        : base.kenaikanKelas,
+    kotaTanggal:
+      typeof raw.kotaTanggal === 'string' && raw.kotaTanggal.trim()
+        ? raw.kotaTanggal
+        : base.kotaTanggal,
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : base.updatedAt,
+  };
+}
+
+export function getAllK13ReportMetaMap(): Record<string, K13ReportMeta> {
+  return readAllK13Meta();
+}
+
+export function mergeRemoteK13MetaMap(
+  remoteMap: Record<string, Partial<K13ReportMeta>>
+): Record<string, K13ReportMeta> {
+  const local = readAllK13Meta();
+  const next: Record<string, K13ReportMeta> = { ...local };
+  for (const [key, remoteVal] of Object.entries(remoteMap)) {
+    if (!key || !remoteVal || typeof remoteVal !== 'object') continue;
+    const prev = local[key];
+    const remoteTime = typeof remoteVal.updatedAt === 'string' ? remoteVal.updatedAt : '';
+    const localTime = typeof prev?.updatedAt === 'string' ? prev.updatedAt : '';
+    if (!prev || !localTime || (remoteTime && remoteTime >= localTime)) {
+      next[key] = sanitizeK13Meta(remoteVal, prev);
+    }
+  }
+  writeAllK13Meta(next);
+  return next;
+}
+
 export function saveK13ReportMeta(
   studentId: string,
   semester: string | undefined,
   tahunPelajaran: string | undefined,
   meta: K13ReportMeta
-): void {
-  if (!studentId) return;
-  const key = makeMetaStorageKey(studentId, semester, tahunPelajaran);
+): string {
+  if (!studentId) return '';
+  const key = makeK13RecordKey(studentId, semester, tahunPelajaran);
   const all = readAllK13Meta();
   all[key] = {
     ...meta,
-    updatedAt: new Date().toISOString(),
+    updatedAt: meta.updatedAt || new Date().toISOString(),
   };
   writeAllK13Meta(all);
+  return key;
 }
 
 export function formatK13Score(score: number | undefined): string {

@@ -3955,6 +3955,7 @@ export default function App() {
                 selectedClass={selectedClass}
                 availableClasses={availableClasses}
                 waliKelasAccounts={database.waliKelasAccounts ?? []}
+                appsScriptConfig={appsScriptConfig}
                 onCreateStudentReport={handleCreateStudentReport}
                 onSaveExistingStudent={handleSaveStudentNow}
               />

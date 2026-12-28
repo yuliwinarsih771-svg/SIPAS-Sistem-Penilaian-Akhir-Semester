@@ -77,7 +77,12 @@ function drawK13Header(
     ry += lineH;
   });
 
-  return Math.max(y, ry) + 3;
+  const lineY = Math.max(y, ry) - 0.8;
+  doc.setDrawColor(0, 0, 0);
+  doc.setLineWidth(0.3);
+  doc.line(marginX, lineY, pageWidth - marginX, lineY);
+
+  return lineY + 5.5;
 }
 
 function drawK13Footer(

@@ -134,7 +134,7 @@ export function AppsScriptDatabaseCard({
       window.setTimeout(() => setCopiedCode(false), 2200);
       setFeedback({
         type: 'success',
-        text: 'Kode Apps Script (Code.gs) lengkap 11 tab berhasil disalin ke clipboard.',
+        text: `Kode Apps Script (Code.gs) lengkap ${APPS_SCRIPT_TABS.length} tab berhasil disalin ke clipboard.`,
       });
     } catch {
       setFeedback({
@@ -193,7 +193,7 @@ export function AppsScriptDatabaseCard({
       onConfigChange(next);
       setFeedback({
         type: 'success',
-        text: `Berhasil terhubung ke "${next.spreadsheetTitle}" dan seluruh 11 tab sudah terisi otomatis. Update otomatis kini aktif.`,
+        text: `Berhasil terhubung ke "${next.spreadsheetTitle}" dan seluruh ${APPS_SCRIPT_TABS.length} tab sudah terisi otomatis. Update otomatis kini aktif.`,
       });
     } catch (err) {
       setFeedback({
@@ -223,7 +223,7 @@ export function AppsScriptDatabaseCard({
       onConfigChange(next);
       setFeedback({
         type: 'success',
-        text: `Seluruh 11 tab di "${next.spreadsheetTitle || 'Google Sheets'}" berhasil diperbarui (${syncRes.counts.students} siswa, ${syncRes.counts.subjects} mapel).`,
+        text: `Seluruh ${APPS_SCRIPT_TABS.length} tab di "${next.spreadsheetTitle || 'Google Sheets'}" berhasil diperbarui (${syncRes.counts.students} siswa, ${syncRes.counts.subjects} mapel).`,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menyinkronkan ke Apps Script.';
@@ -292,7 +292,7 @@ export function AppsScriptDatabaseCard({
           <div className="flex items-center gap-2 text-slate-900">
             <Database className="w-4 h-4 text-[#0D4BE1] shrink-0" />
             <h3 className="text-sm font-semibold">
-              Database Otomatis Google Sheets (Apps Script — 11 Tab Lengkap)
+              Database Otomatis Google Sheets (Apps Script — {APPS_SCRIPT_TABS.length} Tab Lengkap)
             </h3>
           </div>
           <p className="text-xs text-slate-500 max-w-2xl">
@@ -366,6 +366,10 @@ export function AppsScriptDatabaseCard({
           <span className="font-mono-num font-semibold text-slate-900">
             {liveCounts.personalEntries}
           </span>
+        </div>
+        <div className="flex items-center justify-between gap-2 text-slate-600">
+          <span className="truncate">Format eRapor K13</span>
+          <span className="font-mono-num font-semibold text-slate-900">Tersambung</span>
         </div>
         <div className="flex items-center justify-between gap-2 text-slate-600">
           <span className="truncate">Log Sinkronisasi</span>

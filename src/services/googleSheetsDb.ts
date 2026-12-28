@@ -1066,3 +1066,365 @@ export async function loadDatabaseFromGoogleSheet(
     },
   };
 }
+
+// --- Isolated Format eRapor K13 Sheet Tab Helpers (never wiped by regular SHEET_TABS sync) ---
+
+export const K13_SHEET_TAB = 'Format eRapor K13';
+
+export const K13_SHEET_HEADERS = [
+  'Kunci Record',
+  'ID Siswa',
+  'Nama Siswa',
+  'NIS',
+  'NISN',
+  'Kelas',
+  'Semester',
+  'Tahun Pelajaran',
+  'KKM',
+  'Batas Awal C',
+  'Rentang Interval',
+  'Sakit',
+  'Izin',
+  'Tanpa Keterangan',
+  'Catatan Wali Kelas',
+  'Tanggapan Orang Tua',
+  'Keterangan Kenaikan Kelas',
+  'Kota & Tanggal',
+  'Keterampilan (JSON)',
+  'Ekstrakurikuler (JSON)',
+  'Prestasi (JSON)',
+  'Diperbarui',
+] as const;
+
+export interface K13SheetRowRecord {
+  key: string;
+  studentId: string;
+  studentName: string;
+  nis: string;
+  nisn: string;
+  kelas: string;
+  semester: string;
+  tahunPelajaran: string;
+  kkm: number;
+  cMin?: number;
+  intervalStep?: number;
+  sakit: number;
+  izin: number;
+  tanpaKeterangan: number;
+  catatanWali: string;
+  tanggapanOrangTua: string;
+  kenaikanKelas?: string;
+  kotaTanggal?: string;
+  skills: Array<{
+    id: string;
+    group: 'A' | 'B' | 'C';
+    name: string;
+    score?: number;
+    predicate?: string;
+    description: string;
+  }>;
+  ekskul: Array<{
+    name: string;
+    predicate: string;
+    description: string;
+  }>;
+  prestasi: Array<{
+    jenis: string;
+    description: string;
+  }>;
+  updatedAt: string;
+}
+
+function sanitizeK13SheetCell(val: unknown): string | number {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number') return Number.isFinite(val) ? val : '';
+  let s = String(val);
+  if (s.length > 49000) s = s.slice(0, 49000);
+  if (/^[=+\-@\t\r]/.test(s) || /^0\d+$/.test(s)) {
+    return `'${s}`;
+  }
+  return s;
+}
+
+function toK13SheetRow(rec: K13SheetRowRecord): Array<string | number> {
+  return [
+    rec.key || '',
+    rec.studentId || '',
+    rec.studentName || '',
+    rec.nis || '',
+    rec.nisn || '',
+    rec.kelas || '',
+    rec.semester || '',
+    rec.tahunPelajaran || '',
+    Number(rec.kkm) || 70,
+    rec.cMin !== undefined && Number.isFinite(Number(rec.cMin)) ? Number(rec.cMin) : '',
+    rec.intervalStep !== undefined && Number.isFinite(Number(rec.intervalStep))
+      ? Number(rec.intervalStep)
+      : '',
+    Math.max(0, Math.floor(Number(rec.sakit) || 0)),
+    Math.max(0, Math.floor(Number(rec.izin) || 0)),
+    Math.max(0, Math.floor(Number(rec.tanpaKeterangan) || 0)),
+    rec.catatanWali || '',
+    rec.tanggapanOrangTua || '',
+    rec.kenaikanKelas || '',
+    rec.kotaTanggal || '',
+    JSON.stringify(Array.isArray(rec.skills) ? rec.skills : []),
+    JSON.stringify(Array.isArray(rec.ekskul) ? rec.ekskul : []),
+    JSON.stringify(Array.isArray(rec.prestasi) ? rec.prestasi : []),
+    rec.updatedAt || new Date().toISOString(),
+  ].map(sanitizeK13SheetCell);
+}
+
+function safeParseJson<T>(raw: unknown, fallback: T): T {
+  const s = String(raw ?? '').trim();
+  if (!s) return fallback;
+  try {
+    return JSON.parse(s) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function ensureK13SheetTab(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<{
+  created: boolean;
+  spreadsheetUrl: string;
+  title: string;
+  sheetId: number;
+}> {
+  const meta = await sheetsFetch<SpreadsheetMetadata>(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets.properties(sheetId,title)`,
+    accessToken
+  );
+
+  const existing = (meta.sheets ?? []).find((s) => s.properties?.title === K13_SHEET_TAB);
+  let sheetId = existing?.properties?.sheetId;
+  let created = false;
+
+  if (typeof sheetId !== 'number') {
+    const batchRes = await sheetsFetch<{
+      replies?: Array<{ addSheet?: { properties?: { sheetId?: number; title?: string } } }>;
+    }>(`${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`, accessToken, {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          {
+            addSheet: {
+              properties: {
+                title: K13_SHEET_TAB,
+                gridProperties: { frozenRowCount: 1, columnCount: K13_SHEET_HEADERS.length },
+              },
+            },
+          },
+        ],
+      }),
+    });
+    sheetId = batchRes.replies?.[0]?.addSheet?.properties?.sheetId;
+    created = true;
+  }
+
+  // Ensure header row is present and styled
+  const headerRange = `${quoteSheetTitle(K13_SHEET_TAB)}!A1:V1`;
+  const existingHeader = await sheetsFetch<{ values?: string[][] }>(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(headerRange)}`,
+    accessToken
+  );
+  if (!existingHeader.values?.[0]?.[0]) {
+    await sheetsFetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(headerRange)}?valueInputOption=USER_ENTERED`,
+      accessToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ values: [[...K13_SHEET_HEADERS]] }),
+      }
+    );
+  }
+
+  if (typeof sheetId === 'number') {
+    await sheetsFetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requests: [
+            {
+              repeatCell: {
+                range: {
+                  sheetId,
+                  startRowIndex: 0,
+                  endRowIndex: 1,
+                  startColumnIndex: 0,
+                  endColumnIndex: K13_SHEET_HEADERS.length,
+                },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor: { red: 0.051, green: 0.294, blue: 0.882 },
+                    textFormat: {
+                      bold: true,
+                      foregroundColor: { red: 1, green: 1, blue: 1 },
+                    },
+                    verticalAlignment: 'MIDDLE',
+                  },
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat,verticalAlignment)',
+              },
+            },
+          ],
+        }),
+      }
+    ).catch(() => {});
+  }
+
+  return {
+    created,
+    spreadsheetUrl:
+      meta.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+    title: meta.properties?.title || 'Database RaporSAS',
+    sheetId: typeof sheetId === 'number' ? sheetId : 0,
+  };
+}
+
+export async function loadK13ReportsFromGoogleSheet(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<{
+  exists: boolean;
+  title: string;
+  spreadsheetUrl: string;
+  k13Reports: K13SheetRowRecord[];
+}> {
+  const meta = await sheetsFetch<SpreadsheetMetadata>(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets.properties(sheetId,title)`,
+    accessToken
+  );
+  const exists = (meta.sheets ?? []).some((s) => s.properties?.title === K13_SHEET_TAB);
+  const spreadsheetUrl =
+    meta.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+  const title = meta.properties?.title || 'Database RaporSAS';
+  if (!exists) {
+    return { exists: false, title, spreadsheetUrl, k13Reports: [] };
+  }
+
+  const range = `${quoteSheetTitle(K13_SHEET_TAB)}!A2:V`;
+  const res = await sheetsFetch<{ values?: string[][] }>(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+    accessToken
+  );
+
+  const k13Reports: K13SheetRowRecord[] = [];
+  for (const r of res.values ?? []) {
+    const key = String(r[0] ?? '').trim();
+    if (!key) continue;
+    const rawCMin = String(r[9] ?? '').trim();
+    const rawStep = String(r[10] ?? '').trim();
+    k13Reports.push({
+      key,
+      studentId: String(r[1] ?? '').trim(),
+      studentName: String(r[2] ?? '').trim(),
+      nis: String(r[3] ?? '').trim(),
+      nisn: String(r[4] ?? '').trim(),
+      kelas: String(r[5] ?? '').trim(),
+      semester: String(r[6] ?? '').trim(),
+      tahunPelajaran: String(r[7] ?? '').trim(),
+      kkm: Number(r[8]) || 70,
+      cMin: rawCMin && !Number.isNaN(Number(rawCMin)) ? Number(rawCMin) : undefined,
+      intervalStep: rawStep && !Number.isNaN(Number(rawStep)) ? Number(rawStep) : undefined,
+      sakit: Math.max(0, Math.floor(Number(r[11]) || 0)),
+      izin: Math.max(0, Math.floor(Number(r[12]) || 0)),
+      tanpaKeterangan: Math.max(0, Math.floor(Number(r[13]) || 0)),
+      catatanWali: String(r[14] ?? ''),
+      tanggapanOrangTua: String(r[15] ?? ''),
+      kenaikanKelas: String(r[16] ?? ''),
+      kotaTanggal: String(r[17] ?? ''),
+      skills: safeParseJson(r[18], []),
+      ekskul: safeParseJson(r[19], []),
+      prestasi: safeParseJson(r[20], []),
+      updatedAt: String(r[21] ?? '').trim(),
+    });
+  }
+
+  return { exists: true, title, spreadsheetUrl, k13Reports };
+}
+
+export async function upsertK13ReportToGoogleSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  record: K13SheetRowRecord
+): Promise<{ spreadsheetUrl: string; title: string; count: number }> {
+  const loaded = await ensureK13SheetTab(accessToken, spreadsheetId);
+  const existing = await loadK13ReportsFromGoogleSheet(accessToken, spreadsheetId);
+  const merged = new Map<string, K13SheetRowRecord>();
+  for (const item of existing.k13Reports) {
+    if (item.key) merged.set(item.key, item);
+  }
+  merged.set(record.key, record);
+  const rows = Array.from(merged.values()).map(toK13SheetRow);
+  const clearRange = `${quoteSheetTitle(K13_SHEET_TAB)}!A2:V`;
+  await sheetsFetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
+    accessToken,
+    { method: 'POST' }
+  );
+  if (rows.length > 0) {
+    const writeRange = `${quoteSheetTitle(K13_SHEET_TAB)}!A2:V${rows.length + 1}`;
+    await sheetsFetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(writeRange)}?valueInputOption=RAW`,
+      accessToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ values: rows }),
+      }
+    );
+  }
+  return {
+    spreadsheetUrl: loaded.spreadsheetUrl,
+    title: loaded.title,
+    count: rows.length,
+  };
+}
+
+export async function syncK13ReportsToGoogleSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  records: K13SheetRowRecord[]
+): Promise<{ spreadsheetUrl: string; title: string; count: number }> {
+  const ensured = await ensureK13SheetTab(accessToken, spreadsheetId);
+  const existing = await loadK13ReportsFromGoogleSheet(accessToken, spreadsheetId);
+  const merged = new Map<string, K13SheetRowRecord>();
+  for (const item of existing.k13Reports) {
+    if (item.key) merged.set(item.key, item);
+  }
+  for (const item of records) {
+    if (!item?.key) continue;
+    const prev = merged.get(item.key);
+    if (!prev || String(item.updatedAt || '') >= String(prev.updatedAt || '')) {
+      merged.set(item.key, item);
+    }
+  }
+  const rows = Array.from(merged.values()).map(toK13SheetRow);
+  const clearRange = `${quoteSheetTitle(K13_SHEET_TAB)}!A2:V`;
+  await sheetsFetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
+    accessToken,
+    { method: 'POST' }
+  );
+  if (rows.length > 0) {
+    const writeRange = `${quoteSheetTitle(K13_SHEET_TAB)}!A2:V${rows.length + 1}`;
+    await sheetsFetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(writeRange)}?valueInputOption=RAW`,
+      accessToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ values: rows }),
+      }
+    );
+  }
+  return {
+    spreadsheetUrl: ensured.spreadsheetUrl,
+    title: ensured.title,
+    count: rows.length,
+  };
+}
