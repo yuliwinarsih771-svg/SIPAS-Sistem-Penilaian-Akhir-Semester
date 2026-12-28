@@ -163,12 +163,13 @@ service cloud.firestore {
     function isValidWaliKelasAccount(data) {
       return data.keys().hasAll(['className', 'username', 'waliEmail', 'fullName', 'updatedAt'])
         && data.keys().hasOnly([
-          'schoolId', 'classId', 'className', 'username', 'waliEmail',
+          'schoolId', 'classId', 'className', 'tahunPelajaran', 'username', 'waliEmail',
           'fullName', 'nip', 'hasPassword', 'updatedAt'
         ])
         && (!data.keys().hasAny(['schoolId']) || isValidId(data.schoolId))
         && (!data.keys().hasAny(['classId']) || isValidId(data.classId))
         && data.className is string && data.className.size() >= 1 && data.className.size() <= 30
+        && (!data.keys().hasAny(['tahunPelajaran']) || (data.tahunPelajaran is string && data.tahunPelajaran.size() <= 20))
         && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
         && data.waliEmail is string && data.waliEmail.size() <= 120
         && data.fullName is string && data.fullName.size() <= 100
@@ -396,12 +397,14 @@ service cloud.firestore {
 
     function isValidInputRaporAccount(data) {
       return data.keys().hasAll(['username', 'email', 'fullName', 'active', 'hasPassword', 'updatedAt'])
-        && data.keys().hasOnly(['schoolId', 'username', 'email', 'fullName', 'note', 'active', 'hasPassword', 'updatedAt'])
+        && data.keys().hasOnly(['schoolId', 'username', 'email', 'fullName', 'note', 'accountStatus', 'waliClassName', 'active', 'hasPassword', 'updatedAt'])
         && (!data.keys().hasAny(['schoolId']) || isValidId(data.schoolId))
         && isValidCredentialUsername(data.username)
         && data.email is string && data.email.size() <= 120
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
         && (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 160))
+        && (!data.keys().hasAny(['accountStatus']) || (data.accountStatus is string && data.accountStatus in ['admin', 'walikelas', 'guru_mapel', 'siswa']))
+        && (!data.keys().hasAny(['waliClassName']) || (data.waliClassName is string && data.waliClassName.size() <= 30))
         && data.active is bool
         && data.hasPassword is bool
         && data.updatedAt == request.time;

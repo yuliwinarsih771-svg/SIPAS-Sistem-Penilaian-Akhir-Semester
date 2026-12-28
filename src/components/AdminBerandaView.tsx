@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
+  BookOpenCheck,
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
@@ -234,6 +235,13 @@ export function AdminBerandaView({
   ];
 
   const extraTiles: QuickTile[] = [
+    {
+      id: 'erapor_k13',
+      label: 'eRapor K13',
+      icon: BookOpenCheck,
+      tileBg: 'bg-gradient-to-br from-[#E11D48] to-[#9F1239] shadow-rose-500/20',
+      onClick: () => onNavigateTab('erapor_k13'),
+    },
     {
       id: 'gabung',
       label: 'Gabung',

@@ -5,6 +5,7 @@
 
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookOpenCheck,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -88,6 +89,9 @@ const InputRaporAccountsView = lazy(() =>
 );
 const InputRaporPortalView = lazy(() =>
   import('./components/InputRaporPortalView').then((m) => ({ default: m.InputRaporPortalView }))
+);
+const FormatK13View = lazy(() =>
+  import('./components/FormatK13View').then((m) => ({ default: m.FormatK13View }))
 );
 const LoginScreen = lazy(() =>
   import('./components/LoginScreen').then((m) => ({ default: m.LoginScreen }))
@@ -174,6 +178,7 @@ import {
   GoogleSheetLinkConfig,
   InputRaporAccount,
   InputRaporEntry,
+  PersonalAccountStatus,
   PrintOptions,
   ProvisionedCredential,
   ProvisionedWaliCredential,
@@ -208,6 +213,7 @@ const ADMIN_NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof Users 
   { id: 'siswa', label: 'Input Nilai per Siswa', icon: UserCheck },
   { id: 'input_rapor', label: 'Input Data Rapor Jadi', icon: FilePlus2 },
   { id: 'rapor', label: 'Edit Rapor Jadi', icon: ClipboardCheck },
+  { id: 'erapor_k13', label: 'Format eRapor K13', icon: BookOpenCheck },
   { id: 'gabung', label: 'Gabung Nilai Mapel', icon: Layers },
   { id: 'guru', label: 'Akun Guru Mapel', icon: UserCog },
   { id: 'walikelas', label: 'Wali Kelas & Catatan', icon: ShieldCheck },
@@ -225,6 +231,7 @@ const TAB_DESCRIPTIONS: Record<ActiveTab, string> = {
   siswa: 'Kelola identitas, nilai sumatif tiap mata pelajaran, ketidakhadiran, dan Catatan Wali Kelas.',
   input_rapor: 'Input langsung data rapor jadi per siswa (Halaman 1–3) atau impor massal Excel sesuai format Laporan Hasil Belajar.',
   rapor: 'Edit langsung Nilai Akhir rapor, Capaian Kompetensi, Kokurikuler, Ekstrakurikuler, Ketidakhadiran, dan Tanggapan Orang Tua.',
+  erapor_k13: 'Input, edit, pratinjau, cetak, dan ekspor PDF format eRapor SMA K13 (C. Keterampilan, D. Ekstrakurikuler, E. Prestasi, F. Ketidakhadiran, G. Catatan Wali Kelas, H. Tanggapan Orang Tua/Wali).',
   gabung: 'Gabungkan nilai per mata pelajaran untuk seluruh kelas atau tempel langsung dari Excel.',
   guru: 'Atur username, password, dan Email Google guru mata pelajaran agar dapat login mandiri untuk input nilai.',
   walikelas: 'Atur akun, Email Google Wali Kelas, serta kelola Catatan Wali Kelas untuk setiap kelas.',
@@ -338,6 +345,8 @@ export default function App() {
             } catch {
               // Allow manual login screen if resolution fails
             }
+          } else if (active && !fbUser) {
+            setAuthUser((curr) => (curr?.authProvider === 'firebase' ? null : curr));
           }
           if (active) {
             setAuthReady(true);
@@ -972,8 +981,11 @@ export default function App() {
       flushInFlightRef.current = true;
       const runFlush = (async () => {
       try {
+        const { auth: fbAuth } = await loadFirebaseAuth();
+        if (!fbAuth.currentUser || !fbAuth.currentUser.emailVerified || cancelled) return;
+
         const hasToken = await ensureServerAdminToken(false).catch(() => false);
-        if (!hasToken || cancelled) return;
+        if (!hasToken || cancelled || !fbAuth.currentUser || !fbAuth.currentUser.emailVerified) return;
 
         const { pending } = await fetchPendingTeacherScoresApi();
         if (cancelled) return;
@@ -1125,6 +1137,8 @@ export default function App() {
               serverPersonalSig !== lastPulledServerPersonalSigRef.current &&
               (serverSnapshot?.inputRaporEntries?.length ?? 0) > 0);
           if (shouldRunReconcile && !cancelled) {
+            const { auth: fbAuth } = await loadFirebaseAuth();
+            if (!fbAuth.currentUser || !fbAuth.currentUser.emailVerified || cancelled) return;
             hasRunOneToManyBackfillRef.current = true;
             try {
               const { syncAndBackfillOneToManyFirestore } = await loadFirestoreDb();
@@ -1186,6 +1200,7 @@ export default function App() {
       activeTab === 'rekap' ||
       activeTab === 'input_rapor' ||
       activeTab === 'rapor' ||
+      activeTab === 'erapor_k13' ||
       activeTab === 'akun_input_rapor' ||
       activeTab === 'kelas' ||
       activeTab === 'siswa'
@@ -1904,6 +1919,7 @@ export default function App() {
   async function handleSaveWaliAccount(
     className: string,
     payload: {
+      tahunPelajaran?: string;
       username: string;
       waliEmail?: string;
       fullName: string;
@@ -1911,6 +1927,7 @@ export default function App() {
       newPassword?: string;
     }
   ) {
+    const targetTahun = normalizeTahunPelajaran(payload.tahunPelajaran || activeTahunPelajaran);
     if (isCloudMode) {
       const [{ saveWaliAccountFirestore }, { hashPasswordClient, isValidCredentialUsername }] =
         await Promise.all([loadFirestoreDb(), loadPasswordHash()]);
@@ -1933,6 +1950,7 @@ export default function App() {
         className,
         {
           ...payload,
+          tahunPelajaran: targetTahun,
           username: cleanUsername,
           passwordHash,
           hasPassword: passwordHash ? true : undefined,
@@ -1943,13 +1961,18 @@ export default function App() {
       // Best-effort sync with local Express store when available
       const hasToken = await ensureServerAdminToken(false).catch(() => false);
       if (hasToken) {
-        await saveWaliKelasAccountApi(className, { ...payload, username: cleanUsername }).catch(
-          () => null
-        );
+        await saveWaliKelasAccountApi(className, {
+          ...payload,
+          tahunPelajaran: targetTahun,
+          username: cleanUsername,
+        }).catch(() => null);
       }
       return;
     }
-    const res = await saveWaliKelasAccountApi(className, payload);
+    const res = await saveWaliKelasAccountApi(className, {
+      ...payload,
+      tahunPelajaran: targetTahun,
+    });
     setDatabase((prev) => ({
       ...prev,
       waliKelasAccounts: res.waliKelasAccounts,
@@ -1961,7 +1984,9 @@ export default function App() {
     mode: 'random' | 'uniform';
     password?: string;
     overwriteExisting: boolean;
+    tahunPelajaran?: string;
   }): Promise<ProvisionedWaliCredential[]> {
+    const targetTahun = normalizeTahunPelajaran(payload.tahunPelajaran || activeTahunPelajaran);
     if (isCloudMode) {
       if (payload.mode === 'uniform' && (payload.password ?? '').length < 6) {
         throw new Error('Password seragam minimal 6 karakter.');
@@ -1973,9 +1998,7 @@ export default function App() {
       ] = await Promise.all([loadFirestoreDb(), loadPasswordHash()]);
 
       const dbSnap = databaseRef.current;
-      const existingByClass = new Map(
-        (dbSnap.waliKelasAccounts ?? []).map((w) => [w.className.trim().toLowerCase(), w])
-      );
+      const allExisting = dbSnap.waliKelasAccounts ?? [];
       const subjectUsernames = new Set(
         dbSnap.subjects.map((s) => s.teacherUsername.trim().toLowerCase()).filter(Boolean)
       );
@@ -1986,7 +2009,7 @@ export default function App() {
             dbSnap.school.kelas,
             ...(dbSnap.school.classes ?? []),
             ...dbSnap.students.map((st) => st.kelas),
-            ...(dbSnap.waliKelasAccounts ?? []).map((w) => w.className),
+            ...allExisting.map((w) => w.className),
           ]
             .map((c) => (c || '').trim())
             .filter(Boolean)
@@ -1999,7 +2022,17 @@ export default function App() {
       const generatedByUsername = new Map<string, { plain: string; hash: string }>();
 
       for (const cls of knownClasses) {
-        const existing = existingByClass.get(cls.toLowerCase());
+        const existingExact = allExisting.find(
+          (w) =>
+            w.className.trim().toLowerCase() === cls.toLowerCase() &&
+            normalizeTahunPelajaran(w.tahunPelajaran) === targetTahun
+        );
+        const existingLegacy = allExisting.find(
+          (w) =>
+            w.className.trim().toLowerCase() === cls.toLowerCase() &&
+            !normalizeTahunPelajaran(w.tahunPelajaran)
+        );
+        const existing = existingExact ?? existingLegacy;
         const slug = cls.toLowerCase().replace(/[^a-z0-9]/g, '') || 'kelas';
         const isDefaultClass = cls.toLowerCase() === (dbSnap.school.kelas || '').trim().toLowerCase();
 
@@ -2013,13 +2046,14 @@ export default function App() {
           (isDefaultClass ? dbSnap.school.waliKelasNama : `Wali Kelas ${cls}`);
         const nip = existing?.nip ?? (isDefaultClass ? dbSnap.school.waliKelasNip : '');
         const waliEmail = existing?.waliEmail ?? '';
-        const id = existing?.id || makeWaliAccountDocId(cls);
+        const id = existingExact?.id || makeWaliAccountDocId(cls, targetTahun);
 
-        const alreadyHasPassword = Boolean(existing?.hasPassword);
+        const alreadyHasPassword = Boolean(existingExact?.hasPassword);
         if (!payload.overwriteExisting && alreadyHasPassword) {
           nextAccounts.push({
             id,
             className: cls,
+            tahunPelajaran: targetTahun,
             username: uname,
             waliEmail,
             fullName,
@@ -2044,6 +2078,7 @@ export default function App() {
         nextAccounts.push({
           id,
           className: cls,
+          tahunPelajaran: targetTahun,
           username: uname,
           waliEmail,
           fullName,
@@ -2065,8 +2100,10 @@ export default function App() {
       if (hasToken) {
         await bulkProvisionWaliKelasAccountsApi({
           ...payload,
+          tahunPelajaran: targetTahun,
           accounts: nextAccounts.map((acc) => ({
             className: acc.className,
+            tahunPelajaran: targetTahun,
             username: acc.username,
             fullName: acc.fullName,
             nip: acc.nip,
@@ -2077,7 +2114,10 @@ export default function App() {
 
       return credentials;
     }
-    const res = await bulkProvisionWaliKelasAccountsApi(payload);
+    const res = await bulkProvisionWaliKelasAccountsApi({
+      ...payload,
+      tahunPelajaran: targetTahun,
+    });
     setDatabase((prev) => ({ ...prev, waliKelasAccounts: res.waliKelasAccounts }));
     return res.credentials;
   }
@@ -2085,6 +2125,7 @@ export default function App() {
   async function handleSaveAllWaliAccounts(
     items: Array<{
       className: string;
+      tahunPelajaran?: string;
       username: string;
       waliEmail?: string;
       fullName: string;
@@ -2114,6 +2155,7 @@ export default function App() {
             : undefined;
           return {
             className: item.className,
+            tahunPelajaran: normalizeTahunPelajaran(item.tahunPelajaran || activeTahunPelajaran),
             username: cleanUsername,
             waliEmail: item.waliEmail?.trim().toLowerCase() ?? '',
             fullName: item.fullName.trim(),
@@ -2130,6 +2172,7 @@ export default function App() {
         for (const item of items) {
           await saveWaliKelasAccountApi(item.className, {
             ...item,
+            tahunPelajaran: normalizeTahunPelajaran(item.tahunPelajaran || activeTahunPelajaran),
             username: item.username.trim().toLowerCase(),
           }).catch(() => null);
         }
@@ -2140,7 +2183,10 @@ export default function App() {
     let latestAccounts: WaliKelasAccount[] | undefined;
     let latestSchool: SchoolConfig | undefined;
     for (const item of items) {
-      const res = await saveWaliKelasAccountApi(item.className, item);
+      const res = await saveWaliKelasAccountApi(item.className, {
+        ...item,
+        tahunPelajaran: normalizeTahunPelajaran(item.tahunPelajaran || activeTahunPelajaran),
+      });
       latestAccounts = res.waliKelasAccounts;
       if (res.school) latestSchool = res.school;
     }
@@ -2178,6 +2224,8 @@ export default function App() {
     email?: string;
     fullName: string;
     note?: string;
+    accountStatus?: PersonalAccountStatus;
+    waliClassName?: string;
     active: boolean;
     newPassword?: string;
   }): Promise<InputRaporAccount> {
@@ -3036,6 +3084,8 @@ export default function App() {
     adminEmailsUnsubRef.current = null;
     hasCheckedSheetMigrationRef.current = false;
     hasFlushedPendingScoresRef.current = false;
+    hasRunOneToManyBackfillRef.current = false;
+    lastPulledServerPersonalSigRef.current = '';
     lastServerSyncSigRef.current = '';
     setPendingScoresFlushed(false);
     setAdminEmailInvites([]);
@@ -3171,6 +3221,21 @@ export default function App() {
 
   // --- Limited Personal Portal View (Input Data Rapor Jadi Only) ---
   if (authUser.role === 'input_rapor') {
+    const unameLower = (authUser.username || '').trim().toLowerCase();
+    const uemailLower = (authUser.email || '').trim().toLowerCase();
+    const matchedInputAccount = (database.inputRaporAccounts ?? []).find(
+      (a) =>
+        (authUser.accountId && a.id === authUser.accountId) ||
+        (unameLower && a.username.trim().toLowerCase() === unameLower) ||
+        (uemailLower && (a.email || '').trim().toLowerCase() === uemailLower)
+    );
+    const resolvedAccountStatus =
+      authUser.accountStatus || matchedInputAccount?.accountStatus;
+    const resolvedWaliClassName =
+      resolvedAccountStatus === 'walikelas'
+        ? authUser.waliClassName || matchedInputAccount?.waliClassName
+        : undefined;
+
     return (
       <Suspense
         fallback={
@@ -3184,6 +3249,8 @@ export default function App() {
           username={authUser.username}
           email={authUser.email}
           displayName={authUser.displayName}
+          accountStatus={resolvedAccountStatus}
+          waliClassName={resolvedWaliClassName}
           school={effectiveSchool}
           classes={database.classes ?? []}
           printOptions={database.printOptions}
@@ -3880,6 +3947,19 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'erapor_k13' && (
+              <FormatK13View
+                students={semesterStudents}
+                subjects={database.subjects}
+                school={effectiveSchool}
+                selectedClass={selectedClass}
+                availableClasses={availableClasses}
+                waliKelasAccounts={database.waliKelasAccounts ?? []}
+                onCreateStudentReport={handleCreateStudentReport}
+                onSaveExistingStudent={handleSaveStudentNow}
+              />
+            )}
+
             {activeTab === 'rapor' && (
               <FinalReportEditorView
                 students={semesterStudents}
@@ -3936,10 +4016,14 @@ export default function App() {
               <WaliKelasAccountsView
                 accounts={database.waliKelasAccounts ?? []}
                 availableClasses={availableClasses}
+                availableTahunPelajaran={availableTahunPelajaran}
                 students={semesterStudents}
                 subjects={database.subjects}
                 school={effectiveSchool}
                 isCloudMode={isCloudMode}
+                onChangeTahunPelajaran={(nextYear) =>
+                  handleChangeAcademicPeriod(activeSemester, nextYear)
+                }
                 onSaveWaliAccount={handleSaveWaliAccount}
                 onSaveAllWaliAccounts={handleSaveAllWaliAccounts}
                 onBulkProvision={handleBulkProvisionWali}
@@ -3955,6 +4039,8 @@ export default function App() {
                 entries={semesterEntries}
                 subjects={database.subjects}
                 waliAccounts={database.waliKelasAccounts ?? []}
+                availableClasses={availableClasses}
+                activeTahunPelajaran={activeTahunPelajaran}
                 isCloudMode={isCloudMode}
                 onSaveAccount={handleSaveInputRaporAccount}
                 onDeleteAccount={handleDeleteInputRaporAccount}

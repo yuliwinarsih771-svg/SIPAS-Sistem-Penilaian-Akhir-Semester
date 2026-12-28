@@ -17,6 +17,7 @@ import {
   Subject,
   WaliKelasAccount,
 } from '../types/sas';
+import { resolveWaliAccountForClass } from '../utils/semesterFilter';
 import {
   calculateSubjectAverage,
   formatFinalScore,
@@ -120,9 +121,19 @@ export function FinalReportEditorView({
   const groupedSubjects = useMemo(() => groupSubjects(visibleSubjects), [visibleSubjects]);
 
   const matchedWali = useMemo(() => {
-    const cls = (activeStudent?.kelas || school.kelas || '').trim().toLowerCase();
-    return waliKelasAccounts.find((w) => w.className.trim().toLowerCase() === cls);
-  }, [waliKelasAccounts, activeStudent?.kelas, school.kelas]);
+    const cls = (activeStudent?.kelas || school.kelas || '').trim();
+    return resolveWaliAccountForClass(
+      waliKelasAccounts,
+      cls,
+      activeStudent?.tahunPelajaran || school.tahunPelajaran
+    );
+  }, [
+    waliKelasAccounts,
+    activeStudent?.kelas,
+    activeStudent?.tahunPelajaran,
+    school.kelas,
+    school.tahunPelajaran,
+  ]);
 
   const finalSummary = useMemo(() => {
     if (!activeStudent) {

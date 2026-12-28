@@ -6,6 +6,7 @@ import {
   computeRankedClassList,
   formatScore,
 } from '../utils/calculations';
+import { resolveWaliAccountForClass } from '../utils/semesterFilter';
 
 interface ClassMenuViewProps {
   students: Student[];
@@ -221,8 +222,10 @@ export function ClassMenuView({
             <tbody className="divide-y divide-slate-100">
               {classRows.map((row, idx) => {
                 const isSelected = selectedClass === row.className;
-                const matchedWali = waliKelasAccounts.find(
-                  (w) => w.className.trim().toLowerCase() === row.className.trim().toLowerCase()
+                const matchedWali = resolveWaliAccountForClass(
+                  waliKelasAccounts,
+                  row.className,
+                  school.tahunPelajaran
                 );
                 return (
                   <tr

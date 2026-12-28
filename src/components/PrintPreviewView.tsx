@@ -16,6 +16,7 @@ import {
   Subject,
   WaliKelasAccount,
 } from '../types/sas';
+import { resolveWaliAccountForClass } from '../utils/semesterFilter';
 import { loadKelasXReportMeta } from '../utils/kelasXReportMeta';
 import {
   KsSignaturePosition,
@@ -839,9 +840,11 @@ export function PrintPreviewView({
         className="print-only-container print-preview-desk bg-slate-200/70 p-4 sm:p-8 rounded-md overflow-x-auto print:overflow-visible space-y-8 print:bg-transparent print:p-0 print:space-y-0"
       >
         {sheetsToRender.map((student) => {
-          const stClass = (student.kelas || school.kelas || '').trim().toLowerCase();
-          const matchedWali = waliKelasAccounts.find(
-            (w) => w.className.trim().toLowerCase() === stClass
+          const stClass = (student.kelas || school.kelas || '').trim();
+          const matchedWali = resolveWaliAccountForClass(
+            waliKelasAccounts,
+            stClass,
+            student.tahunPelajaran || school.tahunPelajaran
           );
           const effectiveSchool = matchedWali
             ? {

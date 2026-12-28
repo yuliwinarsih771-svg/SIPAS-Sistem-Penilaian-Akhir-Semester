@@ -34,6 +34,7 @@ import {
   Subject,
   WaliKelasAccount,
 } from '../types/sas';
+import { resolveWaliAccountForClass } from '../utils/semesterFilter';
 import {
   calculateSubjectAverage,
   formatFinalScore,
@@ -513,9 +514,13 @@ export function FinalReportInputView({
   }, [visibleAllSubjects, draft]);
 
   const matchedWali = useMemo(() => {
-    const cls = (draft.kelas || school.kelas || '').trim().toLowerCase();
-    return waliKelasAccounts.find((w) => w.className.trim().toLowerCase() === cls);
-  }, [waliKelasAccounts, draft.kelas, school.kelas]);
+    const cls = (draft.kelas || school.kelas || '').trim();
+    return resolveWaliAccountForClass(
+      waliKelasAccounts,
+      cls,
+      draft.tahunPelajaran || school.tahunPelajaran
+    );
+  }, [waliKelasAccounts, draft.kelas, draft.tahunPelajaran, school.kelas, school.tahunPelajaran]);
 
   const effectiveWaliName = matchedWali?.fullName || school.waliKelasNama || '-';
   const effectiveWaliNip = matchedWali?.nip || school.waliKelasNip || '-';

@@ -293,3 +293,68 @@ export function saveActiveAcademicPeriodPref(semester: string, tahunPelajaran: s
   saveActiveSemesterPref(semester);
   saveActiveTahunPelajaranPref(tahunPelajaran);
 }
+
+/**
+ * Composite key combining normalized class name and academic year
+ * so Wali Kelas records can be scoped per academic year without colliding.
+ */
+export function makeWaliAccountYearKey(
+  className: string,
+  tahunPelajaran?: string | null
+): string {
+  const cls = String(className ?? '').trim().toLowerCase();
+  const yr = normalizeTahunPelajaran(tahunPelajaran);
+  return `${cls}__${yr}`;
+}
+
+/**
+ * Checks whether a Wali Kelas account record explicitly matches both
+ * the class name and the target academic year (or both have unset year).
+ */
+export function isExactWaliAccountForYear(
+  account: { className: string; tahunPelajaran?: string | null },
+  className: string,
+  tahunPelajaran?: string | null
+): boolean {
+  const cls = String(className ?? '').trim().toLowerCase();
+  if (!cls || String(account.className ?? '').trim().toLowerCase() !== cls) return false;
+  return normalizeTahunPelajaran(account.tahunPelajaran) === normalizeTahunPelajaran(tahunPelajaran);
+}
+
+/**
+ * Resolves the Wali Kelas account for a given class and academic year:
+ * 1. Exact (className, tahunPelajaran) match
+ * 2. Legacy fallback record for className with blank tahunPelajaran
+ * Never returns an account explicitly tagged for a different academic year.
+ */
+export function resolveWaliAccountForClass<
+  T extends { className: string; tahunPelajaran?: string | null }
+>(
+  accounts: T[],
+  className: string,
+  tahunPelajaran?: string | null
+): T | undefined {
+  const cls = String(className ?? '').trim().toLowerCase();
+  if (!cls) return undefined;
+  const targetYear = normalizeTahunPelajaran(tahunPelajaran);
+  if (targetYear) {
+    const exact = accounts.find(
+      (a) =>
+        String(a.className ?? '').trim().toLowerCase() === cls &&
+        normalizeTahunPelajaran(a.tahunPelajaran) === targetYear
+    );
+    if (exact) return exact;
+    return accounts.find(
+      (a) =>
+        String(a.className ?? '').trim().toLowerCase() === cls &&
+        !normalizeTahunPelajaran(a.tahunPelajaran)
+    );
+  }
+  const legacy = accounts.find(
+    (a) =>
+      String(a.className ?? '').trim().toLowerCase() === cls &&
+      !normalizeTahunPelajaran(a.tahunPelajaran)
+  );
+  return legacy ?? accounts.find((a) => String(a.className ?? '').trim().toLowerCase() === cls);
+}
+

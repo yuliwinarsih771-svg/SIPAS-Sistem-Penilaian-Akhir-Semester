@@ -5,6 +5,7 @@ import {
   GoogleSheetLinkConfig,
   InputRaporAccount,
   InputRaporEntry,
+  PersonalAccountStatus,
   PrintOptions,
   ProvisionedCredential,
   ProvisionedWaliCredential,
@@ -296,6 +297,7 @@ export async function batchSaveTeacherSubjectScoresApi(
 export async function saveWaliKelasAccountApi(
   className: string,
   payload: {
+    tahunPelajaran?: string;
     username: string;
     waliEmail?: string;
     fullName: string;
@@ -313,8 +315,10 @@ export async function bulkProvisionWaliKelasAccountsApi(payload: {
   mode: 'random' | 'uniform';
   password?: string;
   overwriteExisting: boolean;
+  tahunPelajaran?: string;
   accounts?: Array<{
     className: string;
+    tahunPelajaran?: string;
     username?: string;
     fullName?: string;
     nip?: string;
@@ -425,6 +429,8 @@ export interface SaveInputRaporAccountPayload {
   email?: string;
   fullName: string;
   note?: string;
+  accountStatus?: PersonalAccountStatus;
+  waliClassName?: string;
   active: boolean;
   newPassword?: string;
   cloudMirror?: boolean;

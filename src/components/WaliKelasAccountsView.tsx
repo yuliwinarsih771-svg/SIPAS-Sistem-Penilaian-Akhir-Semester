@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
+  Calendar,
   Check,
   CheckCircle2,
   ClipboardCheck,
@@ -28,8 +29,14 @@ import {
   formatScore,
   suggestWaliKelasNote,
 } from '../utils/calculations';
+import {
+  isExactWaliAccountForYear,
+  normalizeTahunPelajaran,
+  resolveWaliAccountForClass,
+} from '../utils/semesterFilter';
 
 export interface SaveWaliAccountInput {
+  tahunPelajaran?: string;
   username: string;
   waliEmail?: string;
   fullName: string;
@@ -40,10 +47,12 @@ export interface SaveWaliAccountInput {
 interface WaliKelasAccountsViewProps {
   accounts: WaliKelasAccount[];
   availableClasses: string[];
+  availableTahunPelajaran?: string[];
   students: Student[];
   subjects?: Subject[];
   school: SchoolConfig;
   isCloudMode?: boolean;
+  onChangeTahunPelajaran?: (nextYear: string) => void;
   onSaveWaliAccount: (className: string, payload: SaveWaliAccountInput) => Promise<void>;
   onSaveAllWaliAccounts: (
     items: Array<SaveWaliAccountInput & { className: string }>
@@ -52,6 +61,7 @@ interface WaliKelasAccountsViewProps {
     mode: 'random' | 'uniform';
     password?: string;
     overwriteExisting: boolean;
+    tahunPelajaran?: string;
   }) => Promise<ProvisionedWaliCredential[]>;
   onUpdateStudent?: (updated: Student) => void;
   onSaveStudentNow?: (updated: Student) => Promise<void>;
@@ -85,34 +95,80 @@ function defaultUsernameForClass(className: string): string {
 export function WaliKelasAccountsView({
   accounts,
   availableClasses,
+  availableTahunPelajaran = [],
   students,
   subjects = [],
   school,
   isCloudMode = false,
+  onChangeTahunPelajaran,
   onSaveWaliAccount,
   onSaveAllWaliAccounts,
   onBulkProvision,
   onUpdateStudent,
   onSaveStudentNow,
 }: WaliKelasAccountsViewProps) {
-  const persistedClassSet = useMemo(
-    () => new Set(accounts.map((acc) => acc.className.trim().toLowerCase())),
-    [accounts]
+  const selectedTahun = useMemo(
+    () => normalizeTahunPelajaran(school.tahunPelajaran) || '2025/2026',
+    [school.tahunPelajaran]
   );
 
-  const normalizedRows = useMemo<WaliKelasAccount[]>(() => {
-    const accountMap = new Map(
-      accounts.map((acc) => [acc.className.trim().toLowerCase(), acc])
-    );
+  const yearOptions = useMemo(() => {
+    const set = new Set<string>(['2026/2027', '2025/2026', '2024/2025']);
+    for (const yr of availableTahunPelajaran) {
+      const n = normalizeTahunPelajaran(yr);
+      if (n) set.add(n);
+    }
+    if (selectedTahun) set.add(selectedTahun);
+    for (const acc of accounts) {
+      const n = normalizeTahunPelajaran(acc.tahunPelajaran);
+      if (n) set.add(n);
+    }
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [availableTahunPelajaran, selectedTahun, accounts]);
 
+  const persistedExactClassSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const acc of accounts) {
+      if (normalizeTahunPelajaran(acc.tahunPelajaran) === selectedTahun) {
+        set.add(acc.className.trim().toLowerCase());
+      }
+    }
+    return set;
+  }, [accounts, selectedTahun]);
+
+  const inheritedLegacyClassSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const acc of accounts) {
+      const key = acc.className.trim().toLowerCase();
+      if (!normalizeTahunPelajaran(acc.tahunPelajaran) && !persistedExactClassSet.has(key)) {
+        set.add(key);
+      }
+    }
+    return set;
+  }, [accounts, persistedExactClassSet]);
+
+  const persistedClassSet = persistedExactClassSet;
+
+  const normalizedRows = useMemo<WaliKelasAccount[]>(() => {
+    const yearSlug = selectedTahun.replace(/[^a-z0-9]/g, '');
     return availableClasses.map((cls) => {
-      const existing = accountMap.get(cls.toLowerCase());
-      if (existing) return existing;
+      const existing = resolveWaliAccountForClass(accounts, cls, selectedTahun);
+      if (existing) {
+        const isExact = isExactWaliAccountForYear(existing, cls, selectedTahun);
+        if (isExact) return existing;
+        // Legacy blank-year fallback: preview values for selectedTahun without mutating other years
+        return {
+          ...existing,
+          id: `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '') || 'kelas'}${yearSlug ? `_${yearSlug}` : ''}`,
+          tahunPelajaran: selectedTahun,
+        };
+      }
 
       const isDefaultClass = cls.toLowerCase() === (school.kelas || '').trim().toLowerCase();
       return {
-        id: `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '') || 'kelas'}`,
+        id: `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '') || 'kelas'}${yearSlug ? `_${yearSlug}` : ''}`,
         className: cls,
+        tahunPelajaran: selectedTahun,
         username: defaultUsernameForClass(cls),
         waliEmail: '',
         fullName: isDefaultClass ? school.waliKelasNama : `Wali Kelas ${cls}`,
@@ -120,7 +176,7 @@ export function WaliKelasAccountsView({
         hasPassword: false,
       };
     });
-  }, [accounts, availableClasses, school.kelas, school.waliKelasNama, school.waliKelasNip]);
+  }, [accounts, availableClasses, school.kelas, school.waliKelasNama, school.waliKelasNip, selectedTahun]);
 
   const [drafts, setDrafts] = useState<Record<string, DraftWaliAccount>>({});
   const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
@@ -165,21 +221,30 @@ export function WaliKelasAccountsView({
     }
   }, [availableClasses, noteClassFilter, rankClassFilter]);
 
+  const lastDraftYearRef = useRef(selectedTahun);
   useEffect(() => {
+    const yearChanged = lastDraftYearRef.current !== selectedTahun;
+    lastDraftYearRef.current = selectedTahun;
     setDrafts((prev) => {
       const next: Record<string, DraftWaliAccount> = {};
       for (const row of normalizedRows) {
+        const usePrev = !yearChanged ? prev[row.className] : undefined;
         next[row.className] = {
-          fullName: prev[row.className]?.fullName ?? row.fullName,
-          username: prev[row.className]?.username ?? row.username,
-          waliEmail: prev[row.className]?.waliEmail ?? (row.waliEmail ?? ''),
-          nip: prev[row.className]?.nip ?? row.nip,
-          newPassword: prev[row.className]?.newPassword ?? '',
+          fullName: usePrev?.fullName ?? row.fullName,
+          username: usePrev?.username ?? row.username,
+          waliEmail: usePrev?.waliEmail ?? (row.waliEmail ?? ''),
+          nip: usePrev?.nip ?? row.nip,
+          newPassword: usePrev?.newPassword ?? '',
         };
       }
       return next;
     });
-  }, [normalizedRows]);
+    if (yearChanged) {
+      setSavedNotice(null);
+      setRowError(null);
+      setGeneratedList([]);
+    }
+  }, [normalizedRows, selectedTahun]);
 
   function updateDraft(className: string, field: keyof DraftWaliAccount, value: string) {
     setDrafts((prev) => ({
@@ -225,6 +290,7 @@ export function WaliKelasAccountsView({
       return;
     }
     const cleanPayload: SaveWaliAccountInput = {
+      tahunPelajaran: selectedTahun,
       username: d.username.trim().toLowerCase(),
       waliEmail: d.waliEmail.trim().toLowerCase(),
       fullName: d.fullName.trim(),
@@ -250,8 +316,8 @@ export function WaliKelasAccountsView({
       setSavedClass(row.className);
       setSavedNotice(
         isCloudMode
-          ? `Akun Wali Kelas ${row.className} tersimpan permanen di database Cloud.`
-          : `Akun Wali Kelas ${row.className} tersimpan permanen.`
+          ? `Akun Wali Kelas ${row.className} (TA ${selectedTahun}) tersimpan permanen di database Cloud.`
+          : `Akun Wali Kelas ${row.className} (TA ${selectedTahun}) tersimpan permanen.`
       );
       setTimeout(() => {
         setSavedClass((curr) => (curr === row.className ? null : curr));
@@ -282,6 +348,7 @@ export function WaliKelasAccountsView({
       }
       preparedItems.push({
         className: row.className,
+        tahunPelajaran: selectedTahun,
         username: d.username.trim().toLowerCase(),
         waliEmail: d.waliEmail.trim().toLowerCase(),
         fullName: d.fullName.trim(),
@@ -310,8 +377,8 @@ export function WaliKelasAccountsView({
       });
       setSavedNotice(
         isCloudMode
-          ? `${preparedItems.length} akun Wali Kelas tersimpan permanen di database Cloud.`
-          : `${preparedItems.length} akun Wali Kelas tersimpan permanen.`
+          ? `${preparedItems.length} akun Wali Kelas (TA ${selectedTahun}) tersimpan permanen di database Cloud.`
+          : `${preparedItems.length} akun Wali Kelas (TA ${selectedTahun}) tersimpan permanen.`
       );
     } catch (err) {
       setRowError(err instanceof Error ? err.message : 'Gagal menyimpan akun wali kelas secara massal.');
@@ -330,13 +397,14 @@ export function WaliKelasAccountsView({
         mode: bulkMode,
         password: bulkMode === 'uniform' ? uniformPassword : undefined,
         overwriteExisting,
+        tahunPelajaran: selectedTahun,
       });
       setGeneratedList(creds);
       if (bulkMode === 'uniform') setUniformPassword('');
       setSavedNotice(
         isCloudMode
-          ? 'Username & password Wali Kelas telah dibuat dan disimpan permanen di database Cloud.'
-          : 'Username & password Wali Kelas telah dibuat dan disimpan permanen.'
+          ? `Username & password Wali Kelas (TA ${selectedTahun}) telah dibuat dan disimpan permanen di database Cloud.`
+          : `Username & password Wali Kelas (TA ${selectedTahun}) telah dibuat dan disimpan permanen.`
       );
     } catch (err) {
       setRowError(err instanceof Error ? err.message : 'Gagal membuat akun wali kelas massal.');
@@ -533,44 +601,71 @@ export function WaliKelasAccountsView({
 
   return (
     <div className="space-y-6">
-      {/* Sub-navigation within Akun Wali Kelas */}
-      <div className="inline-flex flex-wrap p-1 bg-slate-100 border border-slate-200 rounded-md gap-1">
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('akun')}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
-            activeSubTab === 'akun'
-              ? 'bg-white text-slate-900 shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <ShieldCheck className="w-3.5 h-3.5 text-blue-800" />
-          Pengaturan Akun Wali Kelas
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('peringkat')}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
-            activeSubTab === 'peringkat'
-              ? 'bg-white text-slate-900 shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Award className="w-3.5 h-3.5 text-blue-800" />
-          Peringkat Kelas (Akumulasi)
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('catatan')}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
-            activeSubTab === 'catatan'
-              ? 'bg-white text-slate-900 shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <ClipboardCheck className="w-3.5 h-3.5 text-blue-800" />
-          Catatan Wali Kelas ({students.length} Siswa)
-        </button>
+      {/* Sub-navigation + Tahun Ajaran selector */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="inline-flex flex-wrap p-1 bg-slate-100 border border-slate-200 rounded-md gap-1">
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('akun')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+              activeSubTab === 'akun'
+                ? 'bg-white text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-blue-800" />
+            Pengaturan Akun Wali Kelas
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('peringkat')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+              activeSubTab === 'peringkat'
+                ? 'bg-white text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Award className="w-3.5 h-3.5 text-blue-800" />
+            Peringkat Kelas (Akumulasi)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('catatan')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+              activeSubTab === 'catatan'
+                ? 'bg-white text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <ClipboardCheck className="w-3.5 h-3.5 text-blue-800" />
+            Catatan Wali Kelas ({students.length} Siswa)
+          </button>
+        </div>
+
+        <div className="inline-flex items-center gap-2 bg-white border border-slate-200 rounded-md px-3 py-1.5 self-start lg:self-auto shrink-0">
+          <Calendar className="w-3.5 h-3.5 text-blue-800 shrink-0" />
+          <span className="text-xs font-medium text-slate-600 whitespace-nowrap">
+            Tahun Ajaran:
+          </span>
+          {onChangeTahunPelajaran ? (
+            <select
+              value={selectedTahun}
+              onChange={(e) => onChangeTahunPelajaran(e.target.value)}
+              aria-label="Pilih Tahun Ajaran Wali Kelas"
+              className="text-xs font-semibold text-blue-900 bg-transparent focus:outline-none cursor-pointer"
+            >
+              {yearOptions.map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="text-xs font-semibold text-blue-900 font-mono-num">
+              {selectedTahun}
+            </span>
+          )}
+        </div>
       </div>
 
       {activeSubTab === 'peringkat' ? (
@@ -953,12 +1048,12 @@ export function WaliKelasAccountsView({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-sm font-semibold text-slate-900">
-              Akun Wali Kelas ({activeCount}/{normalizedRows.length} Kelas Aktif)
+              Akun Wali Kelas · TA {selectedTahun} ({activeCount}/{normalizedRows.length} Kelas Aktif)
             </h2>
             <p className="text-xs text-slate-600 max-w-2xl">
               {isCloudMode
-                ? 'Isikan Email Google (untuk akses Cloud lintas perangkat) serta atur Username & Password untuk masing-masing Wali Kelas. Klik Simpan Permanen agar akun tersimpan di database Cloud dan tetap terjaga saat reset data siswa.'
-                : 'Buat username dan password khusus untuk setiap Wali Kelas agar saat login mereka otomatis mengetahui kelas asuhannya, memantau rekap nilai siswa, mengisi catatan wali kelas, dan mencetak rapor kelas tersebut.'}
+                ? `Pengaturan Wali Kelas ini berlaku khusus untuk Tahun Ajaran ${selectedTahun} dan tidak menimpa tahun ajaran lainnya. Ubah pilihan Tahun Ajaran di kanan atas untuk mengatur wali kelas tahun berbeda.`
+                : `Pengaturan Wali Kelas ini berlaku khusus untuk Tahun Ajaran ${selectedTahun} dan tidak menimpa tahun ajaran lainnya. Ubah pilihan Tahun Ajaran di kanan atas untuk mengatur wali kelas tahun berbeda.`}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1160,7 +1255,15 @@ export function WaliKelasAccountsView({
                       <p className="font-semibold text-slate-900">Kelas {row.className}</p>
                       <p className="text-[11px]">
                         {!isPersisted ? (
-                          <span className="text-amber-700">Belum disimpan permanen</span>
+                          inheritedLegacyClassSet.has(row.className.trim().toLowerCase()) ? (
+                            <span className="text-amber-700">
+                              Data lama · Klik Simpan untuk TA {selectedTahun}
+                            </span>
+                          ) : (
+                            <span className="text-amber-700">
+                              Belum disimpan untuk TA {selectedTahun}
+                            </span>
+                          )
                         ) : row.waliEmail && row.hasPassword ? (
                           <span className="text-emerald-700">Tersimpan • Cloud &amp; Password</span>
                         ) : row.waliEmail ? (

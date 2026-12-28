@@ -35,12 +35,14 @@ import {
 } from '../constants/defaultData';
 import {
   InputRaporEntry,
+  PersonalAccountStatus,
   PrintOptions,
   SchoolClass,
   SchoolConfig,
   Student,
   Subject,
   WaliKelasAccount,
+  getPersonalAccountStatusLabel,
 } from '../types/sas';
 import { AppBrandLogo } from './AppBrandLogo';
 import { FinalReportInputView } from './FinalReportInputView';
@@ -50,7 +52,7 @@ import {
   encodePersonalSyncCode,
   savePersonalLocalBackup,
 } from '../utils/personalSyncPacket';
-import { matchesAcademicPeriod } from '../utils/semesterFilter';
+import { matchesAcademicPeriod, resolveWaliAccountForClass } from '../utils/semesterFilter';
 
 type PortalTab = 'beranda' | 'rapor' | 'input' | 'kirim' | 'akun';
 
@@ -59,6 +61,8 @@ interface InputRaporPortalViewProps {
   username: string;
   email?: string;
   displayName: string;
+  accountStatus?: PersonalAccountStatus;
+  waliClassName?: string;
   school: SchoolConfig;
   classes?: SchoolClass[];
   printOptions: PrintOptions;
@@ -140,6 +144,8 @@ export function InputRaporPortalView({
   username,
   email,
   displayName,
+  accountStatus,
+  waliClassName,
   school,
   classes = [],
   printOptions,
@@ -577,6 +583,12 @@ export function InputRaporPortalView({
   const cardSemesterValue = currentTahunKey
     ? `${currentSemesterKey} · ${currentTahunKey}`
     : currentSemesterKey;
+  const cardStatusLabel =
+    getPersonalAccountStatusLabel(accountStatus) || (selectedStudent ? 'Siswa' : 'Operator');
+  const cardStatusWithClass =
+    accountStatus === 'walikelas' && waliClassName?.trim()
+      ? `${cardStatusLabel} · ${waliClassName.trim()}`
+      : cardStatusLabel;
   const cardSubLabel = selectedStudent ? cardSchoolName : email || `Akun @${username}`;
   const hasNisn = Boolean(selectedStudent?.nisn && selectedStudent.nisn.trim() && selectedStudent.nisn.trim() !== '-');
   const hasNis = Boolean(selectedStudent?.nis && selectedStudent.nis.trim() && selectedStudent.nis.trim() !== '-');
@@ -598,11 +610,13 @@ export function InputRaporPortalView({
     : `@${username}`;
   const cardClassValue = selectedStudent
     ? selectedStudent.kelas || school.kelas || '-'
-    : availableClasses.length === 1
-      ? availableClasses[0]
-      : selectedClass === 'ALL'
-        ? 'Semua'
-        : selectedClass;
+    : accountStatus === 'walikelas' && waliClassName?.trim()
+      ? waliClassName.trim()
+      : availableClasses.length === 1
+        ? availableClasses[0]
+        : selectedClass === 'ALL'
+          ? 'Semua'
+          : selectedClass;
   const quickMenuItems = [
     {
       id: 'rapor',
@@ -1023,8 +1037,8 @@ export function InputRaporPortalView({
                   <span className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight leading-none">
                     {getInitials(cardDisplayName)}
                   </span>
-                  <span className="mt-1.5 text-[9px] font-bold tracking-wider text-slate-600 uppercase">
-                    {selectedStudent ? 'SISWA' : 'OPERATOR'}
+                  <span className="mt-1.5 px-1 text-center text-[8.5px] font-bold tracking-wider leading-tight text-slate-600 uppercase">
+                    {cardStatusLabel}
                   </span>
                   <div className="absolute -bottom-1.5 -right-1.5 w-6 h-6 rounded-lg bg-[#0D4BE1] text-white flex items-center justify-center shadow-md border border-white">
                     <GraduationCap className="w-3.5 h-3.5" />
@@ -1624,9 +1638,11 @@ export function InputRaporPortalView({
 
               <div className="bg-slate-200/85 p-3 sm:p-6 rounded-2xl overflow-x-auto space-y-6 sm:space-y-8">
                 {sheetsToRender.map((student) => {
-                  const stClass = (student.kelas || school.kelas || '').trim().toLowerCase();
-                  const matchedWali = waliKelasAccounts.find(
-                    (w) => w.className.trim().toLowerCase() === stClass
+                  const stClass = (student.kelas || school.kelas || '').trim();
+                  const matchedWali = resolveWaliAccountForClass(
+                    waliKelasAccounts,
+                    stClass,
+                    student.tahunPelajaran || school.tahunPelajaran
                   );
                   const effectiveSchool = matchedWali
                     ? {
@@ -1857,6 +1873,12 @@ export function InputRaporPortalView({
                   <p className="text-blue-200/80 text-[11px]">Semester</p>
                   <p className="font-semibold text-white">
                     {cardSemesterValue}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-blue-200/80 text-[11px]">Status Akun</p>
+                  <p className="font-semibold text-amber-300">
+                    {cardStatusWithClass}
                   </p>
                 </div>
                 <div>

@@ -179,11 +179,39 @@ interface AdminCredential {
 interface WaliKelasAccountRecord {
   id: string;
   className: string;
+  tahunPelajaran?: string;
   username: string;
   waliEmail?: string;
   passwordHash: string;
   fullName: string;
   nip: string;
+}
+
+function normalizeWaliYear(raw: unknown): string {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .replace(/^(tahun\s*(pelajaran|ajaran)|t\.?\s*a\.?)\s*[:.-]?\s*/i, '')
+    .trim();
+  if (!cleaned) return '';
+  const match = cleaned.match(/^(\d{4})\s*[/\-–]\s*(\d{4})$/);
+  if (match) return `${match[1]}/${match[2]}`;
+  return cleaned.replace(/\s+/g, ' ').slice(0, 20);
+}
+
+function waliYearKey(className: string, tahunPelajaran?: string): string {
+  return `${String(className ?? '').trim().toLowerCase()}__${normalizeWaliYear(tahunPelajaran)}`;
+}
+
+type PersonalAccountStatusValue = 'admin' | 'walikelas' | 'guru_mapel' | 'siswa';
+
+function sanitizeAccountStatus(raw: unknown): PersonalAccountStatusValue | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (cleaned === 'admin' || cleaned === 'administrator') return 'admin';
+  if (cleaned === 'walikelas' || cleaned === 'wali_kelas') return 'walikelas';
+  if (cleaned === 'guru_mapel' || cleaned === 'gurumapel' || cleaned === 'guru') return 'guru_mapel';
+  if (cleaned === 'siswa' || cleaned === 'murid' || cleaned === 'peserta_didik') return 'siswa';
+  return undefined;
 }
 
 interface InputRaporAccountRecord {
@@ -193,6 +221,8 @@ interface InputRaporAccountRecord {
   passwordHash: string;
   fullName: string;
   note?: string;
+  accountStatus?: PersonalAccountStatusValue;
+  waliClassName?: string;
   active: boolean;
 }
 
@@ -299,6 +329,8 @@ interface AuthSessionPayload {
   managedClasses?: string[];
   nip?: string;
   accountId?: string;
+  accountStatus?: PersonalAccountStatusValue;
+  waliClassName?: string;
   exp: number;
 }
 
@@ -992,43 +1024,60 @@ function defaultWaliUsername(className: string): string {
 
 function getClientWaliKelasList(store: StoreData) {
   const knownClasses = getAllKnownClasses(store);
-  const existingMap = new Map(
-    (store.waliKelasAccounts ?? []).map((w) => [w.className.trim().toLowerCase(), w])
-  );
-
-  return knownClasses.map((cls) => {
-    const found = existingMap.get(cls.toLowerCase());
-    if (found) {
-      return {
-        id: found.id,
-        className: cls,
-        username: found.username,
-        waliEmail: found.waliEmail ?? '',
-        fullName: found.fullName,
-        nip: found.nip,
-        hasPassword: Boolean(found.passwordHash),
-      };
-    }
-    const isDefaultClass = cls.toLowerCase() === (store.school.kelas || '').trim().toLowerCase();
+  const schoolYear = normalizeWaliYear(store.school.tahunPelajaran);
+  const persisted = store.waliKelasAccounts ?? [];
+  const list = persisted.map((found) => {
+    const yr = normalizeWaliYear(found.tahunPelajaran);
     return {
-      id: `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
+      id: found.id,
+      className: found.className,
+      ...(yr ? { tahunPelajaran: yr } : {}),
+      username: found.username,
+      waliEmail: found.waliEmail ?? '',
+      fullName: found.fullName,
+      nip: found.nip,
+      hasPassword: Boolean(found.passwordHash),
+    };
+  });
+
+  const coveredClasses = new Set<string>();
+  for (const w of persisted) {
+    const cls = w.className.trim().toLowerCase();
+    const yr = normalizeWaliYear(w.tahunPelajaran);
+    if (!yr || yr === schoolYear) {
+      coveredClasses.add(cls);
+    }
+  }
+
+  for (const cls of knownClasses) {
+    if (coveredClasses.has(cls.toLowerCase())) continue;
+    const isDefaultClass = cls.toLowerCase() === (store.school.kelas || '').trim().toLowerCase();
+    const yearSlug = schoolYear.replace(/[^a-z0-9]/g, '');
+    list.push({
+      id: `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '_')}${yearSlug ? `_${yearSlug}` : ''}`,
       className: cls,
+      ...(schoolYear ? { tahunPelajaran: schoolYear } : {}),
       username: defaultWaliUsername(cls),
       waliEmail: '',
       fullName: isDefaultClass ? store.school.waliKelasNama : `Wali Kelas ${cls}`,
       nip: isDefaultClass ? store.school.waliKelasNip : '',
       hasPassword: false,
-    };
-  });
+    });
+  }
+  return list;
 }
 
 function toClientInputRaporAccount(acc: InputRaporAccountRecord) {
+  const accountStatus = sanitizeAccountStatus(acc.accountStatus);
+  const waliClassName = accountStatus === 'walikelas' ? sanitizeStr(acc.waliClassName, 30, '') : '';
   return {
     id: acc.id,
     username: acc.username,
     email: acc.email ?? '',
     fullName: acc.fullName,
     note: acc.note ?? '',
+    ...(accountStatus ? { accountStatus } : {}),
+    ...(waliClassName ? { waliClassName } : {}),
     active: acc.active !== false,
     hasPassword: Boolean(acc.passwordHash),
   };
@@ -1352,6 +1401,12 @@ async function relayPersonalDataToAppsScript(
         const prevNote = sanitizeStr(prev.note, 200, '');
         const curNote = sanitizeStr(raw.note, 200, '');
         const canonicalId = pickCanonicalAccountId(prevId, candidateId, uname);
+        const mergedStatus =
+          sanitizeAccountStatus(prev.accountStatus) ?? sanitizeAccountStatus(raw.accountStatus);
+        const mergedWaliClass =
+          mergedStatus === 'walikelas'
+            ? sanitizeStr(prev.waliClassName, 30, '') || sanitizeStr(raw.waliClassName, 30, '')
+            : '';
         accMap.set(key, {
           ...prev,
           ...raw,
@@ -1366,6 +1421,8 @@ async function relayPersonalDataToAppsScript(
             prevNote && !prevNote.toLowerCase().includes('otomatis')
               ? prevNote
               : curNote || prevNote,
+          ...(mergedStatus ? { accountStatus: mergedStatus } : {}),
+          ...(mergedWaliClass ? { waliClassName: mergedWaliClass } : {}),
           active: prev.active !== false && raw.active !== false,
           hasPassword: Boolean(prev.hasPassword || raw.hasPassword),
         });
@@ -1718,6 +1775,15 @@ async function requireAuth(
         }
         payload.accountId = matched.id;
         payload.displayName = matched.fullName || payload.displayName;
+        const matchedStatus = sanitizeAccountStatus(matched.accountStatus);
+        if (matchedStatus) {
+          payload.accountStatus = matchedStatus;
+        }
+        const matchedWaliClass =
+          matchedStatus === 'walikelas' ? sanitizeStr(matched.waliClassName, 30, '') : '';
+        if (matchedWaliClass) {
+          payload.waliClassName = matchedWaliClass;
+        }
       }
     }
 
@@ -1955,11 +2021,16 @@ export function createApiApp(): Express {
           res.status(403).json({ error: 'Akun Input Rapor ini sedang dinonaktifkan oleh Admin.' });
           return;
         }
+        const matchedStatus = sanitizeAccountStatus(matchedInputAcc.accountStatus);
+        const matchedWaliClass =
+          matchedStatus === 'walikelas' ? sanitizeStr(matchedInputAcc.waliClassName, 30, '') : '';
         const userSession = {
           role: 'input_rapor' as const,
           accountId: matchedInputAcc.id,
           username: matchedInputAcc.username,
           displayName: matchedInputAcc.fullName || matchedInputAcc.username,
+          ...(matchedStatus ? { accountStatus: matchedStatus } : {}),
+          ...(matchedWaliClass ? { waliClassName: matchedWaliClass } : {}),
           subjectIds: [] as string[],
         };
         res.json({ token: signToken(userSession), user: userSession });
@@ -2034,11 +2105,16 @@ export function createApiApp(): Express {
           });
           writeStore(store);
         }
+        const existingStatus = sanitizeAccountStatus(existingLocalAcc?.accountStatus);
+        const existingWaliClass =
+          existingStatus === 'walikelas' ? sanitizeStr(existingLocalAcc?.waliClassName, 30, '') : '';
         const userSession = {
           role: 'input_rapor' as const,
           accountId: resolvedAccountId,
           username: cloudInputCred.username,
           displayName: existingLocalAcc?.fullName || cloudInputCred.displayName,
+          ...(existingStatus ? { accountStatus: existingStatus } : {}),
+          ...(existingWaliClass ? { waliClassName: existingWaliClass } : {}),
           subjectIds: [] as string[],
         };
         res.json({ token: signToken(userSession), user: userSession });
@@ -3890,13 +3966,19 @@ export function createApiApp(): Express {
         store.waliKelasAccounts = [];
       }
 
+      const targetTahun = normalizeWaliYear(req.body?.tahunPelajaran || store.school.tahunPelajaran);
+      const yearSlug = targetTahun.replace(/[^a-z0-9]/g, '');
+
       let record = store.waliKelasAccounts.find(
-        (w) => w.className.trim().toLowerCase() === targetClass.toLowerCase()
+        (w) =>
+          w.className.trim().toLowerCase() === targetClass.toLowerCase() &&
+          normalizeWaliYear(w.tahunPelajaran) === targetTahun
       );
       if (!record) {
         record = {
-          id: `wali_${targetClass.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${Date.now()}`,
+          id: `wali_${targetClass.toLowerCase().replace(/[^a-z0-9]/g, '_')}${yearSlug ? `_${yearSlug}` : ''}_${Date.now()}`,
           className: targetClass,
+          ...(targetTahun ? { tahunPelajaran: targetTahun } : {}),
           username,
           passwordHash: '',
           fullName: `Wali Kelas ${targetClass}`,
@@ -3910,6 +3992,9 @@ export function createApiApp(): Express {
       );
 
       record.className = targetClass;
+      if (targetTahun) {
+        record.tahunPelajaran = targetTahun;
+      }
       record.username = username;
       if (req.body?.waliEmail !== undefined) {
         record.waliEmail = sanitizeStr(req.body.waliEmail, 120, '').toLowerCase();
@@ -3927,7 +4012,10 @@ export function createApiApp(): Express {
         record.passwordHash = sameUserAccounts[0].passwordHash;
       }
 
-      if (targetClass.toLowerCase() === (store.school.kelas || '').trim().toLowerCase()) {
+      if (
+        targetClass.toLowerCase() === (store.school.kelas || '').trim().toLowerCase() &&
+        (!targetTahun || targetTahun === normalizeWaliYear(store.school.tahunPelajaran))
+      ) {
         if (record.fullName) store.school.waliKelasNama = record.fullName;
         store.school.waliKelasNip = record.nip;
       }
@@ -3964,18 +4052,28 @@ export function createApiApp(): Express {
         store.waliKelasAccounts = [];
       }
 
+      const defaultBulkYear = normalizeWaliYear(req.body?.tahunPelajaran || store.school.tahunPelajaran);
       const incomingMap = new Map<
         string,
-        { className: string; username?: string; fullName?: string; nip?: string; waliEmail?: string }
+        {
+          className: string;
+          tahunPelajaran: string;
+          username?: string;
+          fullName?: string;
+          nip?: string;
+          waliEmail?: string;
+        }
       >();
       const extraClasses: string[] = [];
       for (const raw of incomingAccounts) {
         if (!raw || typeof raw !== 'object') continue;
         const cls = sanitizeStr((raw as Record<string, unknown>).className, 30, '');
         if (!cls) continue;
+        const yr = normalizeWaliYear((raw as Record<string, unknown>).tahunPelajaran || defaultBulkYear);
         extraClasses.push(cls);
         incomingMap.set(cls.toLowerCase(), {
           className: cls,
+          tahunPelajaran: yr,
           username: sanitizeUsername((raw as Record<string, unknown>).username) ?? undefined,
           fullName: sanitizeStr((raw as Record<string, unknown>).fullName, 100, '') || undefined,
           nip: sanitizeStr((raw as Record<string, unknown>).nip, 40, ''),
@@ -3996,14 +4094,19 @@ export function createApiApp(): Express {
 
       for (const cls of knownClasses) {
         const extra = incomingMap.get(cls.toLowerCase());
+        const targetTahun = extra?.tahunPelajaran ?? defaultBulkYear;
+        const yearSlug = targetTahun.replace(/[^a-z0-9]/g, '');
         let record = store.waliKelasAccounts.find(
-          (w) => w.className.trim().toLowerCase() === cls.toLowerCase()
+          (w) =>
+            w.className.trim().toLowerCase() === cls.toLowerCase() &&
+            normalizeWaliYear(w.tahunPelajaran) === targetTahun
         );
         if (!record) {
           const isDefaultClass = cls.toLowerCase() === (store.school.kelas || '').trim().toLowerCase();
           record = {
-            id: `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${Date.now()}`,
+            id: `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '_')}${yearSlug ? `_${yearSlug}` : ''}_${Date.now()}`,
             className: cls,
+            ...(targetTahun ? { tahunPelajaran: targetTahun } : {}),
             username: extra?.username ?? defaultWaliUsername(cls),
             waliEmail: extra?.waliEmail ?? '',
             passwordHash: '',
@@ -4013,6 +4116,7 @@ export function createApiApp(): Express {
           };
           store.waliKelasAccounts.push(record);
         } else if (extra) {
+          if (targetTahun) record.tahunPelajaran = targetTahun;
           if (extra.fullName) record.fullName = extra.fullName;
           if (extra.nip !== undefined) record.nip = extra.nip;
           if (extra.waliEmail !== undefined) record.waliEmail = extra.waliEmail;
@@ -4109,6 +4213,9 @@ export function createApiApp(): Express {
         rawId || `irap_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       const email = sanitizeStr(req.body?.email, 120, '').toLowerCase();
       const note = sanitizeStr(req.body?.note, 160, '');
+      const accountStatus = sanitizeAccountStatus(req.body?.accountStatus);
+      const waliClassName =
+        accountStatus === 'walikelas' ? sanitizeStr(req.body?.waliClassName, 30, '') : '';
       const active = req.body?.active !== false;
 
       const created: InputRaporAccountRecord = {
@@ -4118,6 +4225,8 @@ export function createApiApp(): Express {
         passwordHash: hashPassword(newPassword),
         fullName,
         ...(note ? { note } : {}),
+        ...(accountStatus ? { accountStatus } : {}),
+        ...(waliClassName ? { waliClassName } : {}),
         active,
       };
       store.inputRaporAccounts.push(created);
@@ -4200,6 +4309,24 @@ export function createApiApp(): Express {
       }
       if (req.body?.note !== undefined) {
         target.note = sanitizeStr(req.body.note, 160, '');
+      }
+      if (req.body?.accountStatus !== undefined) {
+        const nextStatus = sanitizeAccountStatus(req.body.accountStatus);
+        if (nextStatus) {
+          target.accountStatus = nextStatus;
+        } else if (req.body.accountStatus === '' || req.body.accountStatus === null) {
+          delete target.accountStatus;
+        }
+      }
+      if (target.accountStatus !== 'walikelas') {
+        delete target.waliClassName;
+      } else if (req.body?.waliClassName !== undefined) {
+        const nextWaliClass = sanitizeStr(req.body.waliClassName, 30, '');
+        if (nextWaliClass) {
+          target.waliClassName = nextWaliClass;
+        } else {
+          delete target.waliClassName;
+        }
       }
       if (typeof req.body?.active === 'boolean') {
         target.active = req.body.active;
@@ -4377,24 +4504,35 @@ export function createApiApp(): Express {
 
       if (Array.isArray(payload.waliKelasAccounts)) {
         const prevWaliMap = new Map(
-          (store.waliKelasAccounts ?? []).map((w) => [w.className.trim().toLowerCase(), w])
+          (store.waliKelasAccounts ?? []).map((w) => [
+            waliYearKey(w.className, w.tahunPelajaran),
+            w,
+          ])
         );
         const restoredList: WaliKelasAccountRecord[] = [];
         for (const raw of payload.waliKelasAccounts as Array<Record<string, unknown>>) {
           if (!raw || typeof raw !== 'object') continue;
           const cls = sanitizeStr(raw.className, 30, '');
           if (!cls) continue;
-          const prev = prevWaliMap.get(cls.toLowerCase());
+          const yr = normalizeWaliYear(raw.tahunPelajaran);
+          const key = waliYearKey(cls, yr);
+          const prev = prevWaliMap.get(key);
+          const yearSlug = yr.replace(/[^a-z0-9]/g, '');
           restoredList.push({
-            id: sanitizeStr(raw.id, 120, prev?.id ?? `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '')}`),
+            id: sanitizeStr(
+              raw.id,
+              120,
+              prev?.id ?? `wali_${cls.toLowerCase().replace(/[^a-z0-9]/g, '')}${yearSlug ? `_${yearSlug}` : ''}`
+            ),
             className: cls,
+            ...(yr ? { tahunPelajaran: yr } : {}),
             username: sanitizeUsername(raw.username) ?? prev?.username ?? defaultWaliUsername(cls),
             waliEmail: sanitizeStr(raw.waliEmail, 120, prev?.waliEmail ?? '').toLowerCase(),
             passwordHash: prev?.passwordHash ?? '',
             fullName: sanitizeStr(raw.fullName, 100, prev?.fullName ?? `Wali Kelas ${cls}`),
             nip: sanitizeStr(raw.nip, 40, prev?.nip ?? ''),
           });
-          prevWaliMap.delete(cls.toLowerCase());
+          prevWaliMap.delete(key);
         }
         for (const remaining of prevWaliMap.values()) {
           restoredList.push(remaining);
@@ -4414,6 +4552,13 @@ export function createApiApp(): Express {
           const fullName = sanitizeStr(raw.fullName, 100, '');
           if (!id || !username || !fullName) continue;
           const prev = prevInputMap.get(id);
+          const restoredStatus =
+            sanitizeAccountStatus(raw.accountStatus) ??
+            sanitizeAccountStatus(prev?.accountStatus);
+          const restoredWaliClass =
+            restoredStatus === 'walikelas'
+              ? sanitizeStr(raw.waliClassName, 30, '') || sanitizeStr(prev?.waliClassName, 30, '')
+              : '';
           restoredInput.push({
             id,
             username,
@@ -4421,6 +4566,8 @@ export function createApiApp(): Express {
             passwordHash: prev?.passwordHash ?? '',
             fullName,
             note: sanitizeStr(raw.note, 160, prev?.note ?? ''),
+            ...(restoredStatus ? { accountStatus: restoredStatus } : {}),
+            ...(restoredWaliClass ? { waliClassName: restoredWaliClass } : {}),
             active: raw.active !== false,
           });
           prevInputMap.delete(id);
@@ -4687,17 +4834,31 @@ export function createApiApp(): Express {
       }
 
       const prevWaliMap = new Map(
-        (prevStore.waliKelasAccounts ?? []).map((w) => [w.className.trim().toLowerCase(), w])
+        (prevStore.waliKelasAccounts ?? []).map((w) => [
+          waliYearKey(w.className, w.tahunPelajaran),
+          w,
+        ])
       );
-      for (const w of fresh.waliKelasAccounts ?? []) {
-        const old = prevWaliMap.get(w.className.trim().toLowerCase());
+      const preservedWali: WaliKelasAccountRecord[] = [...(fresh.waliKelasAccounts ?? [])];
+      const freshWaliKeys = new Set(
+        preservedWali.map((w) => waliYearKey(w.className, w.tahunPelajaran))
+      );
+      for (const w of preservedWali) {
+        const old = prevWaliMap.get(waliYearKey(w.className, w.tahunPelajaran));
         if (old) {
           w.username = old.username;
           w.passwordHash = old.passwordHash;
           w.fullName = old.fullName;
           w.nip = old.nip;
+          if (old.tahunPelajaran) w.tahunPelajaran = old.tahunPelajaran;
         }
       }
+      for (const [k, old] of prevWaliMap.entries()) {
+        if (!freshWaliKeys.has(k)) {
+          preservedWali.push(old);
+        }
+      }
+      fresh.waliKelasAccounts = preservedWali;
 
       fresh.inputRaporAccounts = prevStore.inputRaporAccounts ?? [];
       fresh.inputRaporEntries = [];

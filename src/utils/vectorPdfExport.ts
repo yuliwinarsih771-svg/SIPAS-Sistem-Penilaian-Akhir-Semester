@@ -8,6 +8,7 @@ import {
   Subject,
   WaliKelasAccount,
 } from '../types/sas';
+import { resolveWaliAccountForClass } from './semesterFilter';
 import {
   DEFAULT_REPORT_FONT_SIZE,
   getIpaComponentSubjects,
@@ -1188,9 +1189,11 @@ export function exportVectorReportPdf(params: {
   const format = printOptions.reportFormat === 'rapor_akhir' ? 'rapor_akhir' : 'sumatif';
 
   students.forEach((student, idx) => {
-    const stClass = (student.kelas || school.kelas || '').trim().toLowerCase();
-    const matchedWali = waliKelasAccounts.find(
-      (w) => w.className.trim().toLowerCase() === stClass
+    const stClass = (student.kelas || school.kelas || '').trim();
+    const matchedWali = resolveWaliAccountForClass(
+      waliKelasAccounts,
+      stClass,
+      student.tahunPelajaran || school.tahunPelajaran
     );
     const effectiveSchool: SchoolConfig = matchedWali
       ? {
@@ -1732,9 +1735,11 @@ export function exportKelasXVectorPdf(params: {
   });
 
   students.forEach((student, idx) => {
-    const stClass = (student.kelas || school.kelas || '').trim().toLowerCase();
-    const matchedWali = waliKelasAccounts.find(
-      (w) => w.className.trim().toLowerCase() === stClass
+    const stClass = (student.kelas || school.kelas || '').trim();
+    const matchedWali = resolveWaliAccountForClass(
+      waliKelasAccounts,
+      stClass,
+      student.tahunPelajaran || school.tahunPelajaran
     );
     const effectiveSchool: SchoolConfig = matchedWali
       ? {

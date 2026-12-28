@@ -25,11 +25,21 @@ import {
   PersonalSyncPacket,
   parsePersonalSyncInput,
 } from '../utils/personalSyncPacket';
-import { InputRaporAccount, InputRaporEntry, Subject, WaliKelasAccount } from '../types/sas';
+import {
+  InputRaporAccount,
+  InputRaporEntry,
+  PERSONAL_ACCOUNT_STATUS_OPTIONS,
+  PersonalAccountStatus,
+  Subject,
+  WaliKelasAccount,
+  getPersonalAccountStatusLabel,
+  normalizePersonalAccountStatus,
+} from '../types/sas';
 import {
   generateReadablePasswordClient,
   isValidCredentialUsername,
 } from '../utils/passwordHash';
+import { resolveWaliAccountForClass } from '../utils/semesterFilter';
 
 export interface SaveInputRaporAccountInput {
   id?: string;
@@ -37,6 +47,8 @@ export interface SaveInputRaporAccountInput {
   email?: string;
   fullName: string;
   note?: string;
+  accountStatus?: PersonalAccountStatus;
+  waliClassName?: string;
   active: boolean;
   newPassword?: string;
 }
@@ -47,6 +59,8 @@ interface InputRaporAccountsViewProps {
   entries?: InputRaporEntry[];
   subjects: Subject[];
   waliAccounts: WaliKelasAccount[];
+  availableClasses?: string[];
+  activeTahunPelajaran?: string;
   isCloudMode?: boolean;
   onSaveAccount: (payload: SaveInputRaporAccountInput) => Promise<InputRaporAccount>;
   onDeleteAccount: (account: InputRaporAccount) => Promise<void>;
@@ -60,7 +74,25 @@ interface LastIssuedCredential {
   fullName: string;
   username: string;
   email?: string;
+  accountStatus?: PersonalAccountStatus;
+  waliClassName?: string;
   password?: string;
+}
+
+function getStatusBadgeClasses(status?: PersonalAccountStatus): string {
+  if (status === 'admin') {
+    return 'bg-indigo-50 text-indigo-800 border-indigo-200';
+  }
+  if (status === 'walikelas') {
+    return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+  }
+  if (status === 'guru_mapel') {
+    return 'bg-amber-50 text-amber-800 border-amber-200';
+  }
+  if (status === 'siswa') {
+    return 'bg-sky-50 text-sky-800 border-sky-200';
+  }
+  return 'bg-slate-50 text-slate-600 border-slate-200';
 }
 
 function suggestUsernameFromName(fullName: string, existingSet: Set<string>): string {
@@ -85,6 +117,8 @@ export function InputRaporAccountsView({
   entries = [],
   subjects,
   waliAccounts,
+  availableClasses = [],
+  activeTahunPelajaran,
   isCloudMode = false,
   onSaveAccount,
   onDeleteAccount,
@@ -98,9 +132,29 @@ export function InputRaporAccountsView({
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [note, setNote] = useState('');
+  const [accountStatus, setAccountStatus] = useState<PersonalAccountStatus>('siswa');
+  const [waliClassName, setWaliClassName] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [active, setActive] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
+
+  const allWaliClassOptions = useMemo(() => {
+    const classNames = new Set<string>();
+    for (const c of availableClasses) {
+      const cls = (c ?? '').trim();
+      if (cls) classNames.add(cls);
+    }
+    for (const w of waliAccounts) {
+      const cls = (w.className ?? '').trim();
+      if (cls) classNames.add(cls);
+    }
+    return Array.from(classNames)
+      .sort((a, b) => a.localeCompare(b, 'id', { numeric: true, sensitivity: 'base' }))
+      .map((cls) => {
+        const matched = resolveWaliAccountForClass(waliAccounts, cls, activeTahunPelajaran);
+        return { className: cls, waliName: (matched?.fullName ?? '').trim() };
+      });
+  }, [availableClasses, waliAccounts, activeTahunPelajaran]);
 
   const [saving, setSaving] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
@@ -172,6 +226,8 @@ export function InputRaporAccountsView({
     setUsername('');
     setEmail('');
     setNote('');
+    setAccountStatus('siswa');
+    setWaliClassName('');
     setNewPassword('');
     setActive(true);
     setShowPassword(false);
@@ -183,6 +239,9 @@ export function InputRaporAccountsView({
     setUsername(acc.username);
     setEmail(acc.email ?? '');
     setNote(acc.note ?? '');
+    const normalizedStatus = normalizePersonalAccountStatus(acc.accountStatus) ?? 'siswa';
+    setAccountStatus(normalizedStatus);
+    setWaliClassName(normalizedStatus === 'walikelas' ? (acc.waliClassName ?? '') : '');
     setNewPassword('');
     setActive(acc.active !== false);
     setShowPassword(false);
@@ -231,6 +290,11 @@ export function InputRaporAccountsView({
       setErrorMsg('Password baru minimal 6 karakter.');
       return;
     }
+    const cleanWaliClass = accountStatus === 'walikelas' ? waliClassName.trim() : '';
+    if (accountStatus === 'walikelas' && allWaliClassOptions.length > 0 && !cleanWaliClass) {
+      setErrorMsg('Pilih kelas wali kelas terlebih dahulu.');
+      return;
+    }
 
     setSaving(true);
     try {
@@ -240,6 +304,8 @@ export function InputRaporAccountsView({
         email: cleanEmail,
         fullName: cleanName,
         note: note.trim(),
+        accountStatus,
+        waliClassName: cleanWaliClass,
         active,
         ...(newPassword ? { newPassword } : {}),
       });
@@ -249,6 +315,11 @@ export function InputRaporAccountsView({
           fullName: saved.fullName,
           username: saved.username,
           email: saved.email || undefined,
+          accountStatus: saved.accountStatus ?? accountStatus,
+          waliClassName:
+            (saved.accountStatus ?? accountStatus) === 'walikelas'
+              ? saved.waliClassName || cleanWaliClass || undefined
+              : undefined,
           password: newPassword || undefined,
         });
       }
@@ -278,6 +349,10 @@ export function InputRaporAccountsView({
         email: acc.email ?? '',
         fullName: acc.fullName,
         note: acc.note ?? '',
+        ...(acc.accountStatus ? { accountStatus: acc.accountStatus } : {}),
+        ...(acc.accountStatus === 'walikelas' && acc.waliClassName
+          ? { waliClassName: acc.waliClassName }
+          : {}),
         active: nextActive,
       });
       setNoticeMsg(
@@ -313,6 +388,15 @@ export function InputRaporAccountsView({
     const lines = [
       `Akses ${appName} — Khusus Input Data Rapor Jadi`,
       `Nama: ${issuedCred.fullName}`,
+      ...(issuedCred.accountStatus
+        ? [
+            `Status Akun: ${getPersonalAccountStatusLabel(issuedCred.accountStatus)}${
+              issuedCred.accountStatus === 'walikelas' && issuedCred.waliClassName
+                ? ` (${issuedCred.waliClassName})`
+                : ''
+            }`,
+          ]
+        : []),
       `Alamat Aplikasi: ${window.location.origin}`,
       `Username: ${issuedCred.username}`,
       ...(issuedCred.password ? [`Password: ${issuedCred.password}`] : []),
@@ -528,6 +612,74 @@ export function InputRaporAccountsView({
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
+              Status Akun Personal *
+            </label>
+            <select
+              value={accountStatus}
+              onChange={(e) => {
+                const nextStatus = e.target.value as PersonalAccountStatus;
+                setAccountStatus(nextStatus);
+                if (nextStatus !== 'walikelas') {
+                  setWaliClassName('');
+                }
+              }}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+            >
+              {PERSONAL_ACCOUNT_STATUS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {accountStatus === 'walikelas' && (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Kelas / Wali Kelas {allWaliClassOptions.length > 0 ? '*' : '(Opsional)'}
+              </label>
+              {allWaliClassOptions.length > 0 ? (
+                <select
+                  required
+                  value={waliClassName}
+                  onChange={(e) => {
+                    const selected = e.target.value;
+                    setWaliClassName(selected);
+                    if (selected && !fullName.trim()) {
+                      const matched = allWaliClassOptions.find(
+                        (opt) => opt.className === selected
+                      );
+                      if (matched?.waliName) {
+                        setFullName(matched.waliName);
+                      }
+                    }
+                  }}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+                >
+                  <option value="">— Pilih kelas wali kelas —</option>
+                  {allWaliClassOptions.map((opt) => (
+                    <option key={opt.className} value={opt.className}>
+                      {opt.waliName
+                        ? `${opt.className} — ${opt.waliName}`
+                        : opt.className}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  maxLength={30}
+                  value={waliClassName}
+                  onChange={(e) => setWaliClassName(e.target.value)}
+                  placeholder="Contoh: XI-6"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
+                />
+              )}
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
               Keterangan / Tugas (Opsional)
             </label>
             <input
@@ -540,8 +692,8 @@ export function InputRaporAccountsView({
             />
           </div>
 
-          <div className="flex items-end justify-between gap-3">
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer pb-2">
+          <div className="md:col-span-2 lg:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-1">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
                 checked={active}
@@ -640,25 +792,42 @@ export function InputRaporAccountsView({
                         </span>
                       </td>
                       <td className="py-3 px-4">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded border ${
-                            isActive
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              : 'bg-slate-100 text-slate-600 border-slate-200'
-                          }`}
-                        >
-                          {isActive ? (
-                            <>
-                              <UserCheck className="w-3 h-3" />
-                              Aktif
-                            </>
-                          ) : (
-                            <>
-                              <UserX className="w-3 h-3" />
-                              Nonaktif
-                            </>
-                          )}
-                        </span>
+                        <div className="flex flex-col items-start gap-1.5">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded border whitespace-nowrap ${getStatusBadgeClasses(
+                              normalizePersonalAccountStatus(acc.accountStatus)
+                            )}`}
+                          >
+                            {(() => {
+                              const statusNorm = normalizePersonalAccountStatus(acc.accountStatus);
+                              const label = getPersonalAccountStatusLabel(statusNorm);
+                              if (!label) return 'Belum diatur';
+                              if (statusNorm === 'walikelas' && acc.waliClassName) {
+                                return `${label} · ${acc.waliClassName}`;
+                              }
+                              return label;
+                            })()}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                              isActive
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {isActive ? (
+                              <>
+                                <UserCheck className="w-3 h-3" />
+                                Aktif
+                              </>
+                            ) : (
+                              <>
+                                <UserX className="w-3 h-3" />
+                                Nonaktif
+                              </>
+                            )}
+                          </span>
+                        </div>
                       </td>
                       <td className="py-3 px-4 text-right">
                         {confirmingDelete ? (

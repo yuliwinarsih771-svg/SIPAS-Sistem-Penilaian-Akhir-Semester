@@ -94,6 +94,7 @@
         "schoolId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "classId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "className": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "tahunPelajaran": { "type": "string", "maxLength": 20 },
         "username": { "type": "string", "minLength": 1, "maxLength": 40 },
         "waliEmail": { "type": "string", "maxLength": 120 },
         "fullName": { "type": "string", "maxLength": 100 },
@@ -339,6 +340,8 @@
         "email": { "type": "string", "maxLength": 120 },
         "fullName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "note": { "type": "string", "maxLength": 160 },
+        "accountStatus": { "type": "string", "enum": ["admin", "walikelas", "guru_mapel", "siswa"] },
+        "waliClassName": { "type": "string", "maxLength": 30 },
         "active": { "type": "boolean" },
         "hasPassword": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }

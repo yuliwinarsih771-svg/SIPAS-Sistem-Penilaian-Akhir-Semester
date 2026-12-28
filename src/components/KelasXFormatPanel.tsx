@@ -22,6 +22,7 @@ import {
   REPORT_FONT_SIZE_OPTIONS,
 } from '../constants/defaultData';
 import { SchoolConfig, Student, Subject, WaliKelasAccount } from '../types/sas';
+import { resolveWaliAccountForClass } from '../utils/semesterFilter';
 import {
   calculateSubjectAverage,
   formatFinalScore,
@@ -203,9 +204,11 @@ export function KelasXFormatPanel({
   }, [isNewStudent, selectedExistingId, classStudents, students]);
 
   const effectiveSchool = useMemo(() => {
-    const cls = (draft.kelas || school.kelas || '').trim().toLowerCase();
-    const matchedWali = waliKelasAccounts.find(
-      (w) => w.className.trim().toLowerCase() === cls
+    const cls = (draft.kelas || school.kelas || '').trim();
+    const matchedWali = resolveWaliAccountForClass(
+      waliKelasAccounts,
+      cls,
+      draft.tahunPelajaran || school.tahunPelajaran
     );
     const kotaTanggal = localKotaTanggal ?? school.kotaTanggal;
     return matchedWali
@@ -216,7 +219,7 @@ export function KelasXFormatPanel({
           waliKelasNip: matchedWali.nip || school.waliKelasNip,
         }
       : { ...school, kotaTanggal };
-  }, [school, draft.kelas, waliKelasAccounts, localKotaTanggal]);
+  }, [school, draft.kelas, draft.tahunPelajaran, waliKelasAccounts, localKotaTanggal]);
 
   const enrolledSet = useMemo(() => {
     if (!draft.enrolledSubjectIds || draft.enrolledSubjectIds.length === 0) {

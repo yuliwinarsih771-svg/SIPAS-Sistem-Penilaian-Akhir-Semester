@@ -224,6 +224,7 @@ export type ActiveTab =
   | 'siswa'
   | 'input_rapor'
   | 'rapor'
+  | 'erapor_k13'
   | 'gabung'
   | 'guru'
   | 'walikelas'
@@ -234,6 +235,39 @@ export type ActiveTab =
 
 export type UserRole = 'admin' | 'teacher' | 'walikelas' | 'input_rapor';
 
+export type PersonalAccountStatus = 'admin' | 'walikelas' | 'guru_mapel' | 'siswa';
+
+export const PERSONAL_ACCOUNT_STATUS_OPTIONS: ReadonlyArray<{
+  value: PersonalAccountStatus;
+  label: string;
+}> = [
+  { value: 'admin', label: 'Admin' },
+  { value: 'walikelas', label: 'Wali Kelas' },
+  { value: 'guru_mapel', label: 'Guru Mapel' },
+  { value: 'siswa', label: 'Siswa' },
+];
+
+export function normalizePersonalAccountStatus(
+  raw: unknown
+): PersonalAccountStatus | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (cleaned === 'admin' || cleaned === 'administrator') return 'admin';
+  if (cleaned === 'walikelas' || cleaned === 'wali_kelas') return 'walikelas';
+  if (cleaned === 'guru_mapel' || cleaned === 'gurumapel' || cleaned === 'guru') return 'guru_mapel';
+  if (cleaned === 'siswa' || cleaned === 'murid' || cleaned === 'peserta_didik') return 'siswa';
+  return undefined;
+}
+
+export function getPersonalAccountStatusLabel(status?: PersonalAccountStatus | string): string {
+  const normalized = normalizePersonalAccountStatus(status);
+  if (normalized === 'admin') return 'Admin';
+  if (normalized === 'walikelas') return 'Wali Kelas';
+  if (normalized === 'guru_mapel') return 'Guru Mapel';
+  if (normalized === 'siswa') return 'Siswa';
+  return '';
+}
+
 export interface AuthUser {
   role: UserRole;
   username: string;
@@ -243,6 +277,8 @@ export interface AuthUser {
   nip?: string;
   email?: string;
   accountId?: string;
+  accountStatus?: PersonalAccountStatus;
+  waliClassName?: string;
   authProvider?: 'firebase' | 'server';
 }
 
@@ -251,6 +287,7 @@ export interface WaliKelasAccount {
   schoolId?: string;
   classId?: string;
   className: string;
+  tahunPelajaran?: string;
   username: string;
   waliEmail?: string;
   fullName: string;
@@ -265,6 +302,8 @@ export interface InputRaporAccount {
   email?: string;
   fullName: string;
   note?: string;
+  accountStatus?: PersonalAccountStatus;
+  waliClassName?: string;
   active: boolean;
   hasPassword: boolean;
 }

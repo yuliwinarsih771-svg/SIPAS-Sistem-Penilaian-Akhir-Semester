@@ -23,7 +23,9 @@ import {
   InputRaporAccount,
   InputRaporEntry,
   InputRaporSubjectScoreEntry,
+  PersonalAccountStatus,
   PrintOptions,
+  normalizePersonalAccountStatus,
   SasDatabase,
   SchoolClass,
   SchoolConfig,
@@ -42,6 +44,11 @@ import {
   sanitizeAppLogoPreset,
   sanitizeAppLogoUrl,
 } from '../constants/defaultData';
+import {
+  isExactWaliAccountForYear,
+  makeWaliAccountYearKey,
+  normalizeTahunPelajaran,
+} from '../utils/semesterFilter';
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'yuliwinarsih771@guru.sma.belajar.id';
 
@@ -62,12 +69,14 @@ export function makeClassDocId(className: string): string {
   return toFirestoreDocId(`cls_${slug || 'kelas'}`, 'cls');
 }
 
-export function makeWaliAccountDocId(className: string): string {
+export function makeWaliAccountDocId(className: string, tahunPelajaran?: string): string {
   const slug = className
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '');
-  return toFirestoreDocId(`wali_${slug || 'kelas'}`, 'wali');
+  const yearSlug = normalizeTahunPelajaran(tahunPelajaran).replace(/[^a-z0-9]/g, '');
+  const base = yearSlug ? `wali_${slug || 'kelas'}_${yearSlug}` : `wali_${slug || 'kelas'}`;
+  return toFirestoreDocId(base, 'wali');
 }
 
 export function makeScoreDocId(studentId: string, subjectId: string): string {
@@ -788,6 +797,8 @@ export async function resolveFirebaseAuthUser(
         let active = true;
         let resolvedUsername = clampStr(accessData.username, 40, email);
         let resolvedFullName = clampStr(accessData.fullName, 100, displayNameRaw || email);
+        let resolvedAccountStatus: PersonalAccountStatus | undefined;
+        let resolvedWaliClassName = '';
 
         if (isValidSafeDocId(accountId)) {
           try {
@@ -797,6 +808,9 @@ export async function resolveFirebaseAuthUser(
               active = accData.active !== false;
               resolvedUsername = clampStr(accData.username, 40, resolvedUsername);
               resolvedFullName = clampStr(accData.fullName, 100, resolvedFullName);
+              resolvedAccountStatus = normalizePersonalAccountStatus(accData.accountStatus);
+              resolvedWaliClassName =
+                resolvedAccountStatus === 'walikelas' ? clampStr(accData.waliClassName, 30, '') : '';
             } else {
               active = false;
             }
@@ -814,6 +828,8 @@ export async function resolveFirebaseAuthUser(
           username: resolvedUsername,
           email,
           ...(isValidSafeDocId(accountId) ? { accountId } : {}),
+          ...(resolvedAccountStatus ? { accountStatus: resolvedAccountStatus } : {}),
+          ...(resolvedWaliClassName ? { waliClassName: resolvedWaliClassName } : {}),
           displayName: resolvedFullName,
           subjectIds: [],
           authProvider: 'firebase',
@@ -979,6 +995,8 @@ export async function writeEntireDatabaseToFirestore(sourceDb: SasDatabase): Pro
     const nextEmail = cleanEmail(acc.email);
     const fullName = clampStr(acc.fullName, 100, uname);
     const note = clampStr(acc.note, 160, '');
+    const accountStatus = normalizePersonalAccountStatus(acc.accountStatus);
+    const waliClassName = accountStatus === 'walikelas' ? clampStr(acc.waliClassName, 30, '') : '';
     const active = acc.active !== false;
     ops.push((batch) =>
       batch.set(doc(db, 'inputRaporAccounts', accId), {
@@ -987,6 +1005,8 @@ export async function writeEntireDatabaseToFirestore(sourceDb: SasDatabase): Pro
         email: nextEmail,
         fullName,
         ...(note ? { note } : {}),
+        ...(accountStatus ? { accountStatus } : {}),
+        ...(waliClassName ? { waliClassName } : {}),
         active,
         hasPassword: Boolean(acc.hasPassword),
         updatedAt: serverTimestamp(),
@@ -1142,11 +1162,13 @@ function parseSubjectDoc(id: string, data: Record<string, unknown>): Subject {
 function parseWaliDoc(id: string, data: Record<string, unknown>): WaliKelasAccount {
   const schoolId = clampStr(data.schoolId, 128, '');
   const classId = clampStr(data.classId, 128, '');
+  const tahunPelajaran = normalizeTahunPelajaran(clampStr(data.tahunPelajaran, 20, ''));
   return {
     id,
     ...(schoolId ? { schoolId } : {}),
     ...(classId ? { classId } : {}),
     className: clampStr(data.className, 30, ''),
+    ...(tahunPelajaran ? { tahunPelajaran } : {}),
     username: clampStr(data.username, 40, id),
     waliEmail: cleanEmail(data.waliEmail),
     fullName: clampStr(data.fullName, 100, ''),
@@ -1157,6 +1179,8 @@ function parseWaliDoc(id: string, data: Record<string, unknown>): WaliKelasAccou
 
 function parseInputRaporAccountDoc(id: string, data: Record<string, unknown>): InputRaporAccount {
   const schoolId = clampStr(data.schoolId, 128, '');
+  const accountStatus = normalizePersonalAccountStatus(data.accountStatus);
+  const waliClassName = accountStatus === 'walikelas' ? clampStr(data.waliClassName, 30, '') : '';
   return {
     id,
     ...(schoolId ? { schoolId } : {}),
@@ -1164,6 +1188,8 @@ function parseInputRaporAccountDoc(id: string, data: Record<string, unknown>): I
     email: cleanEmail(data.email),
     fullName: clampStr(data.fullName, 100, ''),
     note: clampStr(data.note, 160, ''),
+    ...(accountStatus ? { accountStatus } : {}),
+    ...(waliClassName ? { waliClassName } : {}),
     active: data.active !== false,
     hasPassword: Boolean(data.hasPassword),
   };
@@ -3631,6 +3657,7 @@ async function readWaliCredentialDoc(username: string): Promise<{
 export async function saveWaliAccountFirestore(
   className: string,
   payload: {
+    tahunPelajaran?: string;
     username: string;
     waliEmail?: string;
     fullName: string;
@@ -3642,11 +3669,16 @@ export async function saveWaliAccountFirestore(
 ): Promise<void> {
   const uid = auth.currentUser?.uid || 'system';
   const cleanClassName = clampStr(className, 30, className);
-  const canonicalWaliId = makeWaliAccountDocId(cleanClassName);
+  const targetTahun = clampStr(
+    normalizeTahunPelajaran(payload.tahunPelajaran || currentDb.school.tahunPelajaran),
+    20,
+    ''
+  );
+  const canonicalWaliId = makeWaliAccountDocId(cleanClassName, targetTahun);
   const nextEmail = cleanEmail(payload.waliEmail);
   const existingAccounts = [...(currentDb.waliKelasAccounts ?? [])];
-  const matchingExisting = existingAccounts.filter(
-    (w) => w.className.trim().toLowerCase() === cleanClassName.toLowerCase()
+  const matchingExisting = existingAccounts.filter((w) =>
+    isExactWaliAccountForYear(w, cleanClassName, targetTahun)
   );
   const primaryExisting = matchingExisting[0];
 
@@ -3691,6 +3723,7 @@ export async function saveWaliAccountFirestore(
   const nextRecord: WaliKelasAccount = {
     id: targetDocId,
     className: cleanClassName,
+    ...(targetTahun ? { tahunPelajaran: targetTahun } : {}),
     username: nextUsername,
     waliEmail: nextEmail,
     fullName: clampStr(payload.fullName, 100, `Wali Kelas ${cleanClassName}`),
@@ -3699,7 +3732,7 @@ export async function saveWaliAccountFirestore(
   };
 
   const mergedAccounts = existingAccounts.filter(
-    (w) => w.className.trim().toLowerCase() !== cleanClassName.toLowerCase()
+    (w) => !isExactWaliAccountForYear(w, cleanClassName, targetTahun)
   );
   mergedAccounts.push(nextRecord);
 
@@ -3708,7 +3741,7 @@ export async function saveWaliAccountFirestore(
 
   const ops: BatchOp[] = [];
 
-  // Clean up any duplicate legacy docs for the same class if present
+  // Clean up any duplicate docs for the exact same (class, tahunPelajaran) if present
   for (const dup of matchingExisting.slice(1)) {
     const dupId = toFirestoreDocId(dup.id, 'wali');
     if (dupId !== targetDocId) {
@@ -3733,6 +3766,7 @@ export async function saveWaliAccountFirestore(
       schoolId: 'school',
       classId: targetClassId,
       className: nextRecord.className,
+      ...(targetTahun ? { tahunPelajaran: targetTahun } : {}),
       username: nextRecord.username,
       waliEmail: nextEmail,
       fullName: nextRecord.fullName,
@@ -3808,7 +3842,9 @@ export async function saveWaliAccountFirestore(
     new Set([...(currentDb.school.classes ?? [currentDb.school.kelas]), cleanClassName].filter(Boolean))
   ).sort((a, b) => a.localeCompare(b));
   const isDefaultSchoolClass =
-    cleanClassName.toLowerCase() === (currentDb.school.kelas || '').trim().toLowerCase();
+    cleanClassName.toLowerCase() === (currentDb.school.kelas || '').trim().toLowerCase() &&
+    (!targetTahun ||
+      targetTahun === normalizeTahunPelajaran(currentDb.school.tahunPelajaran));
   const nextSchool: SchoolConfig = {
     ...currentDb.school,
     classes: nextClasses,
@@ -3890,6 +3926,7 @@ export async function saveWaliAccountFirestore(
 export async function saveAllWaliAccountsFirestore(
   items: Array<{
     className: string;
+    tahunPelajaran?: string;
     username: string;
     waliEmail?: string;
     fullName: string;
@@ -3901,16 +3938,17 @@ export async function saveAllWaliAccountsFirestore(
   if (items.length === 0) return;
 
   const uid = auth.currentUser?.uid || 'system';
+  const defaultSchoolYear = normalizeTahunPelajaran(currentDb.school.tahunPelajaran);
   const subjectUsernames = new Set(
     currentDb.subjects.map((s) => s.teacherUsername.trim().toLowerCase()).filter(Boolean)
   );
   const existingAccounts = [...(currentDb.waliKelasAccounts ?? [])];
-  const existingByClass = new Map<string, WaliKelasAccount[]>();
+  const existingByKey = new Map<string, WaliKelasAccount[]>();
   for (const acc of existingAccounts) {
-    const key = acc.className.trim().toLowerCase();
-    const list = existingByClass.get(key) ?? [];
+    const key = makeWaliAccountYearKey(acc.className, acc.tahunPelajaran);
+    const list = existingByKey.get(key) ?? [];
     list.push(acc);
-    existingByClass.set(key, list);
+    existingByKey.set(key, list);
   }
 
   // Collect unique usernames involved (both old & new) to fetch existing credential hashes
@@ -3948,7 +3986,7 @@ export async function saveAllWaliAccountsFirestore(
   const ops: BatchOp[] = [];
   const mergedMap = new Map<string, WaliKelasAccount>();
   for (const acc of existingAccounts) {
-    const key = acc.className.trim().toLowerCase();
+    const key = makeWaliAccountYearKey(acc.className, acc.tahunPelajaran);
     if (!mergedMap.has(key)) {
       mergedMap.set(key, acc);
     }
@@ -3959,11 +3997,16 @@ export async function saveAllWaliAccountsFirestore(
 
   for (const item of items) {
     const cleanClass = clampStr(item.className, 30, item.className);
-    const key = cleanClass.toLowerCase();
-    const existingList = existingByClass.get(key) ?? [];
+    const targetTahun = clampStr(
+      normalizeTahunPelajaran(item.tahunPelajaran || defaultSchoolYear),
+      20,
+      ''
+    );
+    const key = makeWaliAccountYearKey(cleanClass, targetTahun);
+    const existingList = existingByKey.get(key) ?? [];
     const primaryExisting = existingList[0];
     const targetDocId = toFirestoreDocId(
-      primaryExisting?.id || makeWaliAccountDocId(cleanClass),
+      primaryExisting?.id || makeWaliAccountDocId(cleanClass, targetTahun),
       'wali'
     );
     const oldUsername = primaryExisting
@@ -3997,6 +4040,7 @@ export async function saveAllWaliAccountsFirestore(
     const nextRecord: WaliKelasAccount = {
       id: targetDocId,
       className: cleanClass,
+      ...(targetTahun ? { tahunPelajaran: targetTahun } : {}),
       username: nextUsername,
       waliEmail: cleanEmail(item.waliEmail),
       fullName: clampStr(item.fullName, 100, `Wali Kelas ${cleanClass}`),
@@ -4022,6 +4066,7 @@ export async function saveAllWaliAccountsFirestore(
         schoolId: 'school',
         classId: itemClassId,
         className: nextRecord.className,
+        ...(targetTahun ? { tahunPelajaran: targetTahun } : {}),
         username: nextRecord.username,
         waliEmail: nextRecord.waliEmail ?? '',
         fullName: nextRecord.fullName,
@@ -4077,9 +4122,11 @@ export async function saveAllWaliAccountsFirestore(
     ops.push((batch) => batch.delete(doc(db, 'waliKelasCredentials', oldUname)));
   }
 
-  // Sync school classes and default class wali info
+  // Sync school classes and default class wali info (for current school academic year)
   const defaultClassKey = (currentDb.school.kelas || '').trim().toLowerCase();
-  const defaultWali = mergedMap.get(defaultClassKey);
+  const defaultWali =
+    mergedMap.get(makeWaliAccountYearKey(defaultClassKey, defaultSchoolYear)) ??
+    mergedMap.get(makeWaliAccountYearKey(defaultClassKey, ''));
   const nextClasses = Array.from(
     new Set([
       ...(currentDb.school.classes ?? [currentDb.school.kelas]),
@@ -4169,13 +4216,22 @@ export async function syncBulkWaliAccountsFirestore(
   credentialHashesByUsername: Record<string, string> = {}
 ): Promise<void> {
   const uid = auth.currentUser?.uid || 'system';
-  const existingByClass = new Map(
-    (currentDb.waliKelasAccounts ?? []).map((w) => [w.className.trim().toLowerCase(), w])
+  const defaultSchoolYear = normalizeTahunPelajaran(currentDb.school.tahunPelajaran);
+  const existingByKey = new Map(
+    (currentDb.waliKelasAccounts ?? []).map((w) => [
+      makeWaliAccountYearKey(w.className, w.tahunPelajaran),
+      w,
+    ])
   );
-  const mergedAccounts: WaliKelasAccount[] = accounts.map((acc) => {
-    const existing = existingByClass.get(acc.className.trim().toLowerCase());
+  const updatedRecords: WaliKelasAccount[] = accounts.map((acc) => {
+    const targetTahun = clampStr(
+      normalizeTahunPelajaran(acc.tahunPelajaran || defaultSchoolYear),
+      20,
+      ''
+    );
+    const existing = existingByKey.get(makeWaliAccountYearKey(acc.className, targetTahun));
     const docId = toFirestoreDocId(
-      existing?.id || makeWaliAccountDocId(acc.className),
+      existing?.id || makeWaliAccountDocId(acc.className, targetTahun),
       'wali'
     );
     const uname = clampStr(acc.username, 40, docId).toLowerCase();
@@ -4183,6 +4239,7 @@ export async function syncBulkWaliAccountsFirestore(
     return {
       id: docId,
       className: clampStr(acc.className, 30, acc.className),
+      ...(targetTahun ? { tahunPelajaran: targetTahun } : {}),
       username: uname,
       waliEmail: cleanEmail(existing?.waliEmail || acc.waliEmail),
       fullName: clampStr(existing?.fullName || acc.fullName, 100, `Wali Kelas ${acc.className}`),
@@ -4191,14 +4248,22 @@ export async function syncBulkWaliAccountsFirestore(
     };
   });
 
+  // Preserve accounts from other academic years when calculating credentials & access lists
+  const mergedMap = new Map<string, WaliKelasAccount>(existingByKey);
+  for (const rec of updatedRecords) {
+    mergedMap.set(makeWaliAccountYearKey(rec.className, rec.tahunPelajaran), rec);
+  }
+  const mergedAccounts = Array.from(mergedMap.values());
+
   const ops: BatchOp[] = [];
-  for (const acc of mergedAccounts) {
+  for (const acc of updatedRecords) {
     const classId = makeClassDocId(acc.className);
     ops.push((batch) => {
       batch.set(doc(db, 'waliKelasAccounts', acc.id), {
         schoolId: 'school',
         classId,
         className: acc.className,
+        ...(acc.tahunPelajaran ? { tahunPelajaran: acc.tahunPelajaran } : {}),
         username: acc.username,
         waliEmail: acc.waliEmail ?? '',
         fullName: acc.fullName,
@@ -4636,6 +4701,8 @@ export async function saveInputRaporAccountFirestore(
     email?: string;
     fullName: string;
     note?: string;
+    accountStatus?: PersonalAccountStatus;
+    waliClassName?: string;
     active: boolean;
     passwordHash?: string;
   },
@@ -4703,6 +4770,12 @@ export async function saveInputRaporAccountFirestore(
   }
 
   const note = clampStr(payload.note, 160, '');
+  const accountStatus =
+    normalizePersonalAccountStatus(payload.accountStatus) ??
+    normalizePersonalAccountStatus(existing?.accountStatus);
+  const rawWaliClass =
+    payload.waliClassName !== undefined ? payload.waliClassName : existing?.waliClassName;
+  const waliClassName = accountStatus === 'walikelas' ? clampStr(rawWaliClass, 30, '') : '';
   const active = payload.active !== false;
   const hasPassword = Boolean(resolvedHash) || Boolean(existing?.hasPassword);
 
@@ -4714,6 +4787,8 @@ export async function saveInputRaporAccountFirestore(
         email: nextEmail,
         fullName,
         ...(note ? { note } : {}),
+        ...(accountStatus ? { accountStatus } : {}),
+        ...(waliClassName ? { waliClassName } : {}),
         active,
         hasPassword,
         updatedAt: serverTimestamp(),
@@ -4758,6 +4833,8 @@ export async function saveInputRaporAccountFirestore(
     email: nextEmail,
     fullName,
     note,
+    ...(accountStatus ? { accountStatus } : {}),
+    ...(waliClassName ? { waliClassName } : {}),
     active,
     hasPassword,
   };
@@ -4819,7 +4896,7 @@ export async function syncAndBackfillOneToManyFirestore(
   currentDb: SasDatabase,
   serverSnapshot?: Partial<SasDatabase> | null
 ): Promise<OneToManySyncSummary> {
-  const uid = auth.currentUser?.uid || 'system';
+  const activeFbUser = auth.currentUser;
   const summary: OneToManySyncSummary = {
     subjectsSynced: 0,
     classesSynced: 0,
@@ -4834,6 +4911,10 @@ export async function syncAndBackfillOneToManyFirestore(
     accountStudentLinksSynced: 0,
     waliSubjectLinksSynced: 0,
   };
+  if (!activeFbUser || !activeFbUser.emailVerified) {
+    return summary;
+  }
+  const uid = activeFbUser.uid;
 
   // 1) Read fresh snapshot from Cloud (including collectionGroup raporEntries) so we pull
   //    every newly synced personal-account entry and only write missing/outdated docs.
@@ -5497,6 +5578,8 @@ export async function syncAndBackfillOneToManyFirestore(
       const nextEmail = cleanEmail(acc.email);
       const fullName = clampStr(acc.fullName, 100, uname);
       const note = clampStr(acc.note, 160, '');
+      const accountStatus = normalizePersonalAccountStatus(acc.accountStatus);
+      const waliClassName = accountStatus === 'walikelas' ? clampStr(acc.waliClassName, 30, '') : '';
       const active = acc.active !== false;
       accountOps.push((batch) =>
         batch.set(doc(db, 'inputRaporAccounts', accId), {
@@ -5505,6 +5588,8 @@ export async function syncAndBackfillOneToManyFirestore(
           email: nextEmail,
           fullName,
           ...(note ? { note } : {}),
+          ...(accountStatus ? { accountStatus } : {}),
+          ...(waliClassName ? { waliClassName } : {}),
           active,
           hasPassword: Boolean(acc.hasPassword),
           updatedAt: serverTimestamp(),
@@ -5561,7 +5646,11 @@ export async function syncAndBackfillOneToManyFirestore(
 
   // Stage 3 & 4: Backfill /waliKelasAccounts + /waliKelasAccounts/{waliId}/classLinks/{classId}
   for (const wali of mergedWaliAccounts) {
-    const waliId = toFirestoreDocId(wali.id || makeWaliAccountDocId(wali.className), 'wali');
+    const waliTahun = clampStr(normalizeTahunPelajaran(wali.tahunPelajaran), 20, '');
+    const waliId = toFirestoreDocId(
+      wali.id || makeWaliAccountDocId(wali.className, waliTahun),
+      'wali'
+    );
     const cleanClass = clampStr(wali.className, 30, currentDb.school.kelas || 'X-1');
     const classId = makeClassDocId(cleanClass);
     const prevWali = existingWaliDocs.get(waliId);
@@ -5571,6 +5660,7 @@ export async function syncAndBackfillOneToManyFirestore(
           schoolId: 'school',
           classId,
           className: cleanClass,
+          ...(waliTahun ? { tahunPelajaran: waliTahun } : {}),
           username: clampStr(wali.username, 40, waliId).toLowerCase(),
           waliEmail: cleanEmail(wali.waliEmail),
           fullName: clampStr(wali.fullName, 100, `Wali Kelas ${cleanClass}`),
@@ -5580,11 +5670,18 @@ export async function syncAndBackfillOneToManyFirestore(
         })
       );
     }
+    if (!auth.currentUser || !auth.currentUser.emailVerified) {
+      return summary;
+    }
     let hasClassLink = false;
     try {
       const linkSnap = await getDoc(doc(db, 'waliKelasAccounts', waliId, 'classLinks', classId));
       hasClassLink = linkSnap.exists();
-    } catch {
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'permission-denied' || code === 'unauthenticated') {
+        return summary;
+      }
       hasClassLink = false;
     }
     if (!hasClassLink) {
@@ -5991,19 +6088,32 @@ export async function syncAndBackfillOneToManyFirestore(
 
   // Execute stages strictly sequentially (parents before children/junctions),
   // with bounded parallel chunks of size 8 inside each stage.
-  await commitInChunks(schoolOps, 'settings/school', { chunkSize: 1, concurrency: 1 });
-  await commitInChunks(subjectOps, 'subjects', { chunkSize: 10, concurrency: 3 });
-  await commitInChunks(accountOps, 'inputRaporAccounts', { chunkSize: 10, concurrency: 3 });
-  await commitInChunks(classOps, 'classes', { chunkSize: 10, concurrency: 3 });
-  await commitInChunks(waliOps, 'waliKelasAccounts', { chunkSize: 10, concurrency: 3 });
-  await commitInChunks(studentOps, 'students', { chunkSize: 10, concurrency: 3 });
-  await commitInChunks(waliLinkOps, 'waliKelasAccounts/classLinks', { chunkSize: 8, concurrency: 3 });
-  await commitInChunks(scoreOps, 'students/subjectRecords', { chunkSize: 8, concurrency: 4 });
-  await commitInChunks(entryOps, 'inputRaporAccounts/raporEntries', { chunkSize: 8, concurrency: 3 });
-  await commitInChunks(stuSubLinkOps, 'studentSubjectLinks', { chunkSize: 8, concurrency: 4 });
-  await commitInChunks(clsSubLinkOps, 'classSubjectLinks', { chunkSize: 10, concurrency: 4 });
-  await commitInChunks(waliSubLinkOps, 'waliSubjectLinks', { chunkSize: 8, concurrency: 3 });
-  await commitInChunks(accStuLinkOps, 'accountStudentLinks', { chunkSize: 8, concurrency: 3 });
+  // Re-verify Firebase Auth before every stage in case the user signed out mid-sync.
+  const stages: Array<{
+    ops: BatchOp[];
+    path: string;
+    options: { chunkSize: number; concurrency: number };
+  }> = [
+    { ops: schoolOps, path: 'settings/school', options: { chunkSize: 1, concurrency: 1 } },
+    { ops: subjectOps, path: 'subjects', options: { chunkSize: 10, concurrency: 3 } },
+    { ops: accountOps, path: 'inputRaporAccounts', options: { chunkSize: 10, concurrency: 3 } },
+    { ops: classOps, path: 'classes', options: { chunkSize: 10, concurrency: 3 } },
+    { ops: waliOps, path: 'waliKelasAccounts', options: { chunkSize: 10, concurrency: 3 } },
+    { ops: studentOps, path: 'students', options: { chunkSize: 10, concurrency: 3 } },
+    { ops: waliLinkOps, path: 'waliKelasAccounts/classLinks', options: { chunkSize: 8, concurrency: 3 } },
+    { ops: scoreOps, path: 'students/subjectRecords', options: { chunkSize: 8, concurrency: 4 } },
+    { ops: entryOps, path: 'inputRaporAccounts/raporEntries', options: { chunkSize: 8, concurrency: 3 } },
+    { ops: stuSubLinkOps, path: 'studentSubjectLinks', options: { chunkSize: 8, concurrency: 4 } },
+    { ops: clsSubLinkOps, path: 'classSubjectLinks', options: { chunkSize: 10, concurrency: 4 } },
+    { ops: waliSubLinkOps, path: 'waliSubjectLinks', options: { chunkSize: 8, concurrency: 3 } },
+    { ops: accStuLinkOps, path: 'accountStudentLinks', options: { chunkSize: 8, concurrency: 3 } },
+  ];
+  for (const stage of stages) {
+    if (!auth.currentUser || !auth.currentUser.emailVerified) {
+      return summary;
+    }
+    await commitInChunks(stage.ops, stage.path, stage.options);
+  }
 
   const mergedClassesList = collectUniqueClassNames([
     ...mergedSchoolClassesList,
