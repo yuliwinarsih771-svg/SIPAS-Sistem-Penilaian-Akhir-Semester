@@ -412,7 +412,7 @@ service cloud.firestore {
 
     function isValidInputRaporCredential(data, username) {
       return data.keys().hasAll(['username', 'passwordHash', 'displayName', 'active', 'updatedAt'])
-        && data.keys().hasOnly(['accountId', 'username', 'passwordHash', 'displayName', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['accountId', 'username', 'passwordHash', 'displayName', 'accountStatus', 'active', 'updatedAt'])
         && (!data.keys().hasAny(['accountId']) || isValidId(data.accountId))
         && data.username is string
         && data.username == username
@@ -420,6 +420,7 @@ service cloud.firestore {
         && data.passwordHash is string
         && data.passwordHash.size() >= 20 && data.passwordHash.size() <= 200
         && data.displayName is string && data.displayName.size() <= 100
+        && (!data.keys().hasAny(['accountStatus']) || (data.accountStatus is string && data.accountStatus in ['admin', 'walikelas', 'guru_mapel', 'siswa']))
         && data.active is bool
         && data.updatedAt == request.time;
     }

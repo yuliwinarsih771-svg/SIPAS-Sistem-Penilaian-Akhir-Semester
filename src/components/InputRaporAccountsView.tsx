@@ -631,6 +631,12 @@ export function InputRaporAccountsView({
                 </option>
               ))}
             </select>
+            {accountStatus === 'admin' && (
+              <p className="text-[11px] text-indigo-800 leading-snug">
+                Status <strong>Admin</strong> membuka semua menu dan hak akses penuh seperti akun
+                utama.
+              </p>
+            )}
           </div>
 
           {accountStatus === 'walikelas' && (

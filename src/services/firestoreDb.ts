@@ -823,6 +823,19 @@ export async function resolveFirebaseAuthUser(
           throw new Error('Akun Input Data Rapor Jadi ini sedang dinonaktifkan oleh Admin.');
         }
 
+        if (resolvedAccountStatus === 'admin') {
+          return {
+            role: 'admin',
+            username: resolvedUsername,
+            email,
+            ...(isValidSafeDocId(accountId) ? { accountId } : {}),
+            accountStatus: 'admin',
+            displayName: resolvedFullName,
+            subjectIds: [],
+            authProvider: 'firebase',
+          };
+        }
+
         return {
           role: 'input_rapor',
           username: resolvedUsername,
@@ -4805,14 +4818,27 @@ export async function saveInputRaporAccountFirestore(
         username: nextUsername,
         passwordHash: resolvedHash,
         displayName: fullName,
+        ...(accountStatus ? { accountStatus } : {}),
         active,
         updatedAt: serverTimestamp(),
       })
     );
   }
 
+  const prevAccountStatus = normalizePersonalAccountStatus(existing?.accountStatus);
+  const currentAdminEmail = cleanEmail(auth.currentUser?.email) || BOOTSTRAPPED_ADMIN_EMAIL;
+
   if (oldEmail && EMAIL_ID_REGEX.test(oldEmail) && (oldEmail !== nextEmail || !active)) {
     ops.push((batch) => batch.delete(doc(db, 'inputRaporAccess', oldEmail)));
+  }
+  if (
+    oldEmail &&
+    EMAIL_ID_REGEX.test(oldEmail) &&
+    oldEmail !== BOOTSTRAPPED_ADMIN_EMAIL &&
+    prevAccountStatus === 'admin' &&
+    (oldEmail !== nextEmail || !active || accountStatus !== 'admin')
+  ) {
+    ops.push((batch) => batch.delete(doc(db, 'adminEmails', oldEmail)));
   }
   if (active && nextEmail && EMAIL_ID_REGEX.test(nextEmail)) {
     ops.push((batch) =>
@@ -4824,6 +4850,16 @@ export async function saveInputRaporAccountFirestore(
         updatedAt: serverTimestamp(),
       })
     );
+    if (accountStatus === 'admin' && nextEmail !== BOOTSTRAPPED_ADMIN_EMAIL) {
+      ops.push((batch) =>
+        batch.set(doc(db, 'adminEmails', nextEmail), {
+          email: nextEmail,
+          label: clampStr(`Akun Admin Personal: ${fullName}`, 100, 'Admin Personal'),
+          addedByEmail: currentAdminEmail,
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
   }
 
   await commitInChunks(ops, `inputRaporAccounts/${docId}`);
@@ -4863,6 +4899,12 @@ export async function deleteInputRaporAccountFirestore(
   }
   if (email && EMAIL_ID_REGEX.test(email)) {
     ops.push((batch) => batch.delete(doc(db, 'inputRaporAccess', email)));
+    if (
+      normalizePersonalAccountStatus(account.accountStatus) === 'admin' &&
+      email !== BOOTSTRAPPED_ADMIN_EMAIL
+    ) {
+      ops.push((batch) => batch.delete(doc(db, 'adminEmails', email)));
+    }
   }
   await commitInChunks(ops, `inputRaporAccounts/${docId}`);
 }
@@ -5568,19 +5610,21 @@ export async function syncAndBackfillOneToManyFirestore(
     summary.subjectsSynced += 1;
   }
 
-  // Stage 1: Backfill any missing InputRaporAccounts from server
+  // Stage 1: Backfill any missing InputRaporAccounts from server & mirror Admin personal credentials
+  const syncAdminEmail = cleanEmail(auth.currentUser?.email) || BOOTSTRAPPED_ADMIN_EMAIL;
   for (const acc of mergedInputAccounts) {
     const accId = toFirestoreDocId(acc.id, 'irap');
     const uname = clampStr(acc.username, 40, accId).toLowerCase();
     if (!isValidCredentialUsername(uname)) continue;
     const prevDoc = existingInputAccDocs.get(accId);
+    const nextEmail = cleanEmail(acc.email);
+    const fullName = clampStr(acc.fullName, 100, uname);
+    const note = clampStr(acc.note, 160, '');
+    const accountStatus = normalizePersonalAccountStatus(acc.accountStatus);
+    const waliClassName = accountStatus === 'walikelas' ? clampStr(acc.waliClassName, 30, '') : '';
+    const active = acc.active !== false;
+
     if (!prevDoc || !prevDoc.schoolId) {
-      const nextEmail = cleanEmail(acc.email);
-      const fullName = clampStr(acc.fullName, 100, uname);
-      const note = clampStr(acc.note, 160, '');
-      const accountStatus = normalizePersonalAccountStatus(acc.accountStatus);
-      const waliClassName = accountStatus === 'walikelas' ? clampStr(acc.waliClassName, 30, '') : '';
-      const active = acc.active !== false;
       accountOps.push((batch) =>
         batch.set(doc(db, 'inputRaporAccounts', accId), {
           schoolId: 'school',
@@ -5607,6 +5651,42 @@ export async function syncAndBackfillOneToManyFirestore(
         );
       }
       summary.accountsSynced += 1;
+    }
+
+    if (active && accountStatus === 'admin') {
+      if (nextEmail && EMAIL_ID_REGEX.test(nextEmail) && nextEmail !== BOOTSTRAPPED_ADMIN_EMAIL) {
+        accountOps.push((batch) =>
+          batch.set(doc(db, 'adminEmails', nextEmail), {
+            email: nextEmail,
+            label: clampStr(`Akun Admin Personal: ${fullName}`, 100, 'Admin Personal'),
+            addedByEmail: syncAdminEmail,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+      try {
+        const credRef = doc(db, 'inputRaporCredentials', uname);
+        const credSnap = await getDoc(credRef);
+        if (credSnap.exists() && credSnap.data()?.accountStatus !== 'admin') {
+          const cd = credSnap.data() as Record<string, unknown>;
+          const pwHash = clampStr(cd.passwordHash, 200, '');
+          if (pwHash) {
+            accountOps.push((batch) =>
+              batch.set(credRef, {
+                accountId: clampStr(cd.accountId, 128, accId) || accId,
+                username: uname,
+                passwordHash: pwHash,
+                displayName: clampStr(cd.displayName, 100, fullName) || fullName,
+                accountStatus: 'admin',
+                active: cd.active !== false,
+                updatedAt: serverTimestamp(),
+              })
+            );
+          }
+        }
+      } catch {
+        // Ignore transient credential read failure during backfill
+      }
     }
   }
 

@@ -465,6 +465,7 @@ async function fetchInputRaporCredentialFromFirestore(username: string): Promise
   username: string;
   passwordHash: string;
   displayName: string;
+  accountStatus?: PersonalAccountStatusValue;
   active: boolean;
 } | null> {
   if (!firebaseProjectId || !/^[a-z0-9._-]{3,40}$/.test(username)) {
@@ -481,17 +482,20 @@ async function fetchInputRaporCredentialFromFirestore(username: string): Promise
         username?: { stringValue?: string };
         passwordHash?: { stringValue?: string };
         displayName?: { stringValue?: string };
+        accountStatus?: { stringValue?: string };
         active?: { booleanValue?: boolean };
       };
     };
     const fields = docJson?.fields;
     const passwordHash = fields?.passwordHash?.stringValue?.trim() ?? '';
     if (!passwordHash) return null;
+    const parsedStatus = sanitizeAccountStatus(fields?.accountStatus?.stringValue);
     return {
       accountId: fields?.accountId?.stringValue?.trim() || '',
       username: fields?.username?.stringValue?.trim().toLowerCase() || username,
       passwordHash,
       displayName: fields?.displayName?.stringValue?.trim() || username,
+      ...(parsedStatus ? { accountStatus: parsedStatus } : {}),
       active: fields?.active?.booleanValue !== false,
     };
   } catch {
@@ -1818,6 +1822,10 @@ async function requireAuth(
         if (matchedStatus) {
           payload.accountStatus = matchedStatus;
         }
+        if (matchedStatus === 'admin') {
+          payload.role = 'admin';
+          payload.subjectIds = store.subjects.map((s) => s.id);
+        }
         const matchedWaliClass =
           matchedStatus === 'walikelas' ? sanitizeStr(matched.waliClassName, 30, '') : '';
         if (matchedWaliClass) {
@@ -2063,14 +2071,15 @@ export function createApiApp(): Express {
         const matchedStatus = sanitizeAccountStatus(matchedInputAcc.accountStatus);
         const matchedWaliClass =
           matchedStatus === 'walikelas' ? sanitizeStr(matchedInputAcc.waliClassName, 30, '') : '';
+        const isPersonalAdmin = matchedStatus === 'admin';
         const userSession = {
-          role: 'input_rapor' as const,
+          role: (isPersonalAdmin ? 'admin' : 'input_rapor') as 'admin' | 'input_rapor',
           accountId: matchedInputAcc.id,
           username: matchedInputAcc.username,
           displayName: matchedInputAcc.fullName || matchedInputAcc.username,
           ...(matchedStatus ? { accountStatus: matchedStatus } : {}),
           ...(matchedWaliClass ? { waliClassName: matchedWaliClass } : {}),
-          subjectIds: [] as string[],
+          subjectIds: isPersonalAdmin ? store.subjects.map((s) => s.id) : ([] as string[]),
         };
         res.json({ token: signToken(userSession), user: userSession });
         return;
@@ -2132,6 +2141,9 @@ export function createApiApp(): Express {
         );
         const resolvedAccountId =
           cloudInputCred.accountId || existingLocalAcc?.id || `irap_${cloudInputCred.username}`;
+        const existingStatus = sanitizeAccountStatus(
+          cloudInputCred.accountStatus || existingLocalAcc?.accountStatus
+        );
         if (!existingLocalAcc) {
           if (!Array.isArray(store.inputRaporAccounts)) store.inputRaporAccounts = [];
           store.inputRaporAccounts.push({
@@ -2140,21 +2152,25 @@ export function createApiApp(): Express {
             email: '',
             passwordHash: cloudInputCred.passwordHash,
             fullName: cloudInputCred.displayName,
+            ...(existingStatus ? { accountStatus: existingStatus } : {}),
             active: true,
           });
           writeStore(store);
+        } else if (existingStatus && existingLocalAcc.accountStatus !== existingStatus) {
+          existingLocalAcc.accountStatus = existingStatus;
+          writeStore(store);
         }
-        const existingStatus = sanitizeAccountStatus(existingLocalAcc?.accountStatus);
         const existingWaliClass =
           existingStatus === 'walikelas' ? sanitizeStr(existingLocalAcc?.waliClassName, 30, '') : '';
+        const isPersonalAdmin = existingStatus === 'admin';
         const userSession = {
-          role: 'input_rapor' as const,
+          role: (isPersonalAdmin ? 'admin' : 'input_rapor') as 'admin' | 'input_rapor',
           accountId: resolvedAccountId,
           username: cloudInputCred.username,
           displayName: existingLocalAcc?.fullName || cloudInputCred.displayName,
           ...(existingStatus ? { accountStatus: existingStatus } : {}),
           ...(existingWaliClass ? { waliClassName: existingWaliClass } : {}),
-          subjectIds: [] as string[],
+          subjectIds: isPersonalAdmin ? store.subjects.map((s) => s.id) : ([] as string[]),
         };
         res.json({ token: signToken(userSession), user: userSession });
         return;
