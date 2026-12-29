@@ -45,6 +45,7 @@ interface SettingsViewProps {
   onSaveGoogleSheetConfig?: (config: GoogleSheetLinkConfig | null) => Promise<void> | void;
   adminEmailInvites?: AdminEmailAccess[];
   isPrimaryAdmin?: boolean;
+  canManageAdmins?: boolean;
   currentUserEmail?: string;
   onAddAdminEmail?: (email: string, label: string) => Promise<void>;
   onRemoveAdminEmail?: (email: string) => Promise<void>;
@@ -65,10 +66,12 @@ export function SettingsView({
   onSaveGoogleSheetConfig,
   adminEmailInvites = [],
   isPrimaryAdmin = false,
+  canManageAdmins = false,
   currentUserEmail = '',
   onAddAdminEmail,
   onRemoveAdminEmail,
 }: SettingsViewProps) {
+  const hasFullAdminAccess = canManageAdmins || isPrimaryAdmin;
   const { school, subjects } = database;
   const currentAppName = getAppName(school.appName);
   const [draftAppName, setDraftAppName] = useState(currentAppName);
@@ -747,11 +750,12 @@ export function SettingsView({
               </h4>
               <p className="text-xs text-slate-500">
                 Tambahkan akun Google lain (misal perangkat laptop sekolah atau operator) agar ikut
-                memiliki akses penuh Admin ke database Cloud yang sama.
+                memiliki hak akses penuh Admin (setara pemegang akun utama) ke seluruh data dan
+                pengelolaan Admin.
               </p>
             </div>
 
-            {isPrimaryAdmin && onAddAdminEmail ? (
+            {hasFullAdminAccess && onAddAdminEmail ? (
               <>
                 {adminAccessError && (
                   <div className="p-2.5 text-xs text-red-700 bg-red-50 border border-red-200 rounded-md">

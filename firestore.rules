@@ -910,25 +910,28 @@ service cloud.firestore {
       allow delete: if isValidId(scoreId) && isAdmin();
     }
 
-    // Admin role markers
+    // Admin role markers (accessible to all Admins, equal to primary Admin)
     match /admins/{adminUid} {
-      allow get: if isValidId(adminUid) && (isBootstrappedAdmin() || (isSignedIn() && request.auth.uid == adminUid));
-      allow list: if isBootstrappedAdmin();
-      allow create: if isValidId(adminUid) && isBootstrappedAdmin() && isValidAdminMarker(incoming());
+      allow get: if isValidId(adminUid) && (isAdmin() || (isSignedIn() && request.auth.uid == adminUid));
+      allow list: if isAdmin();
+      allow create: if isValidId(adminUid) && isAdmin() && isValidAdminMarker(incoming());
       allow update: if false;
-      allow delete: if isValidId(adminUid) && isBootstrappedAdmin();
+      allow delete: if isValidId(adminUid) && isAdmin();
     }
 
-    // Delegated Admin email invites (managed by primary Admin)
+    // Delegated Admin email invites (managed by all Admins, equal to primary Admin)
     match /adminEmails/{adminEmail} {
       allow get: if isValidEmailId(adminEmail) && (
-        isBootstrappedAdmin() || (isSignedIn() && authEmail() == adminEmail)
+        isAdmin() || (isSignedIn() && authEmail() == adminEmail)
       );
-      allow list: if isBootstrappedAdmin();
+      allow list: if isAdmin();
       allow create, update: if isValidEmailId(adminEmail)
-        && isBootstrappedAdmin()
+        && isAdmin()
+        && adminEmail != 'yuliwinarsih771@guru.sma.belajar.id'
         && isValidAdminEmailInvite(incoming(), adminEmail);
-      allow delete: if isValidEmailId(adminEmail) && isBootstrappedAdmin();
+      allow delete: if isValidEmailId(adminEmail)
+        && isAdmin()
+        && adminEmail != 'yuliwinarsih771@guru.sma.belajar.id';
     }
 
     // Linked Google Sheets & Apps Script integration configs (Admin-only)

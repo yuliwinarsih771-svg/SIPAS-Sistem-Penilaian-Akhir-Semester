@@ -1696,6 +1696,45 @@ async function relayPersonalDataToAppsScript(
   return result;
 }
 
+async function checkFirestoreDocExistsWithUserToken(
+  idToken: string,
+  collectionPath: 'admins' | 'adminEmails',
+  docId: string
+): Promise<boolean> {
+  if (!firebaseProjectId || !firestoreDatabaseId || !docId) return false;
+  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseProjectId
+  )}/databases/${encodeURIComponent(
+    firestoreDatabaseId
+  )}/documents/${collectionPath}/${encodeURIComponent(docId)}`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const resp = await fetch(endpoint, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${idToken}` },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    return resp.status === 200;
+  } catch {
+    return false;
+  }
+}
+
+async function isVerifiedFirebaseAdmin(
+  idToken: string,
+  decoded: { uid?: string; email?: string; email_verified?: boolean } | null
+): Promise<boolean> {
+  const email = (decoded?.email ?? '').trim().toLowerCase();
+  if (!decoded?.email_verified || !email) return false;
+  if (email === ADMIN_GOOGLE_EMAIL) return true;
+  if (decoded.uid && (await checkFirestoreDocExistsWithUserToken(idToken, 'admins', decoded.uid))) {
+    return true;
+  }
+  return checkFirestoreDocExistsWithUserToken(idToken, 'adminEmails', email);
+}
+
 // --- Auth Middlewares ---
 async function requireAuth(
   req: AuthenticatedRequest,
@@ -1716,12 +1755,12 @@ async function requireAuth(
       try {
         const decoded = await verifyFirebaseIdToken(token);
         const email = (decoded?.email ?? '').trim().toLowerCase();
-        if (decoded?.email_verified && email === ADMIN_GOOGLE_EMAIL) {
+        if (await isVerifiedFirebaseAdmin(token, decoded)) {
           const store = readStore();
           payload = {
             role: 'admin',
             username: email,
-            displayName: decoded.name || 'Admin / Wali Kelas',
+            displayName: decoded?.name || 'Admin / Wali Kelas',
             subjectIds: store.subjects.map((s) => s.id),
             exp: Date.now() + 60 * 60 * 1000,
           };
@@ -2143,7 +2182,7 @@ export function createApiApp(): Express {
     try {
       const decoded = await verifyFirebaseIdToken(idToken);
       const email = (decoded?.email ?? '').trim().toLowerCase();
-      if (!decoded?.email_verified || email !== ADMIN_GOOGLE_EMAIL) {
+      if (!(await isVerifiedFirebaseAdmin(idToken, decoded))) {
         res.status(403).json({
           error: `Email ${email || 'ini'} bukan akun Admin. Guru mapel silakan masuk menggunakan Username & Password.`,
         });
@@ -2154,7 +2193,7 @@ export function createApiApp(): Express {
       const userSession = {
         role: 'admin' as const,
         username: email,
-        displayName: decoded.name || 'Admin / Wali Kelas',
+        displayName: decoded?.name || 'Admin / Wali Kelas',
         subjectIds: store.subjects.map((s) => s.id),
       };
       res.json({ token: signToken(userSession), user: userSession });

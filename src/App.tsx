@@ -323,6 +323,7 @@ export default function App() {
   const isCloudMode = authUser?.authProvider === 'firebase';
   const isPrimaryAdmin =
     isCloudMode && authUser?.email?.trim().toLowerCase() === PRIMARY_ADMIN_EMAIL;
+  const canManageAdmins = isCloudMode && authUser?.role === 'admin';
 
   // Restore existing Firebase Google session on page refresh / cross-device reload
   useEffect(() => {
@@ -769,18 +770,14 @@ export default function App() {
               }
             );
 
-            if (authUser.email?.trim().toLowerCase() === PRIMARY_ADMIN_EMAIL) {
-              adminEmailsUnsubRef.current = subscribeAdminEmailsFirestore(
-                (invites) => {
-                  if (!cancelled) setAdminEmailInvites(invites);
-                },
-                () => {
-                  // Ignore transient list errors for adminEmails
-                }
-              );
-            } else {
-              setAdminEmailInvites([]);
-            }
+            adminEmailsUnsubRef.current = subscribeAdminEmailsFirestore(
+              (invites) => {
+                if (!cancelled) setAdminEmailInvites(invites);
+              },
+              () => {
+                // Ignore transient list errors for adminEmails
+              }
+            );
             return;
           }
 
@@ -4191,6 +4188,7 @@ export default function App() {
                 onSaveGoogleSheetConfig={handleSaveGoogleSheetConfig}
                 adminEmailInvites={adminEmailInvites}
                 isPrimaryAdmin={isPrimaryAdmin}
+                canManageAdmins={canManageAdmins}
                 currentUserEmail={authUser.email ?? ''}
                 onAddAdminEmail={handleAddAdminEmail}
                 onRemoveAdminEmail={handleRemoveAdminEmail}
