@@ -61,6 +61,7 @@ export const APPS_SCRIPT_TABS = [
   'Ekstrakurikuler',
   'Entri Rapor Personal',
   'Format eRapor K13',
+  'Identitas Peserta Didik',
   'Log Sinkronisasi',
 ] as const;
 
@@ -100,6 +101,36 @@ export interface K13AppsScriptRecord {
     jenis: string;
     description: string;
   }>;
+  updatedAt: string;
+}
+
+export interface IdentitasAppsScriptRecord {
+  studentId: string;
+  namaLengkap: string;
+  nis: string;
+  nisn: string;
+  tempatTanggalLahir: string;
+  jenisKelamin: string;
+  agama: string;
+  statusDalamKeluarga: string;
+  anakKe: string;
+  alamatPesertaDidik: string;
+  telpPesertaDidik: string;
+  sekolahAsal: string;
+  diterimaDiKelas: string;
+  diterimaPadaTanggal: string;
+  namaAyah: string;
+  namaIbu: string;
+  alamatOrangTua: string;
+  telpOrangTua: string;
+  pekerjaanAyah: string;
+  pekerjaanIbu: string;
+  namaWali: string;
+  alamatWali: string;
+  telpWali: string;
+  pekerjaanWali: string;
+  kotaTanggal: string;
+  fotoDataUrl: string;
   updatedAt: string;
 }
 
@@ -209,6 +240,7 @@ const TABS = {
   EKSKUL: 'Ekstrakurikuler',
   PERSONAL_ENTRIES: 'Entri Rapor Personal',
   K13_REPORTS: 'Format eRapor K13',
+  IDENTITAS_SISWA: 'Identitas Peserta Didik',
   LOGS: 'Log Sinkronisasi',
 };
 
@@ -349,6 +381,35 @@ const TAB_HEADERS = {
     'Keterampilan (JSON)',
     'Ekstrakurikuler (JSON)',
     'Prestasi (JSON)',
+    'Diperbarui',
+  ],
+  [TABS.IDENTITAS_SISWA]: [
+    'ID Siswa',
+    'Nama Lengkap Peserta Didik',
+    'NIS',
+    'NISN',
+    'Tempat Tanggal Lahir',
+    'Jenis Kelamin',
+    'Agama',
+    'Status dalam Keluarga',
+    'Anak ke',
+    'Alamat Peserta Didik',
+    'Telepon Peserta Didik',
+    'Sekolah Asal',
+    'Diterima Di Kelas',
+    'Diterima Pada Tanggal',
+    'Nama Ayah',
+    'Nama Ibu',
+    'Alamat Orang Tua',
+    'Telepon Orang Tua',
+    'Pekerjaan Ayah',
+    'Pekerjaan Ibu',
+    'Nama Wali Siswa',
+    'Alamat Wali Peserta Didik',
+    'Telepon Wali',
+    'Pekerjaan Wali',
+    'Kota & Tanggal',
+    'Pas Foto (Data URL)',
     'Diperbarui',
   ],
   [TABS.LOGS]: [
@@ -527,6 +588,24 @@ function doGet(e) {
     }
   }
 
+  if (action === 'load_identitas') {
+    try {
+      const identitasReports = readIdentitasFromSheet(ss);
+      return jsonResponse({
+        ok: true,
+        spreadsheetTitle: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        identitasReports: identitasReports,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      return jsonResponse({
+        ok: false,
+        error: err && err.message ? err.message : 'Gagal membaca data Identitas Peserta Didik.',
+      });
+    }
+  }
+
   return jsonResponse({ ok: false, error: 'Aksi tidak dikenal: ' + action });
 }
 
@@ -622,6 +701,57 @@ function doPost(e) {
         return jsonResponse({ ok: false, error: 'Kunci record wajib diisi untuk menghapus.' });
       }
       const deleted = deleteK13ReportRow(ss, key);
+      return jsonResponse({
+        ok: true,
+        deleted: deleted,
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    if (action === 'load_identitas') {
+      const identitasReports = readIdentitasFromSheet(ss);
+      return jsonResponse({
+        ok: true,
+        spreadsheetTitle: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        identitasReports: identitasReports,
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    if (action === 'save_identitas') {
+      const rec = payload.record;
+      if (!rec || !rec.studentId) {
+        return jsonResponse({ ok: false, error: 'Data Identitas Peserta Didik tidak lengkap (ID siswa kosong).' });
+      }
+      const saved = upsertIdentitasRow(ss, rec);
+      return jsonResponse({
+        ok: true,
+        spreadsheetTitle: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        record: saved,
+        syncedAt: new Date().toISOString(),
+      });
+    }
+
+    if (action === 'sync_identitas') {
+      const list = Array.isArray(payload.records) ? payload.records : [];
+      const count = syncIdentitasBatch(ss, list);
+      return jsonResponse({
+        ok: true,
+        spreadsheetTitle: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        count: count,
+        syncedAt: new Date().toISOString(),
+      });
+    }
+
+    if (action === 'delete_identitas') {
+      const studentId = String(payload.studentId || '').trim();
+      if (!studentId) {
+        return jsonResponse({ ok: false, error: 'ID siswa wajib diisi untuk menghapus.' });
+      }
+      const deleted = deleteIdentitasRow(ss, studentId);
       return jsonResponse({
         ok: true,
         deleted: deleted,
@@ -1027,7 +1157,13 @@ function syncFullDatabaseToSheet(ss, db, source) {
     k13Count = syncK13ReportsBatch(ss, db.k13Reports);
   }
 
-  // 12. Log Sinkronisasi (simpan 100 riwayat terakhir)
+  // 12. Identitas Peserta Didik (hanya ditulis jika dikirim eksplisit agar sinkronisasi umum tidak menghapus data identitas)
+  let identitasCount = readIdentitasFromSheet(ss).length;
+  if (Array.isArray(db.identitasReports)) {
+    identitasCount = syncIdentitasBatch(ss, db.identitasReports);
+  }
+
+  // 13. Log Sinkronisasi (simpan 100 riwayat terakhir)
   const logSheet = ss.getSheetByName(TABS.LOGS);
   if (logSheet) {
     logSheet.appendRow([
@@ -1057,6 +1193,7 @@ function syncFullDatabaseToSheet(ss, db, source) {
     ekskulEntries: ekskulRows.length,
     personalEntries: personalRows.length,
     k13Reports: k13Count,
+    identitasReports: identitasCount,
   };
 }
 
@@ -1414,6 +1551,134 @@ function deleteK13ReportRow(ss, key) {
   }
   return false;
 }
+
+function toIdentitasRowValues(rec) {
+  const safePhoto = typeof rec.fotoDataUrl === 'string' && rec.fotoDataUrl.length <= 48000 ? rec.fotoDataUrl : '';
+  return [
+    rec.studentId || '',
+    rec.namaLengkap || '',
+    rec.nis || '',
+    rec.nisn || '',
+    rec.tempatTanggalLahir || '',
+    rec.jenisKelamin || '',
+    rec.agama || '',
+    rec.statusDalamKeluarga || '',
+    rec.anakKe || '',
+    rec.alamatPesertaDidik || '',
+    rec.telpPesertaDidik || '',
+    rec.sekolahAsal || '',
+    rec.diterimaDiKelas || '',
+    rec.diterimaPadaTanggal || '',
+    rec.namaAyah || '',
+    rec.namaIbu || '',
+    rec.alamatOrangTua || '',
+    rec.telpOrangTua || '',
+    rec.pekerjaanAyah || '',
+    rec.pekerjaanIbu || '',
+    rec.namaWali || '',
+    rec.alamatWali || '',
+    rec.telpWali || '',
+    rec.pekerjaanWali || '',
+    rec.kotaTanggal || '',
+    safePhoto,
+    rec.updatedAt || new Date().toISOString(),
+  ];
+}
+
+function readIdentitasFromSheet(ss) {
+  const rows = readTabRows(ss, TABS.IDENTITAS_SISWA);
+  const out = [];
+  rows.forEach((r) => {
+    const studentId = String(r[0] || '').trim();
+    if (!studentId) return;
+    out.push({
+      studentId: studentId,
+      namaLengkap: String(r[1] || ''),
+      nis: String(r[2] || '').trim(),
+      nisn: String(r[3] || '').trim(),
+      tempatTanggalLahir: String(r[4] || ''),
+      jenisKelamin: String(r[5] || ''),
+      agama: String(r[6] || ''),
+      statusDalamKeluarga: String(r[7] || ''),
+      anakKe: String(r[8] || ''),
+      alamatPesertaDidik: String(r[9] || ''),
+      telpPesertaDidik: String(r[10] || '').trim(),
+      sekolahAsal: String(r[11] || ''),
+      diterimaDiKelas: String(r[12] || ''),
+      diterimaPadaTanggal: String(r[13] || ''),
+      namaAyah: String(r[14] || ''),
+      namaIbu: String(r[15] || ''),
+      alamatOrangTua: String(r[16] || ''),
+      telpOrangTua: String(r[17] || '').trim(),
+      pekerjaanAyah: String(r[18] || ''),
+      pekerjaanIbu: String(r[19] || ''),
+      namaWali: String(r[20] || ''),
+      alamatWali: String(r[21] || ''),
+      telpWali: String(r[22] || '').trim(),
+      pekerjaanWali: String(r[23] || ''),
+      kotaTanggal: String(r[24] || ''),
+      fotoDataUrl: String(r[25] || ''),
+      updatedAt: String(r[26] || '').trim(),
+    });
+  });
+  return out;
+}
+
+function upsertIdentitasRow(ss, rec) {
+  let sh = ss.getSheetByName(TABS.IDENTITAS_SISWA);
+  const headers = TAB_HEADERS[TABS.IDENTITAS_SISWA];
+  if (!sh) {
+    sh = ss.insertSheet(TABS.IDENTITAS_SISWA);
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]);
+    styleHeader(sh, headers.length);
+    sh.setFrozenRows(1);
+  }
+  const id = String(rec.studentId || '').trim();
+  const safeRow = toIdentitasRowValues(rec).map(sanitizeSheetCell);
+  const lastRow = sh.getLastRow();
+  if (lastRow > 1) {
+    const ids = sh.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < ids.length; i++) {
+      if (String(ids[i][0] || '').trim() === id) {
+        sh.getRange(i + 2, 1, 1, headers.length).setValues([safeRow]);
+        return rec;
+      }
+    }
+  }
+  sh.appendRow(safeRow);
+  return rec;
+}
+
+function syncIdentitasBatch(ss, records) {
+  const existing = readIdentitasFromSheet(ss);
+  const merged = {};
+  existing.forEach((item) => {
+    if (item && item.studentId) merged[item.studentId] = item;
+  });
+  (records || []).forEach((item) => {
+    if (!item || !item.studentId) return;
+    const prev = merged[item.studentId];
+    if (!prev || String(item.updatedAt || '') >= String(prev.updatedAt || '')) {
+      merged[item.studentId] = item;
+    }
+  });
+  const rows = Object.keys(merged).map((k) => toIdentitasRowValues(merged[k]));
+  writeTab(ss, TABS.IDENTITAS_SISWA, rows);
+  return rows.length;
+}
+
+function deleteIdentitasRow(ss, studentId) {
+  const sh = ss.getSheetByName(TABS.IDENTITAS_SISWA);
+  if (!sh || sh.getLastRow() <= 1) return false;
+  const ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
+  for (let i = ids.length - 1; i >= 0; i--) {
+    if (String(ids[i][0] || '').trim() === studentId) {
+      sh.deleteRow(i + 2);
+      return true;
+    }
+  }
+  return false;
+}
 `;
 }
 
@@ -1680,6 +1945,116 @@ export async function syncK13ReportsToAppsScript(
       syncedAt?: string;
     }>(config.webAppUrl, {
       action: 'sync_k13',
+      secret: config.secretKey?.trim() || '',
+      records,
+    });
+    return {
+      ok: true,
+      count: res.count,
+      spreadsheetTitle: res.spreadsheetTitle,
+      spreadsheetUrl: res.spreadsheetUrl,
+      syncedAt: res.syncedAt,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (/aksi tidak dikenal/i.test(msg)) {
+      return { ok: false, needsScriptUpdate: true };
+    }
+    throw err;
+  }
+}
+
+export async function loadIdentitasFromAppsScript(config: {
+  webAppUrl: string;
+  secretKey?: string;
+}): Promise<{
+  ok: boolean;
+  spreadsheetTitle?: string;
+  spreadsheetUrl?: string;
+  identitasReports: IdentitasAppsScriptRecord[];
+  needsScriptUpdate?: boolean;
+}> {
+  try {
+    const res = await callAppsScriptPost<{
+      ok: boolean;
+      spreadsheetTitle?: string;
+      spreadsheetUrl?: string;
+      identitasReports?: IdentitasAppsScriptRecord[];
+    }>(config.webAppUrl, {
+      action: 'load_identitas',
+      secret: config.secretKey?.trim() || '',
+    });
+    return {
+      ok: true,
+      spreadsheetTitle: res.spreadsheetTitle,
+      spreadsheetUrl: res.spreadsheetUrl,
+      identitasReports: Array.isArray(res.identitasReports) ? res.identitasReports : [],
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (/aksi tidak dikenal/i.test(msg)) {
+      return { ok: false, identitasReports: [], needsScriptUpdate: true };
+    }
+    throw err;
+  }
+}
+
+export async function saveIdentitasToAppsScript(
+  config: { webAppUrl: string; secretKey?: string },
+  record: IdentitasAppsScriptRecord
+): Promise<{
+  ok: boolean;
+  spreadsheetTitle?: string;
+  spreadsheetUrl?: string;
+  syncedAt?: string;
+  needsScriptUpdate?: boolean;
+}> {
+  try {
+    const res = await callAppsScriptPost<{
+      ok: boolean;
+      spreadsheetTitle?: string;
+      spreadsheetUrl?: string;
+      syncedAt?: string;
+    }>(config.webAppUrl, {
+      action: 'save_identitas',
+      secret: config.secretKey?.trim() || '',
+      record,
+    });
+    return {
+      ok: true,
+      spreadsheetTitle: res.spreadsheetTitle,
+      spreadsheetUrl: res.spreadsheetUrl,
+      syncedAt: res.syncedAt,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (/aksi tidak dikenal/i.test(msg)) {
+      return { ok: false, needsScriptUpdate: true };
+    }
+    throw err;
+  }
+}
+
+export async function syncIdentitasToAppsScript(
+  config: { webAppUrl: string; secretKey?: string },
+  records: IdentitasAppsScriptRecord[]
+): Promise<{
+  ok: boolean;
+  count?: number;
+  spreadsheetTitle?: string;
+  spreadsheetUrl?: string;
+  syncedAt?: string;
+  needsScriptUpdate?: boolean;
+}> {
+  try {
+    const res = await callAppsScriptPost<{
+      ok: boolean;
+      count?: number;
+      spreadsheetTitle?: string;
+      spreadsheetUrl?: string;
+      syncedAt?: string;
+    }>(config.webAppUrl, {
+      action: 'sync_identitas',
       secret: config.secretKey?.trim() || '',
       records,
     });

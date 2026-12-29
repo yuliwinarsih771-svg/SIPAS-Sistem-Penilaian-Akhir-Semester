@@ -75,6 +75,11 @@ export function SettingsView({
   const [savingAppName, setSavingAppName] = useState(false);
   const [appNameFeedback, setAppNameFeedback] = useState<string | null>(null);
   const [appNameError, setAppNameError] = useState<string | null>(null);
+  const [savingSchool, setSavingSchool] = useState(false);
+  const [schoolFeedback, setSchoolFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const [newSubjName, setNewSubjName] = useState('');
   const [newSubjGroup, setNewSubjGroup] = useState(DEFAULT_SUBJECT_GROUP);
@@ -136,6 +141,29 @@ export function SettingsView({
       setAppNameError(err instanceof Error ? err.message : 'Gagal mereset nama aplikasi.');
     } finally {
       setSavingAppName(false);
+    }
+  }
+
+  async function handleSaveSchoolClick() {
+    setSavingSchool(true);
+    setSchoolFeedback(null);
+    try {
+      if (onSaveSchoolNow) {
+        await onSaveSchoolNow(school);
+      } else {
+        onUpdateSchool(school);
+      }
+      setSchoolFeedback({
+        type: 'success',
+        text: `Identitas sekolah & Kepala Sekolah (${school.kepalaSekolahNama || '-'}) berhasil disimpan.`,
+      });
+    } catch (err) {
+      setSchoolFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal menyimpan identitas sekolah.',
+      });
+    } finally {
+      setSavingSchool(false);
     }
   }
 
@@ -362,12 +390,35 @@ export function SettingsView({
 
       {/* School & Period Config */}
       <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
-        <div>
-          <h3 className="text-sm font-semibold text-slate-900">Identitas Sekolah &amp; Periode</h3>
-          <p className="text-xs text-slate-500">
-            Informasi ini tampil pada bagian atas dan tanda tangan lembar laporan cetak.
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">Identitas Sekolah &amp; Periode</h3>
+            <p className="text-xs text-slate-500">
+              Informasi ini tampil pada bagian atas dan tanda tangan lembar laporan cetak.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleSaveSchoolClick()}
+            disabled={savingSchool}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {savingSchool ? 'Menyimpan...' : 'Simpan Identitas Sekolah'}
+          </button>
         </div>
+
+        {schoolFeedback && (
+          <p
+            className={`text-xs font-medium rounded-md border px-3 py-2 ${
+              schoolFeedback.type === 'error'
+                ? 'text-red-700 bg-red-50 border-red-200'
+                : 'text-emerald-800 bg-emerald-50 border-emerald-200'
+            }`}
+          >
+            {schoolFeedback.text}
+          </p>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           <div>

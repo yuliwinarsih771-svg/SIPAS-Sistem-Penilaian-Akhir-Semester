@@ -65,6 +65,7 @@ import {
 import { printReportDirectly } from '../utils/directPrint';
 import { resolveWaliAccountForClass } from '../utils/semesterFilter';
 import { PrintableK13ReportSheet } from './PrintableK13ReportSheet';
+import { KepalaSekolahEditor } from './KepalaSekolahEditor';
 
 interface FormatK13ViewProps {
   students: Student[];
@@ -76,6 +77,7 @@ interface FormatK13ViewProps {
   appsScriptConfig?: AppsScriptConfig | null;
   onCreateStudentReport: (studentData: Omit<Student, 'id'>) => Promise<Student>;
   onSaveExistingStudent: (student: Student) => Promise<void>;
+  onUpdateKepalaSekolah?: (next: { nama: string; nip: string }) => void;
 }
 
 type ViewMode = 'edit' | 'preview';
@@ -90,6 +92,7 @@ export function FormatK13View({
   appsScriptConfig = null,
   onCreateStudentReport,
   onSaveExistingStudent,
+  onUpdateKepalaSekolah,
 }: FormatK13ViewProps) {
   const defaultKelas =
     selectedClass !== 'ALL' ? selectedClass : availableClasses[0] || school.kelas || 'XI IPS 1';
@@ -1313,6 +1316,29 @@ export function FormatK13View({
                     className="w-full px-2.5 py-2 border border-slate-200 rounded-md focus:outline-none focus:border-blue-700"
                   />
                 </label>
+              </div>
+
+              <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-600">
+                {onUpdateKepalaSekolah ? (
+                  <KepalaSekolahEditor
+                    nama={effectiveSchool.kepalaSekolahNama}
+                    nip={effectiveSchool.kepalaSekolahNip}
+                    onSave={onUpdateKepalaSekolah}
+                  />
+                ) : (
+                  <span>
+                    Kepala Sekolah:{' '}
+                    <strong className="text-slate-900">
+                      {effectiveSchool.kepalaSekolahNama || '-'}
+                    </strong>
+                    {effectiveSchool.kepalaSekolahNip ? (
+                      <>
+                        {' '}
+                        (NIP <span className="font-mono-num">{effectiveSchool.kepalaSekolahNip}</span>)
+                      </>
+                    ) : null}
+                  </span>
+                )}
               </div>
             </div>
 

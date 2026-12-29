@@ -225,6 +225,7 @@ export type ActiveTab =
   | 'input_rapor'
   | 'rapor'
   | 'erapor_k13'
+  | 'identitas_siswa'
   | 'gabung'
   | 'guru'
   | 'walikelas'

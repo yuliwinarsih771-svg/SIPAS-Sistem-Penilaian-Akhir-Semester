@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { KelasXFormatPanel } from './KelasXFormatPanel';
 import { KotaTanggalEditor } from './KotaTanggalEditor';
+import { KepalaSekolahEditor } from './KepalaSekolahEditor';
 import { loadKotaTanggalOverride, saveKotaTanggalOverride } from '../utils/kotaTanggal';
 import {
   buildKurikulumMerdekaFaseFSubjects,
@@ -61,6 +62,7 @@ interface FinalReportInputViewProps {
   onSaveSubjectsNow?: (subjects: Subject[]) => Promise<void>;
   onPrintFinalReport?: (studentId: string) => void;
   onUpdateKotaTanggal?: (nextKotaTanggal: string) => void;
+  onUpdateKepalaSekolah?: (next: { nama: string; nip: string }) => void;
   printActionLabel?: string;
   externalTarget?: { mode: 'new' | 'existing'; studentId?: string; nonce: number } | null;
   lockIdentityFields?: boolean;
@@ -325,6 +327,7 @@ export function FinalReportInputView({
   onSaveSubjectsNow,
   onPrintFinalReport,
   onUpdateKotaTanggal,
+  onUpdateKepalaSekolah,
   printActionLabel,
   externalTarget,
   lockIdentityFields = false,
@@ -2253,10 +2256,18 @@ export function FinalReportInputView({
                     <strong className="text-slate-900">{effectiveWaliName}</strong> (NIP{' '}
                     <span className="font-mono-num">{effectiveWaliNip}</span>)
                   </span>
-                  <span>
-                    Kepala Sekolah:{' '}
-                    <strong className="text-slate-900">{school.kepalaSekolahNama}</strong>
-                  </span>
+                  {onUpdateKepalaSekolah ? (
+                    <KepalaSekolahEditor
+                      nama={school.kepalaSekolahNama}
+                      nip={school.kepalaSekolahNip}
+                      onSave={onUpdateKepalaSekolah}
+                    />
+                  ) : (
+                    <span>
+                      Kepala Sekolah:{' '}
+                      <strong className="text-slate-900">{school.kepalaSekolahNama}</strong>
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">

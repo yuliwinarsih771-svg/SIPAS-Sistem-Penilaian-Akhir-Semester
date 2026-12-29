@@ -33,6 +33,7 @@ import {
 import { printReportDirectly } from '../utils/directPrint';
 import { loadKotaTanggalOverride, saveKotaTanggalOverride } from '../utils/kotaTanggal';
 import { KotaTanggalEditor } from './KotaTanggalEditor';
+import { KepalaSekolahEditor } from './KepalaSekolahEditor';
 import { PrintableFinalReportSheet } from './PrintableFinalReportSheet';
 import { PrintableKelasXReportSheet } from './PrintableKelasXReportSheet';
 import { PrintableReportSheet } from './PrintableReportSheet';
@@ -64,6 +65,7 @@ interface PrintPreviewViewProps {
   onSelectStudent: (studentId: string) => void;
   onUpdatePrintOptions: (updated: PrintOptions) => void;
   onUpdateKotaTanggal?: (nextKotaTanggal: string) => void;
+  onUpdateKepalaSekolah?: (next: { nama: string; nip: string }) => void;
 }
 
 function sanitizeFileSegment(raw: string, fallback: string): string {
@@ -88,6 +90,7 @@ export function PrintPreviewView({
   onSelectStudent,
   onUpdatePrintOptions,
   onUpdateKotaTanggal,
+  onUpdateKepalaSekolah,
 }: PrintPreviewViewProps) {
   const [printScope, setPrintScope] = useState<'single' | 'all'>('single');
   const [layoutSettings, setLayoutSettings] = useState<PrintLayoutSettings>(() =>
@@ -749,11 +752,18 @@ export function PrintPreviewView({
             </div>
           </div>
 
-          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-6 gap-y-2">
             <KotaTanggalEditor
               value={effectiveKotaTanggal}
               onSave={handleSaveKotaTanggal}
             />
+            {onUpdateKepalaSekolah && (
+              <KepalaSekolahEditor
+                nama={school.kepalaSekolahNama}
+                nip={school.kepalaSekolahNip}
+                onSave={onUpdateKepalaSekolah}
+              />
+            )}
           </div>
         </div>
       </div>

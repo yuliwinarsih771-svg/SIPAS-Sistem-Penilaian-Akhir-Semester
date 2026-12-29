@@ -5,14 +5,13 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
+  Contact,
   FileDown,
-  FileSpreadsheet,
   FileText,
   GraduationCap,
   IdCard,
   KeyRound,
   Layers,
-  MapPin,
   Pencil,
   Plus,
   Printer,
@@ -28,12 +27,8 @@ import {
   X,
 } from 'lucide-react';
 import { ActiveTab, AuthUser, GoogleSheetLinkConfig, SchoolConfig, Student, Subject } from '../types/sas';
-import {
-  AcademicPeriod,
-  makeAcademicPeriodKey,
-  parseAcademicPeriodValue,
-} from '../utils/semesterFilter';
-import { AppBrandLogo } from './AppBrandLogo';
+import { AcademicPeriod } from '../utils/semesterFilter';
+import { DashboardCharts } from './DashboardCharts';
 
 interface AdminBerandaViewProps {
   appName: string;
@@ -91,15 +86,6 @@ function countFilledSubjects(student: Student): number {
   return student.enrolledSubjectIds?.length ?? 0;
 }
 
-function splitBrandDisplay(appName: string): { shortTitle: string; subtitle: string } {
-  const trimmed = appName.trim();
-  const match = trimmed.match(/^([^-–:]+)\s*[-–:]\s*(.+)$/);
-  if (match && match[1].trim() && match[2].trim()) {
-    return { shortTitle: match[1].trim(), subtitle: match[2].trim() };
-  }
-  return { shortTitle: trimmed || 'RaporSAS', subtitle: 'Sistem Penilaian Akhir Semester' };
-}
-
 interface QuickTile {
   id: string;
   label: string;
@@ -110,13 +96,11 @@ interface QuickTile {
 }
 
 export function AdminBerandaView({
-  appName,
   school,
   students,
   subjects,
   selectedClass,
   selectedStudent,
-  authUser,
   syncingAllDb,
   isCloudMode,
   googleSheetConfig,
@@ -128,6 +112,7 @@ export function AdminBerandaView({
   onChangeSemester,
   onChangeAcademicPeriod,
   searchTriggerNonce = 0,
+  onSelectClass,
   onSelectStudent,
   onNavigateTab,
   onEditStudent,
@@ -149,8 +134,6 @@ export function AdminBerandaView({
       searchInputRef.current?.focus();
     }, 80);
   }, [searchTriggerNonce]);
-
-  const { shortTitle, subtitle } = splitBrandDisplay(appName);
 
   const classFilteredStudents = useMemo(() => {
     if (selectedClass === 'ALL') return students;
@@ -174,20 +157,6 @@ export function AdminBerandaView({
     (selectedStudent && classFilteredStudents.some((s) => s.id === selectedStudent.id)
       ? selectedStudent
       : classFilteredStudents[0]) ?? null;
-
-  const cardDisplayName = featuredStudent?.name || authUser.displayName || 'ADMINISTRATOR';
-  const cardSubLabel = featuredStudent
-    ? featuredStudent.namaSekolah || school.namaSekolah
-    : school.namaSekolah;
-  const cardCodeLabel = featuredStudent ? 'NISN / NIS' : 'AKUN';
-  const cardCodeValue = featuredStudent
-    ? featuredStudent.nisn || featuredStudent.nis || '-'
-    : authUser.email || `@${authUser.username}`;
-  const cardClassValue = featuredStudent
-    ? featuredStudent.kelas || school.kelas || '-'
-    : selectedClass === 'ALL'
-      ? 'Semua Kelas'
-      : selectedClass;
 
   const primaryTiles: QuickTile[] = [
     {
@@ -241,6 +210,13 @@ export function AdminBerandaView({
       icon: BookOpenCheck,
       tileBg: 'bg-gradient-to-br from-[#E11D48] to-[#9F1239] shadow-rose-500/20',
       onClick: () => onNavigateTab('erapor_k13'),
+    },
+    {
+      id: 'identitas_siswa',
+      label: 'Identitas',
+      icon: Contact,
+      tileBg: 'bg-gradient-to-br from-[#0284C7] to-[#1D4ED8] shadow-sky-500/20',
+      onClick: () => onNavigateTab('identitas_siswa'),
     },
     {
       id: 'gabung',
@@ -325,217 +301,26 @@ export function AdminBerandaView({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-      {/* Floating Smoked-Glass Student / School ID Card */}
-      <div className="order-1 lg:order-1 lg:col-span-6 relative z-10 rounded-[24px] overflow-hidden border border-white/25 shadow-[0_18px_40px_rgba(15,23,42,0.28)] flex flex-col text-white bg-[radial-gradient(circle_at_92%_10%,rgba(251,191,36,0.20)_0%,rgba(30,58,95,0)_44%),linear-gradient(135deg,#1E3E62_0%,#152642_55%,#0E1A33_100%)]">
-        {/* Card Header */}
-        <div className="px-4 sm:px-5 pt-3.5 pb-3 flex items-center gap-3 border-b border-white/10">
-          <div className="shrink-0 drop-shadow-sm">
-            <AppBrandLogo
-              appName={shortTitle}
-              logoUrl={school.appLogoUrl}
-              logoPreset={school.appLogoPreset}
-              logoColor={school.appLogoColor}
-              size="md"
-            />
-          </div>
-          <div className="min-w-0 flex-1">
-            <p className="text-xs sm:text-[13px] font-bold tracking-wide text-white truncate uppercase">
-              {school.namaSekolah}
-            </p>
-            <p className="text-[11px] text-blue-100/80 truncate">
-              {shortTitle} - {subtitle}
-            </p>
-          </div>
-        </div>
-
-        {/* Card Main Content */}
-        <div className="px-4 sm:px-5 py-4 flex items-center gap-3.5 sm:gap-5 flex-1">
-          {/* Student Initials Card */}
-          <div className="relative w-[86px] h-[106px] sm:w-[100px] sm:h-[120px] rounded-2xl bg-gradient-to-b from-[#F4F7FC] to-[#DCE4EE] text-[#172A4D] flex flex-col items-center justify-center shadow-lg shrink-0 border border-white/80">
-            <span className="font-display text-3xl sm:text-[34px] font-extrabold tracking-tight leading-none">
-              {getInitials(cardDisplayName)}
-            </span>
-            <span className="mt-1.5 text-[10px] font-semibold tracking-wider text-slate-600 uppercase">
-              {featuredStudent ? 'SISWA' : 'ADMIN'}
-            </span>
-            <div className="absolute -bottom-2 -right-2 w-7 h-7 rounded-full bg-gradient-to-br from-[#3B82F6] to-[#1D4ED8] text-white flex items-center justify-center shadow-md ring-2 ring-amber-300/90">
-              <GraduationCap className="w-3.5 h-3.5" />
-            </div>
-          </div>
-
-          {/* Student Details */}
-          <div className="min-w-0 flex-1 space-y-2.5">
-            <div>
-              <h2 className="font-display text-[17px] sm:text-xl font-extrabold text-white leading-snug line-clamp-2 uppercase tracking-tight">
-                {cardDisplayName}
-              </h2>
-              <p className="text-[11px] sm:text-xs font-medium text-blue-100/85 truncate uppercase">
-                {cardSubLabel}
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-x-4 gap-y-2 pt-0.5">
-              <div className="min-w-0">
-                <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/75">
-                  {cardCodeLabel}
-                </p>
-                <p className="text-xs sm:text-[13px] font-bold text-[#FCD34D] tabular-nums truncate">
-                  {cardCodeValue}
-                </p>
-              </div>
-              <div className="min-w-0">
-                <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/75">
-                  KELAS
-                </p>
-                <p className="text-xs sm:text-[13px] font-bold text-white tabular-nums truncate">
-                  {cardClassValue}
-                </p>
-              </div>
-              <div className="min-w-0">
-                <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/75">
-                  SEMESTER
-                </p>
-                {(() => {
-                  const currSem = String(activeSemester ?? school.semester ?? '2').trim();
-                  const currTahun = String(activeTahunPelajaran ?? school.tahunPelajaran ?? '').trim();
-                  const currPeriodKey = makeAcademicPeriodKey(currSem, currTahun);
-                  const displayText = currTahun ? `${currSem} · ${currTahun}` : currSem;
-
-                  if (onChangeAcademicPeriod && availableAcademicPeriods.length > 1) {
-                    return (
-                      <div className="relative -mx-1.5 -my-0.5 inline-flex items-center max-w-full rounded-lg hover:bg-white/15 transition">
-                        <span className="px-1.5 py-0.5 pr-5 text-xs sm:text-[13px] font-bold text-white tabular-nums truncate">
-                          {displayText}
-                        </span>
-                        <ChevronDown className="w-3.5 h-3.5 text-amber-300 pointer-events-none absolute right-1 top-1/2 -translate-y-1/2" />
-                        <select
-                          aria-label="Pilih Tahun Ajaran dan Semester"
-                          value={currPeriodKey}
-                          onChange={(e) => {
-                            const parsed = parseAcademicPeriodValue(e.target.value);
-                            if (parsed) {
-                              onChangeAcademicPeriod(parsed.semester, parsed.tahunPelajaran);
-                            }
-                          }}
-                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                        >
-                          {availableAcademicPeriods.map((p) => (
-                            <option key={p.key} value={p.key} className="text-slate-900">
-                              {p.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    );
-                  }
-
-                  if (onChangeSemester && availableSemesters.length > 1) {
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const idx = Math.max(0, availableSemesters.indexOf(currSem));
-                          const nextSem = availableSemesters[(idx + 1) % availableSemesters.length];
-                          onChangeSemester(nextSem);
-                        }}
-                        title="Klik untuk ganti semester aktif"
-                        className="group -mx-1.5 -my-0.5 px-1.5 py-0.5 rounded-lg inline-flex items-center gap-1 max-w-full hover:bg-white/15 active:scale-[0.98] transition cursor-pointer"
-                      >
-                        <span className="text-xs sm:text-[13px] font-bold text-white tabular-nums truncate">
-                          {displayText}
-                        </span>
-                        <ChevronDown className="w-3.5 h-3.5 text-amber-300 shrink-0 transition-transform group-hover:translate-y-0.5" />
-                      </button>
-                    );
-                  }
-
-                  return (
-                    <p className="text-xs sm:text-[13px] font-bold text-white tabular-nums truncate">
-                      {displayText}
-                    </p>
-                  );
-                })()}
-              </div>
-              <div className="min-w-0">
-                <p className="text-[9px] font-semibold uppercase tracking-wider text-blue-200/75">
-                  TERCATAT
-                </p>
-                <p className="text-xs sm:text-[13px] font-bold text-[#FCD34D] tabular-nums truncate">
-                  {students.length} Siswa
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Card Footer */}
-        <div className="bg-black/20 border-t border-white/10 px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <MapPin className="w-4 h-4 text-blue-200/80 shrink-0" />
-            <div className="min-w-0">
-              <p className="text-xs font-semibold text-white truncate uppercase">
-                {school.namaSekolah}
-              </p>
-              <p className="text-[10px] text-blue-100/75 truncate uppercase">
-                {school.alamatSekolah || `Tahun Pelajaran ${activeTahunPelajaran ?? school.tahunPelajaran}`}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigateTab('kelas')}
-            title="Buka Menu Kelas"
-            aria-label="Buka Menu Kelas"
-            className="w-9 h-9 rounded-full bg-white/10 border border-white/20 hover:bg-white/20 flex items-center justify-center text-white shrink-0 transition-colors cursor-pointer"
-          >
-            <GraduationCap className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Soft Ice-Blue Action Banner Card */}
-      <div className="order-3 lg:order-2 lg:col-span-6 rounded-[24px] bg-gradient-to-br from-[#E7F1FF] via-[#F2F7FF] to-[#E2EEFF] text-slate-900 border border-blue-100 shadow-[0_10px_28px_rgba(37,99,235,0.08)] p-5 flex flex-col justify-between gap-4">
-        <div className="space-y-2 min-w-0">
-          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
-            <FileSpreadsheet className="w-4 h-4 shrink-0 text-emerald-600" />
-            <span>{syncStatusLabel}</span>
-          </div>
-          <h2 className="font-display text-lg sm:text-xl font-extrabold text-slate-900 leading-tight text-balance">
-            Siap Kelola &amp; Cetak Rapor
-          </h2>
-          <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed">
-            <span className="font-semibold text-slate-800 tabular-nums">
-              {classFilteredStudents.length} siswa
-            </span>{' '}
-            dan{' '}
-            <span className="font-semibold text-slate-800 tabular-nums">
-              {subjects.length} mata pelajaran
-            </span>{' '}
-            tercatat aktif. Kelola nilai sumatif, rapor akhir semester, atau cetak langsung sesuai
-            ukuran kertas A4 / F4.
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-          <button
-            type="button"
-            disabled={syncingAllDb}
-            onClick={onSyncNow}
-            className="min-h-[44px] px-4 rounded-xl bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition whitespace-nowrap disabled:opacity-60 cursor-pointer"
-          >
-            <RefreshCw className={`w-4 h-4 text-slate-700 ${syncingAllDb ? 'animate-spin' : ''}`} />
-            {syncingAllDb ? 'Menyinkronkan...' : 'Sinkronkan Database'}
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigateTab('cetak')}
-            className="min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#1D4ED8] hover:to-[#1E40AF] text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-md shadow-blue-600/20 transition whitespace-nowrap cursor-pointer"
-          >
-            <Printer className="w-4 h-4" />
-            Pratinjau &amp; Cetak
-          </button>
-        </div>
-      </div>
+      {/* Grafik Capaian & Ringkasan Dashboard */}
+      <DashboardCharts
+        school={school}
+        students={students}
+        classFilteredStudents={classFilteredStudents}
+        subjects={subjects}
+        selectedClass={selectedClass}
+        activeSemester={activeSemester}
+        activeTahunPelajaran={activeTahunPelajaran}
+        availableSemesters={availableSemesters}
+        availableAcademicPeriods={availableAcademicPeriods}
+        syncingAllDb={syncingAllDb}
+        syncStatusLabel={syncStatusLabel}
+        onChangeSemester={onChangeSemester}
+        onChangeAcademicPeriod={onChangeAcademicPeriod}
+        onSelectClass={onSelectClass}
+        onSyncNow={onSyncNow}
+        onNavigateTab={onNavigateTab}
+        onAddNewStudent={onAddNewStudent}
+      />
 
       {/* Semua Menu — Colorful App-Tile Icon Grid */}
       <section className="order-2 lg:order-3 lg:col-span-12 space-y-3 pt-1">

@@ -1428,3 +1428,362 @@ export async function syncK13ReportsToGoogleSheet(
     count: rows.length,
   };
 }
+
+// --- Isolated Identitas Peserta Didik Sheet Tab Helpers (never wiped by regular SHEET_TABS sync) ---
+
+export const IDENTITAS_SHEET_TAB = 'Identitas Peserta Didik';
+
+export const IDENTITAS_SHEET_HEADERS = [
+  'ID Siswa',
+  'Nama Lengkap Peserta Didik',
+  'NIS',
+  'NISN',
+  'Tempat Tanggal Lahir',
+  'Jenis Kelamin',
+  'Agama',
+  'Status dalam Keluarga',
+  'Anak ke',
+  'Alamat Peserta Didik',
+  'Telepon Peserta Didik',
+  'Sekolah Asal',
+  'Diterima Di Kelas',
+  'Diterima Pada Tanggal',
+  'Nama Ayah',
+  'Nama Ibu',
+  'Alamat Orang Tua',
+  'Telepon Orang Tua',
+  'Pekerjaan Ayah',
+  'Pekerjaan Ibu',
+  'Nama Wali Siswa',
+  'Alamat Wali Peserta Didik',
+  'Telepon Wali',
+  'Pekerjaan Wali',
+  'Kota & Tanggal',
+  'Pas Foto (Data URL)',
+  'Diperbarui',
+] as const;
+
+export interface IdentitasSheetRowRecord {
+  studentId: string;
+  namaLengkap: string;
+  nis: string;
+  nisn: string;
+  tempatTanggalLahir: string;
+  jenisKelamin: string;
+  agama: string;
+  statusDalamKeluarga: string;
+  anakKe: string;
+  alamatPesertaDidik: string;
+  telpPesertaDidik: string;
+  sekolahAsal: string;
+  diterimaDiKelas: string;
+  diterimaPadaTanggal: string;
+  namaAyah: string;
+  namaIbu: string;
+  alamatOrangTua: string;
+  telpOrangTua: string;
+  pekerjaanAyah: string;
+  pekerjaanIbu: string;
+  namaWali: string;
+  alamatWali: string;
+  telpWali: string;
+  pekerjaanWali: string;
+  kotaTanggal: string;
+  fotoDataUrl: string;
+  updatedAt: string;
+}
+
+function toIdentitasSheetRow(rec: IdentitasSheetRowRecord): Array<string | number> {
+  const safePhoto =
+    typeof rec.fotoDataUrl === 'string' && rec.fotoDataUrl.length <= 48000 ? rec.fotoDataUrl : '';
+  return [
+    rec.studentId || '',
+    rec.namaLengkap || '',
+    rec.nis || '',
+    rec.nisn || '',
+    rec.tempatTanggalLahir || '',
+    rec.jenisKelamin || '',
+    rec.agama || '',
+    rec.statusDalamKeluarga || '',
+    rec.anakKe || '',
+    rec.alamatPesertaDidik || '',
+    rec.telpPesertaDidik || '',
+    rec.sekolahAsal || '',
+    rec.diterimaDiKelas || '',
+    rec.diterimaPadaTanggal || '',
+    rec.namaAyah || '',
+    rec.namaIbu || '',
+    rec.alamatOrangTua || '',
+    rec.telpOrangTua || '',
+    rec.pekerjaanAyah || '',
+    rec.pekerjaanIbu || '',
+    rec.namaWali || '',
+    rec.alamatWali || '',
+    rec.telpWali || '',
+    rec.pekerjaanWali || '',
+    rec.kotaTanggal || '',
+    safePhoto,
+    rec.updatedAt || new Date().toISOString(),
+  ].map(sanitizeK13SheetCell);
+}
+
+export async function ensureIdentitasSheetTab(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<{ created: boolean; spreadsheetUrl: string; title: string }> {
+  const meta = (await sheetsFetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}?fields=properties.title,spreadsheetUrl,sheets.properties(sheetId,title)`,
+    accessToken
+  )) as {
+    properties?: { title?: string };
+    spreadsheetUrl?: string;
+    sheets?: Array<{ properties?: { sheetId?: number; title?: string } }>;
+  };
+
+  const title = meta.properties?.title || 'Database RaporSAS';
+  const spreadsheetUrl =
+    meta.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+  const existing = (meta.sheets ?? []).find((s) => s.properties?.title === IDENTITAS_SHEET_TAB);
+
+  let created = false;
+  let sheetId = existing?.properties?.sheetId;
+
+  if (!existing) {
+    const addRes = (await sheetsFetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requests: [
+            {
+              addSheet: {
+                properties: {
+                  title: IDENTITAS_SHEET_TAB,
+                  gridProperties: {
+                    frozenRowCount: 1,
+                    columnCount: IDENTITAS_SHEET_HEADERS.length,
+                  },
+                },
+              },
+            },
+          ],
+        }),
+      }
+    )) as {
+      replies?: Array<{ addSheet?: { properties?: { sheetId?: number } } }>;
+    };
+    sheetId = addRes.replies?.[0]?.addSheet?.properties?.sheetId;
+    created = true;
+  }
+
+  const headerRange = `${quoteSheetTitle(IDENTITAS_SHEET_TAB)}!A1:AA1`;
+  const headerCheck = (await sheetsFetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(headerRange)}`,
+    accessToken
+  )) as { values?: string[][] };
+
+  if (!headerCheck.values || headerCheck.values.length === 0 || !headerCheck.values[0]?.[0]) {
+    await sheetsFetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(headerRange)}?valueInputOption=RAW`,
+      accessToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ values: [[...IDENTITAS_SHEET_HEADERS]] }),
+      }
+    );
+  }
+
+  if (created && typeof sheetId === 'number') {
+    try {
+      await sheetsFetch(
+        `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+        accessToken,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            requests: [
+              {
+                repeatCell: {
+                  range: {
+                    sheetId,
+                    startRowIndex: 0,
+                    endRowIndex: 1,
+                    startColumnIndex: 0,
+                    endColumnIndex: IDENTITAS_SHEET_HEADERS.length,
+                  },
+                  cell: {
+                    userEnteredFormat: {
+                      backgroundColor: { red: 0.05, green: 0.29, blue: 0.88 },
+                      textFormat: {
+                        bold: true,
+                        foregroundColor: { red: 1, green: 1, blue: 1 },
+                      },
+                      verticalAlignment: 'MIDDLE',
+                    },
+                  },
+                  fields: 'userEnteredFormat(backgroundColor,textFormat,verticalAlignment)',
+                },
+              },
+            ],
+          }),
+        }
+      );
+    } catch {
+      // Non-fatal styling error
+    }
+  }
+
+  return { created, spreadsheetUrl, title };
+}
+
+export async function loadIdentitasFromGoogleSheet(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<{
+  exists: boolean;
+  title: string;
+  spreadsheetUrl: string;
+  identitasReports: IdentitasSheetRowRecord[];
+}> {
+  const meta = (await sheetsFetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}?fields=properties.title,spreadsheetUrl,sheets.properties(title)`,
+    accessToken
+  )) as {
+    properties?: { title?: string };
+    spreadsheetUrl?: string;
+    sheets?: Array<{ properties?: { title?: string } }>;
+  };
+
+  const title = meta.properties?.title || 'Database RaporSAS';
+  const spreadsheetUrl =
+    meta.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+  const exists = (meta.sheets ?? []).some((s) => s.properties?.title === IDENTITAS_SHEET_TAB);
+  if (!exists) {
+    return { exists: false, title, spreadsheetUrl, identitasReports: [] };
+  }
+
+  const range = `${quoteSheetTitle(IDENTITAS_SHEET_TAB)}!A2:AA`;
+  const res = (await sheetsFetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+    accessToken
+  )) as { values?: string[][] };
+
+  const identitasReports: IdentitasSheetRowRecord[] = [];
+  for (const r of res.values ?? []) {
+    const studentId = String(r[0] ?? '').trim();
+    if (!studentId) continue;
+    identitasReports.push({
+      studentId,
+      namaLengkap: String(r[1] ?? ''),
+      nis: String(r[2] ?? '').trim(),
+      nisn: String(r[3] ?? '').trim(),
+      tempatTanggalLahir: String(r[4] ?? ''),
+      jenisKelamin: String(r[5] ?? ''),
+      agama: String(r[6] ?? ''),
+      statusDalamKeluarga: String(r[7] ?? ''),
+      anakKe: String(r[8] ?? ''),
+      alamatPesertaDidik: String(r[9] ?? ''),
+      telpPesertaDidik: String(r[10] ?? '').trim(),
+      sekolahAsal: String(r[11] ?? ''),
+      diterimaDiKelas: String(r[12] ?? ''),
+      diterimaPadaTanggal: String(r[13] ?? ''),
+      namaAyah: String(r[14] ?? ''),
+      namaIbu: String(r[15] ?? ''),
+      alamatOrangTua: String(r[16] ?? ''),
+      telpOrangTua: String(r[17] ?? '').trim(),
+      pekerjaanAyah: String(r[18] ?? ''),
+      pekerjaanIbu: String(r[19] ?? ''),
+      namaWali: String(r[20] ?? ''),
+      alamatWali: String(r[21] ?? ''),
+      telpWali: String(r[22] ?? '').trim(),
+      pekerjaanWali: String(r[23] ?? ''),
+      kotaTanggal: String(r[24] ?? ''),
+      fotoDataUrl: String(r[25] ?? ''),
+      updatedAt: String(r[26] ?? '').trim(),
+    });
+  }
+
+  return { exists: true, title, spreadsheetUrl, identitasReports };
+}
+
+export async function upsertIdentitasToGoogleSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  record: IdentitasSheetRowRecord
+): Promise<{ spreadsheetUrl: string; title: string; count: number }> {
+  const ensured = await ensureIdentitasSheetTab(accessToken, spreadsheetId);
+  const existing = await loadIdentitasFromGoogleSheet(accessToken, spreadsheetId);
+  const merged = new Map<string, IdentitasSheetRowRecord>();
+  for (const item of existing.identitasReports) {
+    if (item.studentId) merged.set(item.studentId, item);
+  }
+  merged.set(record.studentId, record);
+  const rows = Array.from(merged.values()).map(toIdentitasSheetRow);
+  const clearRange = `${quoteSheetTitle(IDENTITAS_SHEET_TAB)}!A2:AA`;
+  await sheetsFetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
+    accessToken,
+    { method: 'POST' }
+  );
+  if (rows.length > 0) {
+    const writeRange = `${quoteSheetTitle(IDENTITAS_SHEET_TAB)}!A2:AA${rows.length + 1}`;
+    await sheetsFetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(writeRange)}?valueInputOption=RAW`,
+      accessToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ values: rows }),
+      }
+    );
+  }
+  return {
+    spreadsheetUrl: ensured.spreadsheetUrl,
+    title: ensured.title,
+    count: rows.length,
+  };
+}
+
+export async function syncIdentitasToGoogleSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  records: IdentitasSheetRowRecord[]
+): Promise<{ spreadsheetUrl: string; title: string; count: number }> {
+  const ensured = await ensureIdentitasSheetTab(accessToken, spreadsheetId);
+  const existing = await loadIdentitasFromGoogleSheet(accessToken, spreadsheetId);
+  const merged = new Map<string, IdentitasSheetRowRecord>();
+  for (const item of existing.identitasReports) {
+    if (item.studentId) merged.set(item.studentId, item);
+  }
+  for (const item of records) {
+    if (!item?.studentId) continue;
+    const prev = merged.get(item.studentId);
+    if (!prev || String(item.updatedAt || '') >= String(prev.updatedAt || '')) {
+      merged.set(item.studentId, item);
+    }
+  }
+  const rows = Array.from(merged.values()).map(toIdentitasSheetRow);
+  const clearRange = `${quoteSheetTitle(IDENTITAS_SHEET_TAB)}!A2:AA`;
+  await sheetsFetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
+    accessToken,
+    { method: 'POST' }
+  );
+  if (rows.length > 0) {
+    const writeRange = `${quoteSheetTitle(IDENTITAS_SHEET_TAB)}!A2:AA${rows.length + 1}`;
+    await sheetsFetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(writeRange)}?valueInputOption=RAW`,
+      accessToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ values: rows }),
+      }
+    );
+  }
+  return {
+    spreadsheetUrl: ensured.spreadsheetUrl,
+    title: ensured.title,
+    count: rows.length,
+  };
+}
+

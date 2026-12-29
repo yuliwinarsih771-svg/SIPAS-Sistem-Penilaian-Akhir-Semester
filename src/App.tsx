@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  Contact,
   Eye,
   FilePlus2,
   FileSpreadsheet,
@@ -92,6 +93,9 @@ const InputRaporPortalView = lazy(() =>
 );
 const FormatK13View = lazy(() =>
   import('./components/FormatK13View').then((m) => ({ default: m.FormatK13View }))
+);
+const IdentitasSiswaView = lazy(() =>
+  import('./components/IdentitasSiswaView').then((m) => ({ default: m.IdentitasSiswaView }))
 );
 const LoginScreen = lazy(() =>
   import('./components/LoginScreen').then((m) => ({ default: m.LoginScreen }))
@@ -214,6 +218,7 @@ const ADMIN_NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof Users 
   { id: 'input_rapor', label: 'Input Data Rapor Jadi', icon: FilePlus2 },
   { id: 'rapor', label: 'Edit Rapor Jadi', icon: ClipboardCheck },
   { id: 'erapor_k13', label: 'Format eRapor K13', icon: BookOpenCheck },
+  { id: 'identitas_siswa', label: 'Identitas Peserta Didik', icon: Contact },
   { id: 'gabung', label: 'Gabung Nilai Mapel', icon: Layers },
   { id: 'guru', label: 'Akun Guru Mapel', icon: UserCog },
   { id: 'walikelas', label: 'Wali Kelas & Catatan', icon: ShieldCheck },
@@ -232,6 +237,7 @@ const TAB_DESCRIPTIONS: Record<ActiveTab, string> = {
   input_rapor: 'Input langsung data rapor jadi per siswa (Halaman 1–3) atau impor massal Excel sesuai format Laporan Hasil Belajar.',
   rapor: 'Edit langsung Nilai Akhir rapor, Capaian Kompetensi, Kokurikuler, Ekstrakurikuler, Ketidakhadiran, dan Tanggapan Orang Tua.',
   erapor_k13: 'Input, edit, pratinjau, cetak, dan ekspor PDF format eRapor SMA K13 (C. Keterampilan, D. Ekstrakurikuler, E. Prestasi, F. Ketidakhadiran, G. Catatan Wali Kelas, H. Tanggapan Orang Tua/Wali).',
+  identitas_siswa: 'Input, edit, unggah pas foto 3×4, pratinjau, cetak, dan ekspor PDF lembar Identitas Peserta Didik (No. 1–18 lengkap).',
   gabung: 'Gabungkan nilai per mata pelajaran untuk seluruh kelas atau tempel langsung dari Excel.',
   guru: 'Atur username, password, dan Email Google guru mata pelajaran agar dapat login mandiri untuk input nilai.',
   walikelas: 'Atur akun, Email Google Wali Kelas, serta kelola Catatan Wali Kelas untuk setiap kelas.',
@@ -1201,6 +1207,7 @@ export default function App() {
       activeTab === 'input_rapor' ||
       activeTab === 'rapor' ||
       activeTab === 'erapor_k13' ||
+      activeTab === 'identitas_siswa' ||
       activeTab === 'akun_input_rapor' ||
       activeTab === 'kelas' ||
       activeTab === 'siswa'
@@ -3944,6 +3951,13 @@ export default function App() {
                 onUpdateKotaTanggal={(nextKotaTanggal) =>
                   handleUpdateSchool({ ...database.school, kotaTanggal: nextKotaTanggal })
                 }
+                onUpdateKepalaSekolah={(next) =>
+                  handleUpdateSchool({
+                    ...database.school,
+                    kepalaSekolahNama: next.nama,
+                    kepalaSekolahNip: next.nip,
+                  })
+                }
               />
             )}
 
@@ -3958,6 +3972,36 @@ export default function App() {
                 appsScriptConfig={appsScriptConfig}
                 onCreateStudentReport={handleCreateStudentReport}
                 onSaveExistingStudent={handleSaveStudentNow}
+                onUpdateKepalaSekolah={(next) =>
+                  handleUpdateSchool({
+                    ...database.school,
+                    kepalaSekolahNama: next.nama,
+                    kepalaSekolahNip: next.nip,
+                  })
+                }
+              />
+            )}
+
+            {activeTab === 'identitas_siswa' && (
+              <IdentitasSiswaView
+                students={semesterStudents}
+                subjects={database.subjects}
+                school={effectiveSchool}
+                selectedClass={selectedClass}
+                availableClasses={availableClasses}
+                appsScriptConfig={appsScriptConfig}
+                onCreateStudentReport={handleCreateStudentReport}
+                onSaveExistingStudent={handleSaveStudentNow}
+                onUpdateKotaTanggal={(nextKotaTanggal) =>
+                  handleUpdateSchool({ ...database.school, kotaTanggal: nextKotaTanggal })
+                }
+                onUpdateKepalaSekolah={(next) =>
+                  handleUpdateSchool({
+                    ...database.school,
+                    kepalaSekolahNama: next.nama,
+                    kepalaSekolahNip: next.nip,
+                  })
+                }
               />
             )}
 
@@ -3984,6 +4028,13 @@ export default function App() {
                 }}
                 onUpdateKotaTanggal={(nextKotaTanggal) =>
                   handleUpdateSchool({ ...database.school, kotaTanggal: nextKotaTanggal })
+                }
+                onUpdateKepalaSekolah={(next) =>
+                  handleUpdateSchool({
+                    ...database.school,
+                    kepalaSekolahNama: next.nama,
+                    kepalaSekolahNip: next.nip,
+                  })
                 }
               />
             )}
@@ -4072,6 +4123,13 @@ export default function App() {
                 onUpdatePrintOptions={handleUpdatePrintOptions}
                 onUpdateKotaTanggal={(nextKotaTanggal) =>
                   handleUpdateSchool({ ...database.school, kotaTanggal: nextKotaTanggal })
+                }
+                onUpdateKepalaSekolah={(next) =>
+                  handleUpdateSchool({
+                    ...database.school,
+                    kepalaSekolahNama: next.nama,
+                    kepalaSekolahNip: next.nip,
+                  })
                 }
               />
             )}

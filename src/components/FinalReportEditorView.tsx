@@ -32,6 +32,7 @@ import {
 } from '../utils/calculations';
 import { loadKotaTanggalOverride, saveKotaTanggalOverride } from '../utils/kotaTanggal';
 import { KotaTanggalEditor } from './KotaTanggalEditor';
+import { KepalaSekolahEditor } from './KepalaSekolahEditor';
 
 interface FinalReportEditorViewProps {
   students: Student[];
@@ -47,6 +48,7 @@ interface FinalReportEditorViewProps {
   onSaveStudentNow?: (updated: Student) => Promise<void>;
   onPrintFinalReport: (studentId: string) => void;
   onUpdateKotaTanggal?: (nextKotaTanggal: string) => void;
+  onUpdateKepalaSekolah?: (next: { nama: string; nip: string }) => void;
 }
 
 const DEFAULT_KOKURIKULER_TEMPLATE =
@@ -69,6 +71,7 @@ export function FinalReportEditorView({
   onSaveStudentNow,
   onPrintFinalReport,
   onUpdateKotaTanggal,
+  onUpdateKepalaSekolah,
 }: FinalReportEditorViewProps) {
   const [localKotaTanggal, setLocalKotaTanggal] = useState<string | null>(() =>
     onUpdateKotaTanggal ? null : loadKotaTanggalOverride()
@@ -1179,10 +1182,18 @@ export function FinalReportEditorView({
               <strong className="text-slate-900">{effectiveWaliName}</strong> (NIP{' '}
               <span className="font-mono-num">{effectiveWaliNip}</span>)
             </span>
-            <span>
-              Kepala Sekolah:{' '}
-              <strong className="text-slate-900">{school.kepalaSekolahNama}</strong>
-            </span>
+            {onUpdateKepalaSekolah ? (
+              <KepalaSekolahEditor
+                nama={school.kepalaSekolahNama}
+                nip={school.kepalaSekolahNip}
+                onSave={onUpdateKepalaSekolah}
+              />
+            ) : (
+              <span>
+                Kepala Sekolah:{' '}
+                <strong className="text-slate-900">{school.kepalaSekolahNama}</strong>
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">

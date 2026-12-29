@@ -372,6 +372,10 @@ export function AppsScriptDatabaseCard({
           <span className="font-mono-num font-semibold text-slate-900">Tersambung</span>
         </div>
         <div className="flex items-center justify-between gap-2 text-slate-600">
+          <span className="truncate">Identitas Peserta Didik</span>
+          <span className="font-mono-num font-semibold text-slate-900">Tersambung</span>
+        </div>
+        <div className="flex items-center justify-between gap-2 text-slate-600">
           <span className="truncate">Log Sinkronisasi</span>
           <span className="font-mono-num font-semibold text-slate-900">Otomatis</span>
         </div>
