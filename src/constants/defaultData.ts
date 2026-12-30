@@ -54,9 +54,18 @@ export function sanitizeAppLogoColor(val?: string): AppLogoColor {
 
 export function sanitizeAppLogoUrl(val?: string): string {
   if (typeof val !== 'string') return '';
-  const trimmed = val.trim().slice(0, 300);
+  const trimmed = val.trim();
   if (!trimmed) return '';
-  if (/^https:\/\/.+/i.test(trimmed) || /^\/api\/brand\/logo(\?v=[0-9]+)?$/.test(trimmed)) {
+  if (
+    trimmed.length <= 300 &&
+    (/^https:\/\/.+/i.test(trimmed) || /^\/api\/brand\/logo(\?v=[0-9]+)?$/.test(trimmed))
+  ) {
+    return trimmed;
+  }
+  if (
+    trimmed.length <= 220000 &&
+    /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
+  ) {
     return trimmed;
   }
   return '';

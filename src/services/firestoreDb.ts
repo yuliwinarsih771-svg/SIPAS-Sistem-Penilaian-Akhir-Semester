@@ -2482,7 +2482,45 @@ export function subscribeWaliKelasDatabase(
   };
 }
 
-// --- Firestore Write Operations ---
+// --- Firestore Public Branding & Write Operations ---
+
+export interface PublicAppBranding {
+  appName: string;
+  appLogoUrl: string;
+  appLogoPreset: ReturnType<typeof sanitizeAppLogoPreset>;
+  appLogoColor: ReturnType<typeof sanitizeAppLogoColor>;
+}
+
+export async function fetchPublicBrandingFirestore(): Promise<PublicAppBranding | null> {
+  try {
+    const snap = await getDoc(doc(db, 'publicBranding', 'app'));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    return {
+      appName: clampStr(data.appName, 60, 'RaporSAS'),
+      appLogoUrl: sanitizeAppLogoUrl(typeof data.appLogoUrl === 'string' ? data.appLogoUrl : ''),
+      appLogoPreset: sanitizeAppLogoPreset(
+        typeof data.appLogoPreset === 'string' ? data.appLogoPreset : undefined
+      ),
+      appLogoColor: sanitizeAppLogoColor(
+        typeof data.appLogoColor === 'string' ? data.appLogoColor : undefined
+      ),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function syncPublicBrandingFirestore(school: SchoolConfig): Promise<void> {
+  const payload = {
+    appName: clampStr(school.appName, 60, 'RaporSAS'),
+    appLogoUrl: sanitizeAppLogoUrl(school.appLogoUrl),
+    appLogoPreset: sanitizeAppLogoPreset(school.appLogoPreset),
+    appLogoColor: sanitizeAppLogoColor(school.appLogoColor),
+    updatedAt: serverTimestamp(),
+  };
+  await setDoc(doc(db, 'publicBranding', 'app'), payload);
+}
 
 export async function saveSchoolConfigFirestore(
   school: SchoolConfig,
@@ -2498,6 +2536,11 @@ export async function saveSchoolConfigFirestore(
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'settings/school');
   }
+
+  // Keep public non-PII branding doc synced for login page & all personal accounts
+  await syncPublicBrandingFirestore(school).catch(() => {
+    // Non-fatal: settings/school is already saved
+  });
 
   // Keep /classes/{classId} in sync with settings/school.classes so personal accounts
   // always receive every class created/managed in the main Admin account.

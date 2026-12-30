@@ -290,6 +290,7 @@ export default function App() {
   const [syncDbBanner, setSyncDbBanner] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const hasCheckedSheetMigrationRef = useRef(false);
   const hasCheckedAppsScriptMigrationRef = useRef(false);
+  const hasSyncedPublicBrandingRef = useRef(false);
   const hasFlushedPendingScoresRef = useRef(false);
   const hasRunOneToManyBackfillRef = useRef(false);
   const flushInFlightRef = useRef(false);
@@ -1569,14 +1570,27 @@ export default function App() {
   }
 
   async function handleUploadBrandLogo(pngDataUrl: string): Promise<string> {
-    const res = isCloudMode
-      ? await runWithAdminServerAuth(() => uploadBrandLogoApi(pngDataUrl))
-      : await uploadBrandLogoApi(pngDataUrl);
+    const safeDataUrl = sanitizeAppLogoUrl(pngDataUrl);
+    let resolvedLogoUrl = safeDataUrl;
+
+    // Best-effort mirror to Express local disk for legacy /api/brand/logo route
+    const serverUpload = await (isCloudMode
+      ? runWithAdminServerAuth(() => uploadBrandLogoApi(pngDataUrl))
+      : uploadBrandLogoApi(pngDataUrl)
+    ).catch(() => null);
+
+    if (!resolvedLogoUrl && serverUpload?.logoUrl) {
+      resolvedLogoUrl = serverUpload.logoUrl;
+    }
+    if (!resolvedLogoUrl) {
+      throw new Error('Format logo tidak valid atau terlalu besar.');
+    }
+
     await handleSaveSchoolNow({
       ...databaseRef.current.school,
-      appLogoUrl: res.logoUrl,
+      appLogoUrl: resolvedLogoUrl,
     });
-    return res.logoUrl;
+    return resolvedLogoUrl;
   }
 
   async function handleClearUploadedLogo(): Promise<void> {
@@ -1596,6 +1610,136 @@ export default function App() {
     setRenameError(null);
     setRenameModalOpen(true);
   }
+
+  // One-shot cross-account logo synchronization:
+  // - Admin migrates any existing local /api/brand/logo into Firestore settings/school & publicBranding/app
+  // - Personal/non-admin accounts pull publicBranding/app so every portal and login page shows the same logo
+  useEffect(() => {
+    if (!authUser || !dataReady || hasSyncedPublicBrandingRef.current) return;
+    hasSyncedPublicBrandingRef.current = true;
+    let active = true;
+
+    async function readExistingServerLogoAsDataUrl(srcUrl: string): Promise<string> {
+      try {
+        const resp = await fetch(srcUrl, { cache: 'no-store' });
+        if (!resp.ok) return '';
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        if (!ct.includes('image/')) return '';
+        const blob = await resp.blob();
+        if (blob.size < 24 || blob.size > 512 * 1024) return '';
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(blob);
+        });
+        const clean = sanitizeAppLogoUrl(dataUrl);
+        if (clean) return clean;
+
+        // Compress via canvas if raw PNG exceeds Firestore inline cap
+        const objUrl = URL.createObjectURL(blob);
+        try {
+          const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error('load failed'));
+            el.src = objUrl;
+          });
+          const canvas = document.createElement('canvas');
+          canvas.width = 192;
+          canvas.height = 192;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return '';
+          const scale = Math.min(192 / Math.max(1, img.width), 192 / Math.max(1, img.height));
+          const dw = Math.round(img.width * scale);
+          const dh = Math.round(img.height * scale);
+          ctx.drawImage(img, Math.round((192 - dw) / 2), Math.round((192 - dh) / 2), dw, dh);
+          const webp = canvas.toDataURL('image/webp', 0.84);
+          return sanitizeAppLogoUrl(webp) || sanitizeAppLogoUrl(canvas.toDataURL('image/png'));
+        } finally {
+          URL.revokeObjectURL(objUrl);
+        }
+      } catch {
+        return '';
+      }
+    }
+
+    (async () => {
+      try {
+        const { fetchPublicBrandingFirestore, syncPublicBrandingFirestore } =
+          await loadFirestoreDb();
+        const currentSchool = databaseRef.current.school;
+        const cloudBrand = await fetchPublicBrandingFirestore();
+        if (!active) return;
+
+        if (isCloudMode && authUser.role === 'admin') {
+          let effectiveLogoUrl = sanitizeAppLogoUrl(currentSchool.appLogoUrl);
+
+          // Upgrade legacy /api/brand/logo or empty cloud logo using existing server logo file
+          if (!effectiveLogoUrl || effectiveLogoUrl.startsWith('/api/brand/logo')) {
+            const probeUrl = effectiveLogoUrl || '/api/brand/logo';
+            const converted = await readExistingServerLogoAsDataUrl(probeUrl);
+            if (!active) return;
+            if (converted) {
+              effectiveLogoUrl = converted;
+              await handleSaveSchoolNow({
+                ...currentSchool,
+                appLogoUrl: converted,
+              });
+              return;
+            }
+          }
+
+          // Otherwise ensure publicBranding/app matches settings/school
+          const needsPublicSync =
+            !cloudBrand ||
+            cloudBrand.appName !== getAppName(currentSchool.appName) ||
+            cloudBrand.appLogoUrl !== effectiveLogoUrl ||
+            cloudBrand.appLogoPreset !== sanitizeAppLogoPreset(currentSchool.appLogoPreset) ||
+            cloudBrand.appLogoColor !== sanitizeAppLogoColor(currentSchool.appLogoColor);
+
+          if (needsPublicSync) {
+            await syncPublicBrandingFirestore({
+              ...currentSchool,
+              appLogoUrl: effectiveLogoUrl,
+            });
+          }
+          return;
+        }
+
+        // Personal & non-admin accounts: apply cloud publicBranding logo if local/school logo is missing or legacy
+        if (cloudBrand) {
+          const curLogo = sanitizeAppLogoUrl(currentSchool.appLogoUrl);
+          const shouldAdoptCloudLogo =
+            Boolean(cloudBrand.appLogoUrl) && (!curLogo || curLogo.startsWith('/api/brand/logo'));
+          const nextBrandSchool: SchoolConfig = {
+            ...currentSchool,
+            appName: cloudBrand.appName || getAppName(currentSchool.appName),
+            appLogoUrl: shouldAdoptCloudLogo ? cloudBrand.appLogoUrl : curLogo,
+            appLogoPreset:
+              cloudBrand.appLogoPreset || sanitizeAppLogoPreset(currentSchool.appLogoPreset),
+            appLogoColor:
+              cloudBrand.appLogoColor || sanitizeAppLogoColor(currentSchool.appLogoColor),
+          };
+          cacheAppBrand({
+            appName: nextBrandSchool.appName,
+            appLogoUrl: nextBrandSchool.appLogoUrl,
+            appLogoPreset: nextBrandSchool.appLogoPreset,
+            appLogoColor: nextBrandSchool.appLogoColor,
+          });
+          if (shouldAdoptCloudLogo) {
+            setDatabase((prev) => ({ ...prev, school: nextBrandSchool }));
+          }
+        }
+      } catch {
+        // Non-fatal: keep existing logo cache
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [authUser, dataReady, isCloudMode]);
 
   async function handleRenameAppSubmit(e: React.FormEvent) {
     e.preventDefault();

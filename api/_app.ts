@@ -1887,12 +1887,58 @@ export function createApiApp(): Express {
 
   function sanitizeLogoUrl(val: unknown): string {
     if (typeof val !== 'string') return '';
-    const t = val.trim().slice(0, 300);
+    const t = val.trim();
     if (!t) return '';
-    if (/^https:\/\/.+/i.test(t) || /^\/api\/brand\/logo(\?v=[0-9]+)?$/.test(t)) {
+    if (
+      t.length <= 300 &&
+      (/^https:\/\/.+/i.test(t) || /^\/api\/brand\/logo(\?v=[0-9]+)?$/.test(t))
+    ) {
+      return t;
+    }
+    if (
+      t.length <= 220000 &&
+      /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(t)
+    ) {
       return t;
     }
     return '';
+  }
+
+  async function fetchPublicBrandingFromFirestore(): Promise<{
+    appName: string;
+    appLogoUrl: string;
+    appLogoPreset?: string;
+    appLogoColor?: string;
+  } | null> {
+    if (!firebaseProjectId || !firestoreDatabaseId) return null;
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseProjectId
+    )}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/publicBranding/app`;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3000);
+      const resp = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!resp.ok) return null;
+      const docJson = (await resp.json()) as {
+        fields?: {
+          appName?: { stringValue?: string };
+          appLogoUrl?: { stringValue?: string };
+          appLogoPreset?: { stringValue?: string };
+          appLogoColor?: { stringValue?: string };
+        };
+      };
+      const f = docJson?.fields;
+      if (!f) return null;
+      return {
+        appName: sanitizeStr(f.appName?.stringValue, 60, 'RaporSAS'),
+        appLogoUrl: sanitizeLogoUrl(f.appLogoUrl?.stringValue),
+        appLogoPreset: sanitizeLogoPreset(f.appLogoPreset?.stringValue),
+        appLogoColor: sanitizeLogoColor(f.appLogoColor?.stringValue),
+      };
+    } catch {
+      return null;
+    }
   }
 
   app.get('/api/brand/logo', (_req: Request, res: Response) => {
@@ -1911,17 +1957,36 @@ export function createApiApp(): Express {
   });
 
   // --- Auth Endpoints ---
-  app.get('/api/auth/status', (_req: Request, res: Response) => {
+  app.get('/api/auth/status', async (_req: Request, res: Response) => {
     const store = readStore();
     const envPasscodeActive = Boolean(process.env.ADMIN_PASSCODE?.trim());
+    let appName = sanitizeStr(store.school.appName, 60, 'RaporSAS');
+    let appLogoUrl = sanitizeLogoUrl(store.school.appLogoUrl);
+    let appLogoPreset = sanitizeLogoPreset(store.school.appLogoPreset);
+    let appLogoColor = sanitizeLogoColor(store.school.appLogoColor);
+
+    const localLogoMissing =
+      !appLogoUrl ||
+      (appLogoUrl.startsWith('/api/brand/logo') && !fs.existsSync(LOGO_FILE_PATH));
+
+    if (localLogoMissing) {
+      const cloudBrand = await fetchPublicBrandingFromFirestore();
+      if (cloudBrand) {
+        if (cloudBrand.appName) appName = cloudBrand.appName;
+        if (cloudBrand.appLogoUrl) appLogoUrl = cloudBrand.appLogoUrl;
+        if (cloudBrand.appLogoPreset) appLogoPreset = sanitizeLogoPreset(cloudBrand.appLogoPreset);
+        if (cloudBrand.appLogoColor) appLogoColor = sanitizeLogoColor(cloudBrand.appLogoColor);
+      }
+    }
+
     res.json({
       adminClaimed: Boolean(store.adminAccount),
       envPasscodeActive,
       googleLoginAvailable: Boolean(firebaseProjectId),
-      appName: sanitizeStr(store.school.appName, 60, 'RaporSAS'),
-      appLogoUrl: sanitizeLogoUrl(store.school.appLogoUrl),
-      appLogoPreset: sanitizeLogoPreset(store.school.appLogoPreset),
-      appLogoColor: sanitizeLogoColor(store.school.appLogoColor),
+      appName,
+      appLogoUrl,
+      appLogoPreset,
+      appLogoColor,
     });
   });
 

@@ -82,8 +82,11 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
   }, [brand.appName]);
 
   useEffect(() => {
+    let active = true;
+
     fetchAuthStatus()
       .then((res) => {
+        if (!active) return;
         setStatus(res);
         if (res.appName || res.appLogoUrl !== undefined || res.appLogoPreset || res.appLogoColor) {
           const resolved = cacheAppBrand({
@@ -92,7 +95,7 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
             appLogoPreset: res.appLogoPreset,
             appLogoColor: res.appLogoColor,
           });
-          setBrand(resolved);
+          setBrand((prev) => (prev.appLogoUrl && !resolved.appLogoUrl ? prev : resolved));
         }
         if (!res.googleLoginAvailable && !res.adminClaimed && !res.envPasscodeActive) {
           setMode('setup');
@@ -100,8 +103,24 @@ export function LoginScreen({ onAuthenticated }: LoginScreenProps) {
         }
       })
       .catch(() => {
+        if (!active) return;
         setStatus({ adminClaimed: true, envPasscodeActive: false, googleLoginAvailable: true });
       });
+
+    import('../services/firestoreDb')
+      .then(({ fetchPublicBrandingFirestore }) => fetchPublicBrandingFirestore())
+      .then((cloudBrand) => {
+        if (!active || !cloudBrand) return;
+        const resolved = cacheAppBrand(cloudBrand);
+        setBrand(resolved);
+      })
+      .catch(() => {
+        // Ignore offline/transient public branding fetch failure
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {

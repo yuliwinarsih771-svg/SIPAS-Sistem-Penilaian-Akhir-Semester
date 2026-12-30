@@ -48,24 +48,38 @@ async function resizeImageToPngDataUrl(file: File): Promise<string> {
       el.src = objectUrl;
     });
 
-    const targetSize = 256;
-    const canvas = document.createElement('canvas');
-    canvas.width = targetSize;
-    canvas.height = targetSize;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Browser tidak mendukung pemrosesan gambar.');
+    const drawToCanvas = (size: number): HTMLCanvasElement => {
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Browser tidak mendukung pemrosesan gambar.');
+      }
+      ctx.clearRect(0, 0, size, size);
+      const scale = Math.min(size / Math.max(1, img.width), size / Math.max(1, img.height));
+      const drawWidth = Math.round(img.width * scale);
+      const drawHeight = Math.round(img.height * scale);
+      const dx = Math.round((size - drawWidth) / 2);
+      const dy = Math.round((size - drawHeight) / 2);
+      ctx.drawImage(img, dx, dy, drawWidth, drawHeight);
+      return canvas;
+    };
+
+    const canvas256 = drawToCanvas(256);
+    const png256 = canvas256.toDataURL('image/png');
+    if (png256.length <= 190000) return png256;
+
+    const webp256 = canvas256.toDataURL('image/webp', 0.85);
+    if (webp256.startsWith('data:image/webp;base64,') && webp256.length <= 190000) {
+      return webp256;
     }
 
-    ctx.clearRect(0, 0, targetSize, targetSize);
-    const scale = Math.min(targetSize / Math.max(1, img.width), targetSize / Math.max(1, img.height));
-    const drawWidth = Math.round(img.width * scale);
-    const drawHeight = Math.round(img.height * scale);
-    const dx = Math.round((targetSize - drawWidth) / 2);
-    const dy = Math.round((targetSize - drawHeight) / 2);
-    ctx.drawImage(img, dx, dy, drawWidth, drawHeight);
+    const canvas192 = drawToCanvas(192);
+    const png192 = canvas192.toDataURL('image/png');
+    if (png192.length <= 190000) return png192;
 
-    return canvas.toDataURL('image/png');
+    return canvas192.toDataURL('image/jpeg', 0.82);
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -112,11 +126,7 @@ export function AppProfileView({
       return;
     }
     const rawUrl = draftLogoUrl.trim();
-    if (
-      rawUrl &&
-      !/^https:\/\/.+/i.test(rawUrl) &&
-      !/^\/api\/brand\/logo(\?v=[0-9]+)?$/.test(rawUrl)
-    ) {
+    if (rawUrl && !sanitizeAppLogoUrl(rawUrl)) {
       setErrorMsg('URL logo harus dimulai dengan https:// atau gunakan unggah file logo.');
       return;
     }
